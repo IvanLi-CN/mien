@@ -930,45 +930,17 @@ impl AppState {
             mode: input.mode,
             automation_api: input.automation_api,
         };
-        let profile = self.repository.update(&profile_id, patch).await?;
-        if let Some(proxy_id) = input.proxy_id {
-            mien_core::storage::profile::set_proxy_id(
-                self.repository.pool(),
-                &profile.id.0,
-                proxy_id.as_deref(),
-            )
-            .await?;
-            let profile = self.repository.get(&profile_id).await?;
-            return self.view(profile).await;
-        }
-        // 只改给出的关系字段：`None` 表示这次不碰，`Some(None)` 表示清空。
-        let tags_changed = input.tags.is_some();
-        let group_changed = input.group_id.is_some();
-        if tags_changed || group_changed {
-            let current_group: Option<String> =
-                mien_core::storage::profile::group_id(self.repository.pool(), &profile.id.0)
-                    .await?;
-            let group = match input.group_id {
-                Some(value) => value,
-                None => current_group,
-            };
-            let tags = match input.tags {
-                Some(tags) => tags,
-                None => {
-                    mien_core::storage::profile::tag_names(self.repository.pool(), &profile.id.0)
-                        .await?
-                }
-            };
-            mien_core::storage::profile::write_relations(
-                self.repository.pool(),
-                &profile.id.0,
-                group.as_deref(),
-                &tags,
-            )
-            .await?;
-            let profile = self.repository.get(&profile_id).await?;
-            return self.view(profile).await;
-        }
+        // 本体、代理绑定与分组标签一次提交：分开写时任何一步失败都会留下
+        // 半更新状态，用户看到的是互不一致的字段。
+        let profile = mien_core::storage::profile::update_atomic(
+            self.repository.pool(),
+            &profile_id.0,
+            patch,
+            input.proxy_id.as_ref().map(|value| value.as_deref()),
+            input.group_id.as_ref().map(|value| value.as_deref()),
+            input.tags.as_deref(),
+        )
+        .await?;
         self.view(profile).await
     }
 

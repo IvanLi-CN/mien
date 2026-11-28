@@ -82,6 +82,14 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
     value: ProfileInput["fingerprint"][K],
   ) =>
     setValues((current) => ({ ...current, fingerprint: { ...current.fingerprint, [key]: value } }));
+  const updateWebrtc = (disable: boolean) =>
+    setValues((current) => ({
+      ...current,
+      fingerprint: {
+        ...current.fingerprint,
+        webrtc: { ...current.fingerprint.webrtc, disable_non_proxied_udp: disable },
+      },
+    }));
   const updateWindow = (key: "width" | "height", value: number) =>
     setValues((current) => ({
       ...current,
@@ -416,6 +424,15 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
               onChange={(event) => update("start_url", event.target.value)}
               placeholder="https://example.com"
             />
+          </label>
+          <label className="field">
+            <span>{t("label.webrtc")}</span>
+            <input
+              type="checkbox"
+              checked={values.fingerprint.webrtc.disable_non_proxied_udp}
+              onChange={(event) => updateWebrtc(event.target.checked)}
+            />{" "}
+            <small>{t("hint.webrtc")}</small>
           </label>
           <label className="field">
             <span>{t("label.automationApi")}</span>

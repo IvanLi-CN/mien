@@ -66,11 +66,13 @@ export const resources = {
         proxyId: "代理 ID",
         startUrl: "启动地址",
         automationApi: "CDP 自动化",
+        webrtc: "阻止非代理 UDP",
       },
       hint: {
         fingerprintRo: "只读；字体、插件面和屏幕字段受宿主约束。",
         proxySecret: "凭据不会回显；仅显示已设置状态。",
         automationPort: "启用后暴露自动化端口。",
+        webrtc: "WebRTC 不得产生直连候选；关闭会降低保证。",
         capabilitySource: "只显示当前内核能力清单声明的开关与取值。",
         capabilityMissing: "尚未读取到内核能力清单，受清单约束的字段暂不显示。",
       },
@@ -264,11 +266,13 @@ export const resources = {
         proxyId: "Proxy ID",
         startUrl: "Start URL",
         automationApi: "CDP automation",
+        webrtc: "Block non-proxied UDP",
       },
       hint: {
         fingerprintRo: "Read only; fonts, plugins and screen fields follow the host.",
         proxySecret: "Credentials are never echoed; only whether they are set.",
         automationPort: "Exposes the automation port when enabled.",
+        webrtc: "WebRTC must not produce direct candidates; disabling reduces assurance.",
         capabilitySource:
           "Only switches and values declared by the installed kernel manifest are shown.",
         capabilityMissing:

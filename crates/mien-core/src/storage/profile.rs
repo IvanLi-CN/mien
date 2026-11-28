@@ -1972,3 +1972,131 @@ pub mod export {
             || (tail.len() > 1 && tail[0] == b'.' && tail[1..].iter().all(u8::is_ascii_digit))
     }
 }
+
+/// 一次更新档案本体、代理绑定与分组标签，全部在同一个事务里。
+///
+/// 分成三次提交时，任何一步失败都会留下半更新状态：例如档案名改了、代理绑定
+/// 没改，用户看到的是两者不一致的结果。这里要么全生效，要么全不生效。
+///
+/// # Errors
+///
+/// 档案不存在或已删除、名称为空或过长、写库失败。
+pub async fn update_atomic(
+    pool: &SqlitePool,
+    profile_id: &str,
+    patch: crate::domain::profile::ProfilePatch,
+    proxy_id: Option<Option<&str>>,
+    group_id: Option<Option<&str>>,
+    tags: Option<&[String]>,
+) -> Result<crate::domain::profile::Profile, CoreError> {
+    let mut transaction = pool.begin().await.map_err(map_sqlx_error)?;
+
+    // 档案本体：与仓储的 `update_fields` 保持同一组条件与校验。
+    if let Some(name) = &patch.name {
+        if name.trim().is_empty() || name.chars().count() > 120 {
+            return Err(CoreError::validation(
+                crate::error::ErrorCode::ValidationFailed,
+                "name must be 1-120 characters",
+            ));
+        }
+    }
+    let fingerprint = patch
+        .fingerprint
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| CoreError::Storage)?;
+    let now = crate::storage::now_utc();
+    let affected = sqlx::query(
+        "UPDATE profiles SET name=COALESCE(?1,name),notes=COALESCE(?2,notes),\
+         fingerprint_json=COALESCE(?3,fingerprint_json),start_url=COALESCE(?4,start_url),\
+         kernel_version=COALESCE(?5,kernel_version),mode=COALESCE(?6,mode),\
+         automation_api=COALESCE(?7,automation_api),updated_at=?8 \
+         WHERE id=?9 AND status<>'deleted'",
+    )
+    .bind(&patch.name)
+    .bind(&patch.notes)
+    .bind(fingerprint)
+    .bind(&patch.start_url)
+    .bind(&patch.kernel_version)
+    .bind(patch.mode.map(crate::domain::profile::ProfileMode::as_str))
+    .bind(patch.automation_api.map(i64::from))
+    .bind(&now)
+    .bind(profile_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(map_sqlx_error)?
+    .rows_affected();
+    if affected == 0 {
+        return Err(CoreError::NotFound);
+    }
+
+    if let Some(proxy) = proxy_id {
+        sqlx::query("UPDATE profiles SET proxy_id=?1 WHERE id=?2")
+            .bind(proxy)
+            .bind(profile_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(map_sqlx_error)?;
+    }
+
+    if group_id.is_some() || tags.is_some() {
+        let current_group: Option<Option<String>> =
+            sqlx::query_scalar("SELECT group_id FROM profiles WHERE id=?1")
+                .bind(profile_id)
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(map_sqlx_error)?;
+        let group = match group_id {
+            Some(value) => value.map(str::to_owned),
+            None => current_group.flatten(),
+        };
+        let kept_tags: Vec<String> = match tags {
+            Some(tags) => tags.to_vec(),
+            None => sqlx::query_scalar(
+                "SELECT t.name FROM tags t JOIN profile_tags pt ON pt.tag_id = t.id \
+                 WHERE pt.profile_id=?1 ORDER BY t.name",
+            )
+            .bind(profile_id)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(map_sqlx_error)?,
+        };
+        sqlx::query("UPDATE profiles SET group_id=?1 WHERE id=?2")
+            .bind(group.as_deref())
+            .bind(profile_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(map_sqlx_error)?;
+        sqlx::query("DELETE FROM profile_tags WHERE profile_id=?1")
+            .bind(profile_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(map_sqlx_error)?;
+        for tag in &kept_tags {
+            sqlx::query(
+                "INSERT OR IGNORE INTO profile_tags (profile_id, tag_id) \
+                 SELECT ?1, id FROM tags WHERE name=?2",
+            )
+            .bind(profile_id)
+            .bind(tag)
+            .execute(&mut *transaction)
+            .await
+            .map_err(map_sqlx_error)?;
+        }
+    }
+
+    transaction.commit().await.map_err(map_sqlx_error)?;
+
+    // 提交后再读回：返回的是最终状态，而不是拼出来的视图。
+    let row = sqlx::query(
+        "SELECT id,name,status,fingerprint_json,start_url,notes,kernel_version,mode,\
+         automation_api,proxy_id,created_at,updated_at,archived_at,deleted_at,deletion_error \
+         FROM profiles WHERE id=?1",
+    )
+    .bind(profile_id)
+    .fetch_one(pool)
+    .await
+    .map_err(map_sqlx_error)?;
+    crate::storage::sqlite::profile_from_row(&row)
+}

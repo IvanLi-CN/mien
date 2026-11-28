@@ -360,7 +360,7 @@ fn map_profile_insert_error(error: sqlx::Error, has_proxy: bool) -> CoreError {
     }
     map_sqlx_error(error)
 }
-fn profile_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Profile, CoreError> {
+pub(crate) fn profile_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Profile, CoreError> {
     let status = match row.get::<String, _>("status").as_str() {
         "active" => ProfileStatus::Active,
         "archived" => ProfileStatus::Archived,

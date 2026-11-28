@@ -20,13 +20,13 @@
 | PRD-FR-003 | done | `src-tauri/src/state.rs`, `src-tauri/tests/command_acceptance.rs` | — |
 | PRD-FR-004 | done | `src/ui/pages/profiles/profile-card.tsx`, `src-tauri/src/commands.rs` | — |
 | PRD-FR-005 | done | `crates/mien-core/src/runtime/starter.rs`, `crates/mien-core/tests/slice_e2e.rs` | — |
-| PRD-FR-006 | partial | `crates/mien-core/src/storage/profile.rs` | 档案与关系同事务；`profiles_update` 的代理绑定是独立语句，未与档案更新同事务 |
+| PRD-FR-006 | done | `crates/mien-core/src/storage/profile.rs`, `src-tauri/tests/command_acceptance.rs` | — |
 
 ## 指纹规格
 
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
-| PRD-FR-007 | partial | `src/ui/pages/profile-edit/profile-form.tsx` | 表单覆盖平台、品牌、核心数、语言、时区、窗口、WebRTC、网络；缺字体与设备像素比 |
+| PRD-FR-007 | done | `src/ui/pages/profile-edit/profile-form.tsx`, `crates/mien-core/src/fingerprint/spec.rs` | — |
 | PRD-FR-008 | done | `crates/mien-core/src/fingerprint/spec.rs` | — |
 | PRD-FR-009 | done | `crates/mien-core/src/fingerprint/spec.rs` | — |
 | PRD-FR-010 | done | `crates/mien-core/src/fingerprint/spec.rs` | — |
