@@ -1,0 +1,96 @@
+// PRD 台账校验器本身的测试。
+//
+// 台账是"哪些功能真的做了"的唯一来源，校验器一旦失效，台账就会退化成声明。
+// 这里固定五种必须被拒绝的形态。
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { audit, evidencePaths, ledgerRows, prdIds } from "./prd-coverage.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(HERE, "..", "..");
+const prd = readFileSync(join(ROOT, "docs", "PRD.md"), "utf8");
+const ledger = readFileSync(join(ROOT, "docs", "PRD-COVERAGE.md"), "utf8");
+
+/** 认为所有路径都存在，只测表格本身。 */
+const allExist = () => true;
+
+test("仓库里的台账完整通过", () => {
+  const { errors, total } = audit(prd, ledger);
+  assert.deepEqual(errors, []);
+  assert.equal(total, 68);
+});
+
+test("PRD 的 ID 全部被提取到", () => {
+  const ids = prdIds(prd);
+  assert.equal(ids.length, 68);
+  assert.equal(ids[0], "PRD-FR-001");
+  assert.ok(ids.includes("PRD-FR-068"));
+});
+
+test("漏掉一条会被指名", () => {
+  const dropped = ledger.replace(/^\| PRD-FR-060 .*$/m, "");
+  const { errors } = audit(prd, dropped, allExist);
+  assert.ok(
+    errors.some((error) => error.includes("PRD-FR-060: missing from the ledger")),
+    errors.join("; "),
+  );
+});
+
+test("重复一条会被发现", () => {
+  const duplicated = `${ledger}\n| PRD-FR-050 | done | \`docs/RELEASE.md\` | — |\n`;
+  const { errors } = audit(prd, duplicated, allExist);
+  assert.ok(
+    errors.some((error) => error.includes("appears 2 times")),
+    errors.join("; "),
+  );
+});
+
+test("不存在的证据路径会被拒绝", () => {
+  const broken = ledger.replace("`crates/mien-core/src/kernel/installs.rs`", "`nope/none.rs`");
+  const { errors } = audit(prd, broken, (relative) => relative !== "nope/none.rs");
+  assert.ok(
+    errors.some((error) => error.includes("does not exist: nope/none.rs")),
+    errors.join("; "),
+  );
+});
+
+test("partial 与 missing 必须写明缺口", () => {
+  const blank = ledger.replace(/(\| PRD-FR-001 \| partial \|[^|]*\|)[^|]*\|/, "$1 — |");
+  const { errors } = audit(prd, blank, allExist);
+  assert.ok(
+    errors.some((error) => error.includes("PRD-FR-001: status partial must name the gap")),
+    errors.join("; "),
+  );
+});
+
+test("未知状态被拒绝", () => {
+  const wrong = ledger.replace("| PRD-FR-050 | done |", "| PRD-FR-050 | probably |");
+  const { errors } = audit(prd, wrong, allExist);
+  assert.ok(
+    errors.some((error) => error.includes('unknown status "probably"')),
+    errors.join("; "),
+  );
+});
+
+test("台账里出现 PRD 没有的 ID 也会失败", () => {
+  const extra = `${ledger}\n| PRD-FR-999 | done | \`docs/RELEASE.md\` | — |\n`;
+  const { errors } = audit(prd, extra, allExist);
+  assert.ok(
+    errors.some((error) => error.includes("PRD-FR-999: in the ledger but not in the PRD")),
+    errors.join("; "),
+  );
+});
+
+test("表格行解析只接受四列布局", () => {
+  const rows = ledgerRows("| PRD-FR-001 | done | `a` | — |");
+  assert.deepEqual(rows, [{ id: "PRD-FR-001", status: "done", evidence: "`a`", gap: "—" }]);
+});
+
+test("证据里的反引号路径被逐个抽出", () => {
+  assert.deepEqual(evidencePaths("`a`, `b`, none"), ["a", "b"]);
+});

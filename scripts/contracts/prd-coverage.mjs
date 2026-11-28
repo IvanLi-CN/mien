@@ -1,0 +1,127 @@
+#!/usr/bin/env bun
+// PRD 功能需求台账的校验。
+//
+// `docs/PRD-COVERAGE.md` 声称每条 `PRD-FR-*` 都有对应实现。没有校验时它会腐烂：
+// 代码删了、文件改名了，台账照旧写着 done。这里做三件事：
+//
+// 1. PRD 里的每个 ID 都在台账里出现，且只出现一次；
+// 2. 台账里的 `evidence` 指向的文件真实存在；
+// 3. `partial` 与 `missing` 必须写出 `gap`，不能空着混过去。
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import process from "node:process";
+
+const ROOT = process.env.CONTRACTS_ROOT ?? process.cwd();
+const read = (...parts) => readFileSync(path.join(ROOT, ...parts), "utf8");
+
+/** PRD 中出现的全部需求 ID。 */
+export function prdIds(prd) {
+  return [...new Set(prd.match(/PRD-FR-\d{3}/g) ?? [])].sort();
+}
+
+/**
+ * 解析台账表格行：`| PRD-FR-001 | status | evidence | gap |`。
+ * 返回按 ID 归并的记录；同一 ID 出现多次会保留，由调用方判定重复。
+ */
+export function ledgerRows(markdown) {
+  const rows = [];
+  for (const line of markdown.split("\n")) {
+    const match = /^\|\s*(PRD-FR-\d{3})\s*\|([^|]*)\|([^|]*)\|([^|]*)\|/.exec(line);
+    if (!match) continue;
+    rows.push({
+      id: match[1],
+      status: match[2].trim(),
+      evidence: match[3].trim(),
+      gap: match[4].trim(),
+    });
+  }
+  return rows;
+}
+
+const STATUSES = new Set(["done", "partial", "missing", "n/a"]);
+
+/** 从 evidence 单元格里抽出反引号包裹的路径。 */
+export function evidencePaths(cell) {
+  return [...cell.matchAll(/`([^`]+)`/g)].map((match) => match[1].trim());
+}
+
+/** 校验台账；返回 `{ errors, counts }`。 */
+export function audit(
+  prd,
+  ledger,
+  fileExists = (relative) => existsSync(path.join(ROOT, relative)),
+) {
+  const errors = [];
+  const expected = prdIds(prd);
+  const rows = ledgerRows(ledger);
+  const counts = { done: 0, partial: 0, missing: 0, "n/a": 0 };
+
+  const seen = new Map();
+  for (const row of rows) {
+    if (!STATUSES.has(row.status)) {
+      errors.push(`${row.id}: unknown status ${JSON.stringify(row.status)}`);
+      continue;
+    }
+    counts[row.status] += 1;
+    seen.set(row.id, (seen.get(row.id) ?? 0) + 1);
+
+    // `done` 与 `partial` 必须指向真实文件；`missing` 不该有证据。
+    if (row.status !== "missing" && row.status !== "n/a") {
+      const paths = evidencePaths(row.evidence);
+      if (paths.length === 0) {
+        errors.push(`${row.id}: status ${row.status} needs an evidence path in backticks`);
+      }
+      for (const relative of paths) {
+        // 证据可以是文件或目录。
+        if (!fileExists(relative)) {
+          errors.push(`${row.id}: evidence path does not exist: ${relative}`);
+        }
+      }
+    }
+    if (
+      (row.status === "partial" || row.status === "missing") &&
+      row.gap.replace(/[—-]/g, "").trim() === ""
+    ) {
+      errors.push(`${row.id}: status ${row.status} must name the gap`);
+    }
+    if (row.status === "n/a" && row.gap.trim() === "") {
+      errors.push(`${row.id}: n/a must cite the section that excludes it`);
+    }
+  }
+
+  for (const id of expected) {
+    const count = seen.get(id) ?? 0;
+    if (count === 0) errors.push(`${id}: missing from the ledger`);
+    else if (count > 1) errors.push(`${id}: appears ${count} times in the ledger`);
+  }
+  for (const id of seen.keys()) {
+    if (!expected.includes(id)) errors.push(`${id}: in the ledger but not in the PRD`);
+  }
+
+  return { errors, counts, total: expected.length };
+}
+
+function main(argv) {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    console.log("usage: prd-coverage.mjs [--json]");
+    return 0;
+  }
+  const prd = read("docs", "PRD.md");
+  const ledger = read("docs", "PRD-COVERAGE.md");
+  const { errors, counts, total } = audit(prd, ledger);
+
+  if (argv.includes("--json")) {
+    console.log(JSON.stringify({ total, counts, errors }, null, 2));
+  } else {
+    for (const error of errors) console.error(`FAIL ${error}`);
+    const done = counts.done;
+    console.log(
+      `prd-coverage: ${total} requirements; done ${done}, partial ${counts.partial}, missing ${counts.missing}, n/a ${counts["n/a"]}; ${errors.length} failure(s)`,
+    );
+  }
+  return errors.length === 0 ? 0 : 1;
+}
+
+if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
+  process.exit(main(process.argv.slice(2)));
+}

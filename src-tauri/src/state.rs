@@ -606,6 +606,101 @@ impl AppState {
         self.view(profile).await
     }
 
+    /// 复制档案：新种子、新数据目录。`copy_fingerprint` 为真时复制画像，
+    /// 但种子仍然更换——PRD-FR-003 要求复制品不能与原件共享派生特征。
+    ///
+    /// # Errors
+    ///
+    /// 源档案不存在或已删除、指纹生成失败、写库失败。
+    pub async fn duplicate_profile(
+        &self,
+        id: &str,
+        copy_fingerprint: bool,
+    ) -> Result<ProfileView, CoreError> {
+        let copy = self
+            .repository
+            .copy(
+                &Self::profile_id(id),
+                mien_core::domain::profile::CopyOptions {
+                    copy_fingerprint,
+                    copy_proxy: false,
+                },
+            )
+            .await?;
+        self.view(copy).await
+    }
+
+    /// 归档档案；运行中的档案必须先停止。
+    ///
+    /// # Errors
+    ///
+    /// 不存在、仍在运行，或写库失败。
+    pub async fn archive_profile(&self, id: &str) -> Result<ProfileView, CoreError> {
+        let profile_id = Self::profile_id(id);
+        if self
+            .supervisor
+            .state(&runtime_id(&profile_id.0))
+            .is_some_and(|snapshot| {
+                matches!(
+                    snapshot.state,
+                    RuntimeState::Starting | RuntimeState::Running | RuntimeState::Stopping
+                )
+            })
+        {
+            return Err(CoreError::validation(
+                ErrorCode::RuntimeConflict,
+                "a running profile must be stopped before archiving",
+            ));
+        }
+        let profile = self.repository.archive(&profile_id).await?;
+        self.view(profile).await
+    }
+
+    /// 从归档恢复为 active。
+    ///
+    /// # Errors
+    ///
+    /// 不存在、状态不是 archived，或写库失败。
+    pub async fn restore_profile(&self, id: &str) -> Result<ProfileView, CoreError> {
+        let profile = self.repository.restore(&Self::profile_id(id)).await?;
+        self.view(profile).await
+    }
+
+    /// 删除档案：先软删除（数据目录进回收站），再尝试 purge。
+    ///
+    /// 两步分开是为了 PRD-FR-004 的可恢复性：purge 失败时档案停在 `deleted`
+    /// 并记录 `deletion_error`，用户仍可重试，数据目录也还在。
+    ///
+    /// # Errors
+    ///
+    /// 不存在、仍在运行，或软删除失败。
+    pub async fn delete_profile(&self, id: &str) -> Result<ProfileView, CoreError> {
+        let profile_id = Self::profile_id(id);
+        if self
+            .supervisor
+            .state(&runtime_id(&profile_id.0))
+            .is_some_and(|snapshot| {
+                matches!(
+                    snapshot.state,
+                    RuntimeState::Starting | RuntimeState::Running | RuntimeState::Stopping
+                )
+            })
+        {
+            return Err(CoreError::validation(
+                ErrorCode::RuntimeConflict,
+                "a running profile must be stopped before deleting",
+            ));
+        }
+        let deleted = self.repository.soft_delete(&profile_id).await?;
+        // purge 成功时行已经没了，只能返回软删除那一刻的快照；失败时行还在，
+        // 重新读一次拿到 `deletion_error`。两种情况对调用方都是"已删除"。
+        if self.repository.purge(&profile_id).await.is_ok() {
+            return self.view(deleted).await;
+        }
+        let profile = self.repository.get(&profile_id).await?;
+        self.view(profile).await
+    }
+
     /// 更新档案；给出的指纹沿用已存 seed。
     ///
     /// # Errors

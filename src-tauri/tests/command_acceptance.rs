@@ -581,3 +581,109 @@ fn create_persists_group_tags_and_proxy() {
         );
     });
 }
+
+/// PRD-FR-001/003/004：复制、归档、恢复、删除都必须走通，且复制品换种子换目录。
+#[test]
+fn profile_lifecycle_duplicate_archive_restore_delete() {
+    assert_eq!(std::env::consts::OS, "macos");
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let state = state::AppState::open_at_with_kernel(directory.path().join("data"), None)
+        .expect("host state");
+    let app = mock_builder()
+        .manage(state)
+        .build(mock_context(noop_assets()))
+        .expect("mock app");
+    let host = app.state::<state::AppState>();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+
+    runtime.block_on(async {
+        let created = json(
+            &commands::profiles_create(
+                host.clone(),
+                state::CreateProfileInput {
+                    name: "lifecycle".into(),
+                    fingerprint: None,
+                    mode: Some(ProfileMode::Headful),
+                    start_url: None,
+                    notes: None,
+                    automation_api: None,
+                    group_id: None,
+                    tags: Vec::new(),
+                    proxy_id: None,
+                    kernel_version: None,
+                },
+            )
+            .await
+            .expect("create"),
+        );
+        let source_id = created["id"].as_str().expect("id").to_owned();
+        let source_seed = created["fingerprint"]["seed"].as_u64().expect("seed");
+
+        // 复制：必须换种子、换 id、换数据目录。
+        let copy = json(
+            &commands::profiles_duplicate(host.clone(), source_id.clone(), Some(false))
+                .await
+                .expect("duplicate"),
+        );
+        let copy_id = copy["id"].as_str().expect("copy id");
+        assert_ne!(copy_id, source_id, "a copy needs its own id");
+        assert_ne!(
+            copy["fingerprint"]["seed"].as_u64().expect("seed"),
+            source_seed,
+            "PRD-FR-003: a copy must not reuse the source seed"
+        );
+        // 数据目录由 data_root 与 id 推导，所以 id 不同即目录不同；这里在磁盘上
+        // 确认两个目录都真的建出来了，而不是只相信推导。
+        let profiles_root = host.data_root().join("profiles");
+        let source_dir = profiles_root.join(&source_id);
+        let copy_dir = profiles_root.join(copy_id);
+        assert!(
+            source_dir.is_dir(),
+            "the source directory must exist: {source_dir:?}"
+        );
+        assert!(
+            copy_dir.is_dir(),
+            "the copy directory must exist: {copy_dir:?}"
+        );
+        assert_ne!(source_dir, copy_dir);
+
+        // 归档后不可归档仍在运行的档案；这里没有启动，所以能归档。
+        let archived = json(
+            &commands::profiles_archive(host.clone(), source_id.clone())
+                .await
+                .expect("archive"),
+        );
+        assert_eq!(archived["status"], "archived");
+
+        // 已归档的档案不能再归档。
+        assert!(
+            commands::profiles_archive(host.clone(), source_id.clone())
+                .await
+                .is_err(),
+            "archiving twice must fail the transition"
+        );
+
+        let restored = json(
+            &commands::profiles_restore(host.clone(), source_id.clone())
+                .await
+                .expect("restore"),
+        );
+        assert_eq!(restored["status"], "active");
+
+        // 删除：进 deleted 状态，数据目录进回收站。
+        let deleted = json(
+            &commands::profiles_delete(host.clone(), source_id.clone())
+                .await
+                .expect("delete"),
+        );
+        assert_eq!(deleted["status"], "deleted");
+
+        // 已删除的档案不能再复制。
+        assert!(
+            commands::profiles_duplicate(host.clone(), source_id.clone(), Some(false))
+                .await
+                .is_err(),
+            "a deleted profile must not be copied"
+        );
+    });
+}

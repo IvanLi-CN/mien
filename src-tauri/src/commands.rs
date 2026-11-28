@@ -192,3 +192,39 @@ pub async fn kernel_record_executable(
         .await?;
     Ok(install.into())
 }
+
+/// 复制档案：新种子、新数据目录。
+#[tauri::command]
+pub async fn profiles_duplicate(
+    state: State<'_, AppState>,
+    id: String,
+    copy_fingerprint: Option<bool>,
+) -> CommandResult<ProfileView> {
+    Ok(state
+        .duplicate_profile(&id, copy_fingerprint.unwrap_or(false))
+        .await?)
+}
+
+/// 归档档案；运行中的档案必须先停止。
+#[tauri::command]
+pub async fn profiles_archive(
+    state: State<'_, AppState>,
+    id: String,
+) -> CommandResult<ProfileView> {
+    Ok(state.archive_profile(&id).await?)
+}
+
+/// 从归档恢复。
+#[tauri::command]
+pub async fn profiles_restore(
+    state: State<'_, AppState>,
+    id: String,
+) -> CommandResult<ProfileView> {
+    Ok(state.restore_profile(&id).await?)
+}
+
+/// 删除档案：软删除进回收状态，随后尝试 purge。
+#[tauri::command]
+pub async fn profiles_delete(state: State<'_, AppState>, id: String) -> CommandResult<ProfileView> {
+    Ok(state.delete_profile(&id).await?)
+}
