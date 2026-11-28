@@ -1518,6 +1518,7 @@ fn share_links_for_all_five_protocols_parse_through_the_command() {
 ///
 /// 拓扑：Xray 出站（`http` 协议）连本地转发代理，代理把绝对形式请求转给回显端点，
 /// 回显端点返回出口 IP 与地区。三者都是本进程内的回环套接字，不触碰外网。
+///
 #[test]
 fn check_succeeds_through_the_shared_engine() {
     assert_eq!(std::env::consts::OS, "macos");
@@ -1660,7 +1661,7 @@ fn serve(
     }
 }
 
-/// 处理一个客户端请求：`CONNECT` 建隧道，其余按绝对形式转发。
+/// 把绝对形式的 HTTP 请求转给目标主机，并把完整响应读回来。
 fn forward(request: &[u8]) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(request).ok()?;
     let mut lines = text.split("\r\n");
@@ -1669,10 +1670,6 @@ fn forward(request: &[u8]) -> Option<Vec<u8>> {
     let method = parts.next()?.to_owned();
     let target = parts.next()?.to_owned();
     let version = parts.next()?.to_owned();
-    if method == "CONNECT" {
-        // 隧道由调用方在 `serve` 里完成握手；这里只回 200，后续字节直接转发。
-        return None;
-    }
     let rest = target.strip_prefix("http://")?;
     let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
     let mut stream = std::net::TcpStream::connect(authority).ok()?;
@@ -1697,27 +1694,28 @@ fn forward(request: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// `CONNECT host:port` 隧道：回 200 后双向转发，直到任一侧关闭。
+///
+/// 握手必须先回：客户端在收到 200 之前不会发隧道字节，上游也不会开口。
+/// 两个方向并发拷贝；任何一侧读到错误或 EOF 就关掉两端，避免测试挂住。
 fn tunnel(client: &mut std::net::TcpStream, target: &str, first: &[u8]) -> std::io::Result<()> {
-    let mut upstream = std::net::TcpStream::connect(target)?;
-    upstream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-    client.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     std::io::Write::write_all(client, b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
-    // `first` 是握手头之后、已经读到的隧道字节（通常为空）。
+    let upstream = std::net::TcpStream::connect(target)?;
+    upstream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+    upstream.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
+    client.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     if !first.is_empty() {
-        std::io::Write::write_all(&mut upstream, first)?;
+        std::io::Write::write_all(&mut &upstream, first)?;
     }
     let mut client_read = client.try_clone()?;
     let mut upstream_write = upstream.try_clone()?;
     let up = std::thread::spawn(move || {
         let _ = std::io::copy(&mut client_read, &mut upstream_write);
-        let _ = upstream_write.shutdown(std::net::Shutdown::Write);
     });
+    let mut upstream_read = upstream;
     let mut client_write = client.try_clone()?;
-    let mut upstream_read = upstream.try_clone()?;
-    std::thread::spawn(move || {
-        let _ = std::io::copy(&mut upstream_read, &mut client_write);
-        let _ = client_write.shutdown(std::net::Shutdown::Write);
-    });
+    let _ = std::io::copy(&mut upstream_read, &mut client_write);
     let _ = up.join();
+    // 任一方向结束后关闭两端：探测客户端与回显端点都不再收发。
+    let _ = client.shutdown(std::net::Shutdown::Both);
     Ok(())
 }
