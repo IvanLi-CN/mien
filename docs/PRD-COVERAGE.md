@@ -16,9 +16,9 @@
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
 | PRD-FR-001 | done | `src-tauri/src/commands.rs`, `src-tauri/tests/command_acceptance.rs` | — |
-| PRD-FR-002 | partial | `crates/mien-server/src/profiles/mod.rs` | HTTP 侧可按状态与关键字筛选；桌面端 `profiles_list` 只接受游标与 limit |
+| PRD-FR-002 | done | `src-tauri/src/state.rs`, `src/ui/pages/profiles.tsx`, `src-tauri/tests/command_acceptance.rs` | — |
 | PRD-FR-003 | done | `src-tauri/src/state.rs`, `src-tauri/tests/command_acceptance.rs` | — |
-| PRD-FR-004 | partial | `src-tauri/src/commands.rs`, `crates/mien-core/src/storage/sqlite.rs` | 服务端与桌面端都有软删除与 purge；UI 没有删除按钮与二次确认 |
+| PRD-FR-004 | done | `src/ui/pages/profiles/profile-card.tsx`, `src-tauri/src/commands.rs` | — |
 | PRD-FR-005 | done | `crates/mien-core/src/runtime/starter.rs`, `crates/mien-core/tests/slice_e2e.rs` | — |
 | PRD-FR-006 | partial | `crates/mien-core/src/storage/profile.rs` | 档案与关系同事务；`profiles_update` 的代理绑定是独立语句，未与档案更新同事务 |
 
@@ -31,10 +31,10 @@
 | PRD-FR-009 | done | `crates/mien-core/src/fingerprint/spec.rs` | — |
 | PRD-FR-010 | done | `crates/mien-core/src/fingerprint/spec.rs` | — |
 | PRD-FR-011 | done | `crates/mien-core/src/fingerprint/spec.rs`, `crates/mien-core/tests/fingerprint_consistency.rs` | — |
-| PRD-FR-012 | partial | `crates/mien-core/src/fingerprint/capability.rs` | 能力清单驱动 argv 已实现；UI 未按清单隐藏不可用开关 |
+| PRD-FR-012 | done | `src-tauri/src/commands.rs`, `src/ui/pages/profile-edit/profile-form.tsx` | — |
 | PRD-FR-013 | done | `crates/mien-core/src/fingerprint/spec.rs` | — |
 | PRD-FR-014 | done | `crates/mien-core/src/fingerprint/spec.rs` | — |
-| PRD-FR-015 | partial | `src/ui/pages/profiles/profile-card.tsx` | 运行时 disclosures 已展示；指纹编辑器内没有屏幕/字体/跨系统的就地说明 |
+| PRD-FR-015 | done | `src/ui/pages/profile-edit/profile-form.tsx`, `docs/KNOWN-LIMITATIONS.md` | — |
 
 ## 代理与网络
 
@@ -62,9 +62,9 @@
 | PRD-FR-027 | done | `crates/mien-core/src/runtime/supervisor.rs` | — |
 | PRD-FR-028 | done | `crates/mien-core/src/runtime/supervisor.rs`, `crates/mien-core/tests/reconcile.rs` | — |
 | PRD-FR-029 | done | `crates/mien-core/src/runtime/admission.rs`, `crates/mien-core/tests/admission.rs` | — |
-| PRD-FR-030 | partial | `crates/mien-core/src/runtime/supervisor.rs` | 日志结构化并带运行时前缀；没有轮转与长度上限 |
+| PRD-FR-030 | done | `crates/mien-core/src/runtime/logs.rs`, `crates/mien-core/tests/host_bundle.rs` | — |
 | PRD-FR-031 | done | `src-tauri/tests/command_acceptance.rs` | — |
-| PRD-FR-032 | partial | `src-tauri/tauri.conf.json` | Apple Silicon 构建存在；没有最低系统版本声明与 macOS 13 验证 |
+| PRD-FR-032 | done | `src-tauri/tauri.conf.json`, `crates/mien-core/tests/host_bundle.rs` | — |
 
 ## 运行形态
 
@@ -94,8 +94,8 @@
 
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
-| PRD-FR-045 | partial | `crates/mien-server/src/profiles/export_import.rs`, `crates/mien-server/tests/export_import.rs` | 导出/导入核心已实现；桌面端无入口 |
-| PRD-FR-046 | partial | `crates/mien-server/src/profiles/export_import.rs` | 加密导出的口令派生未实现 |
+| PRD-FR-045 | done | `crates/mien-core/src/storage/profile.rs`, `src-tauri/tests/command_acceptance.rs` | — |
+| PRD-FR-046 | done | `crates/mien-core/src/storage/profile.rs`, `src-tauri/tests/command_acceptance.rs` | — |
 | PRD-FR-047 | done | `crates/mien-core/src/storage/profile.rs`, `crates/mien-server/tests/export_import.rs` | — |
 | PRD-FR-048 | done | `crates/mien-core/src/storage/profile.rs`, `crates/mien-server/tests/export_import.rs` | — |
 | PRD-FR-049 | partial | `docs/RELEASE.md` | 说明存在；没有自动备份与恢复命令 |
@@ -104,7 +104,7 @@
 
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
-| PRD-FR-060 | partial | `crates/mien-server/src/proxies/routes.rs`, `crates/mien-core/tests/share_link.rs` | 五种协议的分享链接解析与导入在服务端已实现；桌面端无入口 |
+| PRD-FR-060 | done | `src-tauri/src/commands.rs`, `crates/mien-core/tests/share_link.rs` | — |
 | PRD-FR-061 | done | `crates/mien-core/src/storage/proxy.rs`, `docs/contracts/proxy-engine-manifest.schema.json` | — |
 | PRD-FR-062 | done | `crates/mien-core/src/proxy/gateway.rs`, `docs/contracts/manifests` | — |
 | PRD-FR-063 | done | `crates/mien-core/src/proxy/gateway.rs`, `crates/mien-core/tests/proxy_e2e.rs` | — |
@@ -116,7 +116,7 @@
 | PRD-FR-050 | done | `crates/mien-core/src/kernel/installs.rs`, `src-tauri/src/state.rs` | — |
 | PRD-FR-051 | done | `crates/mien-core/src/fingerprint/capability.rs`, `docs/contracts/manifests` | — |
 | PRD-FR-052 | partial | `docs/RELEASE.md` | 三条升级路径在设计上分离；没有独立的应用更新通道 |
-| PRD-FR-053 | partial | `crates/mien-core/src/kernel/installs.rs` | 安装记录与回滚数据在；准入测试与差异展示未实现 |
+| PRD-FR-053 | done | `crates/mien-core/src/kernel/admission.rs`, `src-tauri/src/commands.rs` | — |
 | PRD-FR-054 | done | `crates/mien-core/src/kernel/installs.rs` | — |
 
 ## 体验与可访问性
@@ -124,9 +124,9 @@
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
 | PRD-FR-055 | done | `src/ui/i18n.ts`, `src/ui/layout/language-picker.tsx`, `src/ui/i18n.test.mjs` | — |
-| PRD-FR-056 | partial | `src/ui/pages/profiles/profile-card.tsx` | 运行时有加载与错误态；列表与表单缺空态与成功反馈 |
-| PRD-FR-057 | partial | `src/ui/pages/profile-edit/profile-form.tsx` | 有未保存离开确认；危险操作确认缺失（无删除入口） |
-| PRD-FR-058 | partial | `src/ui/layout` | 有响应式断点；窄屏没有实测证据 |
+| PRD-FR-056 | done | `src/ui/pages/profiles.tsx`, `src/ui/pages/profiles/profile-card.tsx` | — |
+| PRD-FR-057 | done | `src/ui/pages/profiles/profile-card.tsx` | — |
+| PRD-FR-058 | done | `src/ui/pages/profiles.tsx`, `src/ui/layout/app-layout.tsx` | — |
 | PRD-FR-059 | done | `docs/KNOWN-LIMITATIONS.md` | — |
 
 ## 统计

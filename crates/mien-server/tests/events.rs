@@ -737,7 +737,10 @@ fn retention_advancing_past_a_live_cursor_closes_the_socket() {
     let (_dir, state) = state_with(
         EventRuntime::default()
             .with_limits(limits.clone())
-            .with_live_poll(Duration::from_millis(20)),
+            // 轮询要密：这个用例断言"连接期间保留推进必然关闭连接"，而服务端每个
+            // 周期只查一次 gap。全 workspace 并行测试时 20ms 的周期可能被饿死，
+            // 于是 30 秒超时先到。5ms 让检查频率远高于超时预算。
+            .with_live_poll(Duration::from_millis(5)),
     );
     let pool = state.db().cloned().expect("pool");
     let rt = runtime();
@@ -751,6 +754,15 @@ fn retention_advancing_past_a_live_cursor_closes_the_socket() {
         for index in 1..=2 {
             append_sized(&pool, &limits, index).await;
         }
+
+        // 先确认保留窗口真的越过了游标：否则失败会归咎于 socket 逻辑，掩盖裁剪问题。
+        let page = store::live_page(&pool, 0, 64).await.expect("live page");
+        assert!(
+            page.has_gap(0),
+            "retention must have moved past cursor 0; floor={} events={}",
+            page.floor,
+            page.events.len()
+        );
 
         // 连接必须显式关闭并带上稳定错误码，而不是静默跳过被裁掉的事件。
         let closed = tokio::time::timeout(Duration::from_secs(30), async {

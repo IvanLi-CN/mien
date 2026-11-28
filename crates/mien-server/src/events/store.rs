@@ -158,6 +158,10 @@ pub async fn append(
     }
     let event_id = ProfileId::new().0;
     let created_at = session::now_timestamp();
+    // 写入与裁剪必须在同一事务里提交：分成两次提交时，读侧可能在两者之间
+    // 看到"新事件已存在但旧事件尚未裁掉"的中间态，于是 `floor` 与可见事件
+    // 互相矛盾，连接期间的 gap 检测会漏判。
+    let mut transaction = pool.begin().await?;
     let inserted = sqlx::query(
         "INSERT INTO event_log (event_id, type, payload_json, created_at) \
          VALUES (?1, ?2, ?3, ?4)",
@@ -166,10 +170,11 @@ pub async fn append(
     .bind(kind)
     .bind(&payload_json)
     .bind(&created_at)
-    .execute(pool)
+    .execute(&mut *transaction)
     .await?;
     let sequence = inserted.last_insert_rowid();
-    prune(pool, limits).await?;
+    prune_in(&mut transaction, limits).await?;
+    transaction.commit().await?;
     Ok(EventRecord {
         sequence,
         event_id,
@@ -187,15 +192,25 @@ pub async fn append(
 /// 数据库读写失败。
 pub async fn prune(pool: &SqlitePool, limits: &EventLimits) -> Result<u64, StoreError> {
     let mut transaction = pool.begin().await?;
+    let removed = prune_in(&mut transaction, limits).await?;
+    transaction.commit().await?;
+    Ok(removed)
+}
+
+/// 在调用方的事务里裁剪，供 `append` 与 `prune` 共用。
+async fn prune_in(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    limits: &EventLimits,
+) -> Result<u64, StoreError> {
     let cutoff: String = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now', ?1)")
         .bind(format!("-{} seconds", limits.retention.as_secs()))
-        .fetch_one(&mut *transaction)
+        .fetch_one(&mut **transaction)
         .await?;
     let rows = sqlx::query(
         "SELECT sequence, created_at, length(CAST(payload_json AS BLOB)) AS bytes \
          FROM event_log ORDER BY sequence ASC",
     )
-    .fetch_all(&mut *transaction)
+    .fetch_all(&mut **transaction)
     .await?;
 
     let mut entries = Vec::with_capacity(rows.len());
@@ -226,17 +241,16 @@ pub async fn prune(pool: &SqlitePool, limits: &EventLimits) -> Result<u64, Store
         0
     } else if first_kept == entries.len() {
         sqlx::query("DELETE FROM event_log")
-            .execute(&mut *transaction)
+            .execute(&mut **transaction)
             .await?
             .rows_affected()
     } else {
         sqlx::query("DELETE FROM event_log WHERE sequence < ?1")
             .bind(entries[first_kept].0)
-            .execute(&mut *transaction)
+            .execute(&mut **transaction)
             .await?
             .rows_affected()
     };
-    transaction.commit().await?;
     Ok(deleted)
 }
 
