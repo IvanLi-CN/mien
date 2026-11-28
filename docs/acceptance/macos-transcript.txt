@@ -1,0 +1,18 @@
+# macOS 27.2 (26B123) arm64 — 验收命令输出
+# 生成时间: 2026-11-28T16:21:58Z
+# 命令: MIEN_KERNEL_BIN=<kernel> cargo test --test command_acceptance -- --nocapture
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.70s
+     Running tests/command_acceptance.rs (target/debug/deps/command_acceptance-1b230964fcfaac6b)
+
+running 5 tests
+test commands::tests::command_error_carries_the_stable_code ... ok
+test create_persists_group_tags_and_proxy ... ok
+test profile_lifecycle_duplicate_archive_restore_delete ... ok
+start: state="running" isolation="enforced" reducedAssurance=true runtimeId=rt-01M8HFC9PP0000000000000RWJ disclosures=[String("ipv6_mode is unverified; the runtime fails closed and reports reduced assurance"), String("disable_non_proxied_udp is unverified; the runtime fails closed and reports reduced assurance"), String("direct mode: no proxy-level DNS or fail-closed guarantee")]
+status: pid=91027 pgrep=[91027]
+test create_start_status_stop_start_through_the_command_layer ... ok
+test automation_api_exposes_a_reachable_cdp_port ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.74s
+

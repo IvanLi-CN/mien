@@ -946,3 +946,70 @@ async fn dead_node_never_reaches_origin() {
         engine.stop(Duration::from_secs(1)).await.unwrap();
     }
 }
+
+/// PRD-FR-063：协议引擎的管理 API 只绑定回环，局域网地址不可达。
+///
+/// 配置里写 `127.0.0.1` 只是声明；这里真的把引擎拉起来，再用本机的非回环
+/// 地址去连同一个端口，必须连不上。没有非回环地址的机器跳过。
+#[tokio::test]
+async fn engine_api_is_not_reachable_from_a_lan_address() {
+    let Some(bin) = std::env::var_os("MIEN_XRAY_BIN").map(std::path::PathBuf::from) else {
+        eprintln!("skipped: MIEN_XRAY_BIN not set");
+        return;
+    };
+    if !bin.is_file() {
+        eprintln!("skipped: MIEN_XRAY_BIN does not point at a file");
+        return;
+    }
+
+    // 找一个本机的非回环 IPv4；没有就跳过，不能把"没有局域网"当成"不可达"。
+    let Some(lan) = local_lan_ip() else {
+        eprintln!("skipped: this host has no non-loopback IPv4 address");
+        return;
+    };
+
+    // 引擎启动要求真实摘要，空串会被校验拒绝。
+    let digest = mien_core::kernel::registry::binary_sha256(&bin).expect("hash the engine");
+    let engine = mien_core::proxy::engine::EngineProcess::start(&bin, &digest)
+        .await
+        .expect("start the engine");
+    let port = engine.api_port();
+    assert!(port != 0, "the engine must report the port it bound");
+
+    // 回环必须通。
+    let loopback = std::net::TcpStream::connect_timeout(
+        &([127, 0, 0, 1], port).into(),
+        std::time::Duration::from_secs(5),
+    );
+    assert!(loopback.is_ok(), "the API must answer on loopback: {loopback:?}");
+
+    // 非回环必须连不上。
+    let blocked = std::net::TcpStream::connect_timeout(
+        &(lan, port).into(),
+        std::time::Duration::from_secs(2),
+    );
+    assert!(
+        blocked.is_err(),
+        "the engine API answered on {lan}:{port}; it must bind loopback only"
+    );
+    drop(engine);
+}
+
+/// 返回本机的一个非回环 IPv4 地址。
+fn local_lan_ip() -> Option<std::net::Ipv4Addr> {
+    let output = std::process::Command::new("ifconfig").output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("inet ") else {
+            continue;
+        };
+        let addr = rest.split_whitespace().next()?;
+        if let Ok(ip) = addr.parse::<std::net::Ipv4Addr>() {
+            if !ip.is_loopback() && !ip.is_link_local() {
+                return Some(ip);
+            }
+        }
+    }
+    None
+}

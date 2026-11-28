@@ -49,7 +49,7 @@
 | PRD-FR-022 | partial | `crates/mien-server/src/proxies/routes.rs` | 服务端有 `check`；桌面端无代理连通性检查 |
 | PRD-FR-023 | partial | `crates/mien-core/src/fingerprint/spec.rs` | `doh_mode`/`ipv6_mode` 写入 argv 并标 unverified；无 DNS canary |
 | PRD-FR-065 | done | `crates/mien-core/src/proxy/gateway.rs` | — |
-| PRD-FR-066 | partial | `crates/mien-core/src/proxy/attach.rs` | 出站键按配置去重；没有测试证明同节点两次绑定的键相同 |
+| PRD-FR-066 | done | `crates/mien-core/src/proxy/keys.rs`, `crates/mien-core/tests/share_link.rs` | — |
 | PRD-FR-067 | done | `crates/mien-core/src/proxy/gateway.rs`, `crates/mien-core/tests/slice_e2e.rs` | — |
 
 ## 运行时
@@ -107,7 +107,7 @@
 | PRD-FR-060 | partial | `crates/mien-server/src/proxies/routes.rs`, `crates/mien-core/tests/share_link.rs` | 五种协议的分享链接解析与导入在服务端已实现；桌面端无入口 |
 | PRD-FR-061 | done | `crates/mien-core/src/storage/proxy.rs`, `docs/contracts/proxy-engine-manifest.schema.json` | — |
 | PRD-FR-062 | done | `crates/mien-core/src/proxy/gateway.rs`, `docs/contracts/manifests` | — |
-| PRD-FR-063 | partial | `crates/mien-core/src/proxy/gateway.rs` | 引擎 API 绑定回环且凭据脱敏；没有测试证明局域网不可达 |
+| PRD-FR-063 | done | `crates/mien-core/src/proxy/gateway.rs`, `crates/mien-core/tests/proxy_e2e.rs` | — |
 
 ## 内核与协议引擎管理
 
