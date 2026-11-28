@@ -142,6 +142,11 @@ pub fn open_and_migrate(path: &std::path::Path) -> Result<sqlx::SqlitePool, Core
             "kernel_installs",
             include_str!("../../../../migrations/0009_kernel_installs.sql"),
         ),
+        (
+            10,
+            "viewer_tickets",
+            include_str!("../../../../migrations/0010_viewer_tickets.sql"),
+        ),
     ];
     runtime.block_on(apply_all(&pool, FILES))?;
     Ok(pool)

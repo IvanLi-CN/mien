@@ -31,6 +31,13 @@ DATA_ROOT="${MIEN_DATA_ROOT:-/data}"
 
 mkdir -p "$XDG_RUNTIME_DIR"
 chmod 0700 "$XDG_RUNTIME_DIR"
+# Xvfb 在非 root 下必须在 `/tmp/.X11-unix` 建 socket。运行时 `/tmp` 常是 tmpfs，
+# 镜像里预建的目录会消失，所以每次启动都重新确保它存在且可写。
+mkdir -p /tmp/.X11-unix 2>/dev/null || true
+[ -w /tmp/.X11-unix ] || {
+    echo "entrypoint: /tmp/.X11-unix is not writable; the virtual display cannot start" >&2
+    exit 1
+}
 : >"$XAUTHORITY"
 chmod 0600 "$XAUTHORITY"
 COOKIE=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')

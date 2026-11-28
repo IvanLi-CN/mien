@@ -44,6 +44,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/profiles/{profile_id}/start", post(start))
         .route("/api/v1/profiles/{profile_id}/stop", post(stop))
         .route("/api/v1/profiles/{profile_id}/runtime", get(runtime))
+        .route("/api/v1/profiles/{profile_id}/viewer", post(viewer))
         .route(
             "/api/v1/profiles/{profile_id}/export",
             post(super::export_import::export_handler),
@@ -523,4 +524,62 @@ async fn read_body(response: Response) -> String {
         return String::new();
     }
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// 查看器 scope（PRD-FR-035）。
+pub const SCOPE_VIEWER: &str = "viewer.access";
+
+/// noVNC 入口的基地址；未配置时查看器不可用。
+fn viewer_base_url() -> Option<String> {
+    std::env::var("MIEN_VIEWER_BASE_URL")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+#[derive(serde::Serialize)]
+struct ViewerSession {
+    url: String,
+    expires_at: String,
+}
+
+/// `POST /api/v1/profiles/{id}/viewer`：签发一次性 noVNC 链接。
+///
+/// 默认关闭：`MIEN_VIEWER_BASE_URL` 未配置时返回 503，而不是给一个指不到任何
+/// 东西的 URL。令牌只存哈希、单次可用、60 秒过期。
+async fn viewer(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Extension(request_id): Extension<RequestId>,
+    Path(profile_id): Path<String>,
+) -> Response {
+    if let Err(error) = require_scope(&principal, SCOPE_VIEWER) {
+        return error.into_response(&request_id);
+    }
+    // 默认关闭：没有配置入口就明确不可用，不给一个指不到东西的 URL。
+    let Some(base) = viewer_base_url() else {
+        return super::ApiError::validation(
+            "viewer",
+            "the viewer entry point is not enabled; set MIEN_VIEWER_BASE_URL",
+        )
+        .into_response(&request_id);
+    };
+    match super::load_profile(&state, &profile_id).await {
+        Ok(_) => {}
+        Err(error) => return error.into_response(&request_id),
+    }
+    let pool = match super::pool_for(&state) {
+        Ok(pool) => pool,
+        Err(error) => return error.into_response(&request_id),
+    };
+    match super::viewer::issue(pool, &profile_id, super::viewer::VIEWER_TTL).await {
+        Ok((ticket, expires_at)) => {
+            let separator = if base.contains('?') { '&' } else { '?' };
+            ok(&ViewerSession {
+                url: format!("{base}{separator}ticket={ticket}"),
+                expires_at,
+            })
+        }
+        Err(error) => super::ApiError::from_core(error).into_response(&request_id),
+    }
 }

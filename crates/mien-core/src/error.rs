@@ -48,6 +48,7 @@ error_codes! {
     ProfileNotDeleted => "PROFILE_NOT_DELETED",
     ProfilePurgeFailed => "PROFILE_PURGE_FAILED",
     ProxyNotFound => "PROXY_NOT_FOUND",
+    ViewerTicketInvalid => "VIEWER_TICKET_INVALID",
     RuntimeNotFound => "RUNTIME_NOT_FOUND",
     TokenNotFound => "TOKEN_NOT_FOUND",
     ProfileArchived => "PROFILE_ARCHIVED",

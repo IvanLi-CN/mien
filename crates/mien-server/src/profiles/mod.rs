@@ -16,6 +16,7 @@ pub mod idempotency;
 pub mod payload;
 pub mod routes;
 pub mod view;
+pub mod viewer;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

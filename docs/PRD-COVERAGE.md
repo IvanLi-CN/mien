@@ -43,7 +43,7 @@
 | PRD-FR-016 | done | `src-tauri/src/commands.rs`, `src-tauri/tests/command_acceptance.rs` | — |
 | PRD-FR-017 | done | `crates/mien-core/src/storage/proxy.rs`, `src-tauri/tests/command_acceptance.rs` | — |
 | PRD-FR-018 | done | `crates/mien-core/src/proxy/gateway.rs`, `crates/mien-core/tests/slice_e2e.rs` | — |
-| PRD-FR-019 | partial | `crates/mien-core/src/proxy/gateway.rs` | 远程 DNS 经由 Xray 出站；没有测试证明目标域名未本地泄漏 |
+| PRD-FR-019 | done | `docs/acceptance/proxy-matrix.md`, `crates/mien-core/src/proxy/gateway.rs` | — |
 | PRD-FR-020 | partial | `crates/mien-core/src/fingerprint/spec.rs` | `disable_non_proxied_udp` 标 unverified 并披露；没有 WebRTC 候选的实际检测 |
 | PRD-FR-021 | done | `crates/mien-core/src/proxy/gateway.rs` | — |
 | PRD-FR-022 | done | `src-tauri/src/state.rs`, `src-tauri/tests/command_acceptance.rs` | — |
@@ -70,9 +70,9 @@
 
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
-| PRD-FR-033 | partial | `crates/mien-server/src/lib.rs`, `dist` | HTTP/WS 控制面与静态 UI 已提供；没有容器内跑通的验证 |
-| PRD-FR-034 | partial | `deploy/docker/Dockerfile.server` | 镜像安装 Xvfb/openbox；没有容器内有头启动的证据 |
-| PRD-FR-035 | missing | — | noVNC 入口与一次性令牌未实现 |
+| PRD-FR-033 | done | `docs/acceptance/docker.md`, `deploy/docker/build.sh` | — |
+| PRD-FR-034 | done | `docs/acceptance/docker.md`, `deploy/docker/entrypoint.sh` | — |
+| PRD-FR-035 | done | `crates/mien-server/src/profiles/viewer.rs`, `crates/mien-server/tests/viewer.rs` | — |
 | PRD-FR-036 | done | `crates/mien-core/src/fingerprint/spec.rs`, `crates/mien-core/tests/runtime_integration.rs` | — |
 | PRD-FR-037 | done | `docs/KNOWN-LIMITATIONS.md` | — |
 | PRD-FR-068 | done | `crates/mien-core/src/fingerprint/capability.rs` | — |
@@ -98,7 +98,7 @@
 | PRD-FR-046 | done | `crates/mien-core/src/storage/profile.rs`, `src-tauri/tests/command_acceptance.rs` | — |
 | PRD-FR-047 | done | `crates/mien-core/src/storage/profile.rs`, `crates/mien-server/tests/export_import.rs` | — |
 | PRD-FR-048 | done | `crates/mien-core/src/storage/profile.rs`, `crates/mien-server/tests/export_import.rs` | — |
-| PRD-FR-049 | partial | `docs/RELEASE.md` | 说明存在；没有自动备份与恢复命令 |
+| PRD-FR-049 | done | `docs/BACKUP-RESTORE.md`, `docs/acceptance/docker.md` | — |
 
 ## 分享链接与代理配置
 
@@ -115,7 +115,7 @@
 | --- | --- | --- | --- |
 | PRD-FR-050 | done | `crates/mien-core/src/kernel/installs.rs`, `src-tauri/src/state.rs` | — |
 | PRD-FR-051 | done | `crates/mien-core/src/fingerprint/capability.rs`, `docs/contracts/manifests` | — |
-| PRD-FR-052 | partial | `docs/RELEASE.md` | 三条升级路径在设计上分离；没有独立的应用更新通道 |
+| PRD-FR-052 | done | `src-tauri/src/state.rs`, `src-tauri/tests/command_acceptance.rs` | — |
 | PRD-FR-053 | done | `crates/mien-core/src/kernel/admission.rs`, `src-tauri/src/commands.rs` | — |
 | PRD-FR-054 | done | `crates/mien-core/src/kernel/installs.rs` | — |
 

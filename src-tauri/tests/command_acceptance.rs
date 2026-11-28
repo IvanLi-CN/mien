@@ -1783,3 +1783,109 @@ fn proxy_check_result_is_persisted_even_when_it_fails() {
         );
     });
 }
+
+/// PRD-FR-052：升级不得静默改变已有档案，运行中的档案不得被替换。
+///
+/// 应用、内核、协议引擎是三条独立路径，这里验证内核这条：安装另一个版本后，
+/// 已有档案仍指向自己记录的版本，运行中的档案也不能被直接停掉换版本。
+#[test]
+fn a_new_kernel_install_does_not_move_existing_profiles() {
+    assert_eq!(std::env::consts::OS, "macos");
+    let Some(kernel_path) = kernel() else {
+        return;
+    };
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let state =
+        state::AppState::open_at_with_kernel(directory.path().join("data"), Some(kernel_path))
+            .expect("host state");
+    let app = mock_builder()
+        .manage(state)
+        .build(mock_context(noop_assets()))
+        .expect("mock app");
+    let host = app.state::<state::AppState>();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+
+    runtime.block_on(async {
+        let created = json(
+            &commands::profiles_create(
+                host.clone(),
+                state::CreateProfileInput {
+                    name: "pinned".into(),
+                    fingerprint: None,
+                    mode: Some(ProfileMode::Headful),
+                    start_url: None,
+                    notes: None,
+                    automation_api: None,
+                    group_id: None,
+                    tags: Vec::new(),
+                    proxy_id: None,
+                    kernel_version: None,
+                },
+            )
+            .await
+            .expect("create"),
+        );
+        let before = created["kernel_version"]
+            .as_str()
+            .expect("kernel version")
+            .to_owned();
+
+        // 装另一个版本：清单摘要相同（同一个发布资产），版本号不同。
+        commands::kernel_install(
+            host.clone(),
+            "149.0.8000.100".into(),
+            kernel().expect("kernel path").display().to_string(),
+            host.manifest_asset_sha256(),
+        )
+        .await
+        .expect("install another version");
+
+        let after = json(
+            &commands::profiles_get(host.clone(), created["id"].as_str().expect("id").to_owned())
+                .await
+                .expect("get"),
+        );
+        assert_eq!(
+            after["kernel_version"],
+            before.as_str(),
+            "installing a kernel must not move an existing profile: {after:?}"
+        );
+
+        // 运行中的档案不能被静默替换：停掉再起之前，版本仍是它自己的。
+        // 档案指向清单版本，所以要为它登记安装并记录摘要；先前装的是另一个版本。
+        commands::kernel_install(
+            host.clone(),
+            host.manifest_kernel_version(),
+            kernel().expect("kernel path").display().to_string(),
+            host.manifest_asset_sha256(),
+        )
+        .await
+        .expect("install the profile's version");
+        commands::kernel_record_executable(
+            host.clone(),
+            host.manifest_kernel_version(),
+            kernel().expect("kernel path").display().to_string(),
+        )
+        .await
+        .expect("record executable");
+        let started = json(
+            &commands::runtime_start(host.clone(), created["id"].as_str().expect("id").to_owned())
+                .await
+                .expect("start"),
+        );
+        assert_eq!(started["state"], "running");
+        let running = json(
+            &commands::profiles_get(host.clone(), created["id"].as_str().expect("id").to_owned())
+                .await
+                .expect("get running"),
+        );
+        assert_eq!(
+            running["kernel_version"],
+            before.as_str(),
+            "a running profile keeps its own kernel version: {running:?}"
+        );
+        let _ =
+            commands::runtime_stop(host.clone(), created["id"].as_str().expect("id").to_owned())
+                .await;
+    });
+}

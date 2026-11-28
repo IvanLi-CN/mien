@@ -148,6 +148,10 @@ RUN chmod 0555 /usr/local/bin/entrypoint.sh /usr/local/bin/healthcheck.sh \
 # file at container creation. The image copy is never applied by itself.
 COPY seccomp/chromium.json /opt/mien/seccomp/chromium.json
 
+# Xvfb 在非 root 下必须在 `/tmp/.X11-unix` 建 socket，而它不会自己创建目录。
+# 不预建时启动日志是 `_XSERVTransmkdir: ERROR: euid != 0`，随后显示不可用。
+RUN mkdir -p /tmp/.X11-unix && chown 10001:10001 /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
+
 USER 10001:10001
 WORKDIR /data
 
