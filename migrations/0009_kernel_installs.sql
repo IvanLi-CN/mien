@@ -1,19 +1,39 @@
--- 内核安装记录。
+-- 内核与协议引擎的安装记录；DDL 逐字取自 `docs/DATABASE-SCHEMA.md` 第 2 节。
 --
--- 没有这张表时，`verify_kernel` 只能拿刚算出的摘要跟它自己比对，恒真。有了
--- 记录，启动时比对的是"安装那一刻写下的摘要"与"现在磁盘上的字节"，任何替换、
--- 半截写入或路径劫持都会暴露。
+-- 双哈希是这里的要点：`asset_sha256` 是发布资产（DMG/tar）的摘要，
+-- `binary_sha256` 是解包后可执行文件的摘要，运行时只比对后者。缺这张表时
+-- 启动校验只能拿刚算出的摘要跟它自己比，恒真。
+--
+-- `active` 加部分唯一索引让同一平台只保留一个生效版本，其余版本并存以便回滚。
 CREATE TABLE kernel_installs (
-  -- 内核版本，例如 148.0.7778.215
   version TEXT NOT NULL,
-  -- 平台三元组，例如 macos-arm64；同一版本在不同平台是不同安装。
-  platform TEXT NOT NULL,
-  -- 解包后可执行文件的 SHA-256（不是下载归档的摘要）。
-  executable_sha256 TEXT NOT NULL,
-  -- 安装到时使用的可执行文件绝对路径，供诊断；不作为信任依据。
-  executable_path TEXT NOT NULL,
-  -- 来源资产的摘要（DMG/tar 等），用于追溯这份安装来自哪个发布物。
-  source_asset_sha256 TEXT,
-  created_at TEXT NOT NULL,
+  platform TEXT NOT NULL CHECK (platform IN ('macos-arm64','linux-x86_64','windows-x64')),
+  path TEXT NOT NULL,
+  asset_sha256 TEXT NOT NULL CHECK (length(asset_sha256) = 64 AND asset_sha256 NOT GLOB '*[^0-9a-f]*'),
+  binary_sha256 TEXT CHECK (binary_sha256 IS NULL OR (length(binary_sha256) = 64 AND binary_sha256 NOT GLOB '*[^0-9a-f]*')),
+  manifest_json TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0,1)),
+  installed_at TEXT NOT NULL,
   PRIMARY KEY (version, platform)
 );
+
+CREATE UNIQUE INDEX idx_kernel_active_per_platform
+  ON kernel_installs(platform) WHERE active = 1;
+
+CREATE TABLE proxy_engine_installs (
+  engine TEXT NOT NULL CHECK (engine = 'xray-core'),
+  version TEXT NOT NULL,
+  platform TEXT NOT NULL CHECK (platform IN ('macos-arm64','linux-x86_64','windows-x64')),
+  path TEXT NOT NULL,
+  asset_sha256 TEXT NOT NULL CHECK (length(asset_sha256) = 64 AND asset_sha256 NOT GLOB '*[^0-9a-f]*'),
+  binary_sha256 TEXT CHECK (binary_sha256 IS NULL OR (length(binary_sha256) = 64 AND binary_sha256 NOT GLOB '*[^0-9a-f]*')),
+  manifest_json TEXT NOT NULL,
+  license TEXT NOT NULL CHECK (license = 'MPL-2.0'),
+  source_url TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0,1)),
+  installed_at TEXT NOT NULL,
+  PRIMARY KEY (engine, version, platform)
+);
+
+CREATE UNIQUE INDEX idx_engine_active_per_platform
+  ON proxy_engine_installs(platform) WHERE active = 1;

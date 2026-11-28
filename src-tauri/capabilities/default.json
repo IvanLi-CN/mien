@@ -11,6 +11,7 @@
     "allow-profiles-create",
     "allow-profiles-update",
     "allow-kernel-install",
+    "allow-kernel-record-executable",
     "allow-runtime-start",
     "allow-runtime-stop",
     "allow-runtime-status"

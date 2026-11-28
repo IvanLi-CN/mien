@@ -12,6 +12,7 @@ fn main() {
             "profiles_create",
             "profiles_update",
             "kernel_install",
+            "kernel_record_executable",
             "runtime_start",
             "runtime_stop",
             "runtime_status",

@@ -116,17 +116,27 @@ fn create_start_status_stop_start_through_the_command_layer() {
         );
 
         // 启动前必须先登记安装：校验拿的是"安装时的摘要"，不是刚算出来的自己。
+        let executable = kernel().expect("kernel path").display().to_string();
         let installed = json(
             &commands::kernel_install(
                 host.clone(),
                 host.manifest_kernel_version(),
-                kernel().expect("kernel path").display().to_string(),
-                None,
+                executable.clone(),
+                host.manifest_asset_sha256(),
             )
             .await
             .expect("install"),
         );
         assert_eq!(installed["version"], host.manifest_kernel_version());
+        // 第二步：解包后的摘要。契约里 `binary_sha256` 与 `asset_sha256` 分开，
+        // 运行时只比对前者。
+        commands::kernel_record_executable(
+            host.clone(),
+            host.manifest_kernel_version(),
+            executable,
+        )
+        .await
+        .expect("record executable");
 
         // 2. 启动：有头内核真的起来；disclosures 必须带 direct 与 unverified 说明。
         let started = json(
@@ -282,14 +292,22 @@ fn automation_api_exposes_a_reachable_cdp_port() {
         );
         let profile_id = created["id"].as_str().expect("profile id").to_owned();
 
+        let executable = kernel().expect("kernel path").display().to_string();
         commands::kernel_install(
             host.clone(),
             host.manifest_kernel_version(),
-            kernel().expect("kernel path").display().to_string(),
-            None,
+            executable.clone(),
+            host.manifest_asset_sha256(),
         )
         .await
         .expect("install");
+        commands::kernel_record_executable(
+            host.clone(),
+            host.manifest_kernel_version(),
+            executable,
+        )
+        .await
+        .expect("record executable");
 
         let started = json(
             &commands::runtime_start(host.clone(), profile_id.clone())

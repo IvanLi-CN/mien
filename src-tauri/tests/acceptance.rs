@@ -75,15 +75,21 @@ fn create_start_stop_start_through_the_host_state() {
             .expect("create");
         let profile_id = created.profile.id.0.clone();
 
-        // 启动前必须先登记安装；没有记录时启动会 fail-closed。
+        // 启动前必须先登记安装并记录解包后的摘要，两步都对应
+        // `kernel_installs` 的双哈希；缺一步启动都会 fail-closed。
+        let executable = kernel().expect("kernel path");
         state
             .install_kernel(
                 &state.manifest_kernel_version(),
-                &kernel().expect("kernel path"),
-                None,
+                &executable,
+                &state.manifest_asset_sha256(),
             )
             .await
             .expect("install");
+        state
+            .record_kernel_executable(&state.manifest_kernel_version(), &executable)
+            .await
+            .expect("record executable");
 
         let first = state.start_runtime(&profile_id).await.expect("first start");
         assert_eq!(first.state, RuntimeState::Running);

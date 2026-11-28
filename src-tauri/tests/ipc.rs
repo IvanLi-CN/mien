@@ -35,6 +35,7 @@ fn build_app(state: state::AppState) -> tauri::App<tauri::test::MockRuntime> {
             commands::profiles_create,
             commands::profiles_update,
             commands::kernel_install,
+            commands::kernel_record_executable,
             commands::runtime_start,
             commands::runtime_stop,
             commands::runtime_status,
@@ -213,11 +214,28 @@ fn ui_payloads_drive_the_real_kernel_lifecycle() {
         json!({
             "version": std::env::var("MIEN_KERNEL_VERSION").unwrap_or_else(|_| "148.0.7778.215".into()),
             "executable": std::env::var("MIEN_KERNEL_BIN").expect("MIEN_KERNEL_BIN"),
+            "assetSha256": "b72f091e2e1a7583eed389c4b8e3534ed355e568af8c8bbf8fc30a25e23ca679",
         }),
     );
     assert!(
-        installed["executableSha256"].is_string(),
-        "kernel_install must report the digest it recorded: {installed:?}"
+        installed["assetSha256"].is_string(),
+        "kernel_install must report the asset digest it verified: {installed:?}"
+    );
+    assert!(
+        installed["binarySha256"].is_null(),
+        "the binary digest is recorded in a second step: {installed:?}"
+    );
+    let recorded = invoke(
+        &webview,
+        "kernel_record_executable",
+        json!({
+            "version": std::env::var("MIEN_KERNEL_VERSION").unwrap_or_else(|_| "148.0.7778.215".into()),
+            "executable": std::env::var("MIEN_KERNEL_BIN").expect("MIEN_KERNEL_BIN"),
+        }),
+    );
+    assert!(
+        recorded["binarySha256"].is_string(),
+        "kernel_record_executable must return the recorded digest: {recorded:?}"
     );
 
     // 2. 启动：有头窗口出现，disclosures 必须包含 direct 与 unverified 网络控制。

@@ -136,38 +136,59 @@ mod tests {
     }
 }
 
-/// 内核安装结果，供 UI 展示"已安装哪个版本、摘要是什么"。
+/// 内核安装视图，字段取自 `kernel_installs`。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KernelInstallView {
     pub version: String,
     pub platform: String,
-    pub executable_sha256: String,
-    pub executable_path: String,
+    pub path: String,
+    pub asset_sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_asset_sha256: Option<String>,
+    pub binary_sha256: Option<String>,
+    pub active: bool,
+    pub installed_at: String,
 }
 
-/// 登记一次内核安装。运行时的启动校验依赖这条记录。
+impl From<mien_core::kernel::installs::KernelInstallRecord> for KernelInstallView {
+    fn from(install: mien_core::kernel::installs::KernelInstallRecord) -> Self {
+        Self {
+            version: install.version,
+            platform: install.platform,
+            path: install.path,
+            asset_sha256: install.asset_sha256,
+            binary_sha256: install.binary_sha256,
+            active: install.active,
+            installed_at: install.installed_at,
+        }
+    }
+}
+
+/// 登记一次内核安装：资产摘要必须与清单一致。
+///
+/// 解包后的可执行文件摘要另由 `kernel_record_executable` 写入。
 #[tauri::command]
 pub async fn kernel_install(
     state: State<'_, AppState>,
     version: String,
     executable: String,
-    source_asset_sha256: Option<String>,
+    asset_sha256: String,
 ) -> CommandResult<KernelInstallView> {
     let install = state
-        .install_kernel(
-            &version,
-            std::path::Path::new(&executable),
-            source_asset_sha256.as_deref(),
-        )
+        .install_kernel(&version, std::path::Path::new(&executable), &asset_sha256)
         .await?;
-    Ok(KernelInstallView {
-        version: install.version,
-        platform: install.platform,
-        executable_sha256: install.executable_sha256,
-        executable_path: install.executable_path,
-        source_asset_sha256: install.source_asset_sha256,
-    })
+    Ok(install.into())
+}
+
+/// 记录解包后可执行文件的摘要；运行时校验只比对这个值。
+#[tauri::command]
+pub async fn kernel_record_executable(
+    state: State<'_, AppState>,
+    version: String,
+    executable: String,
+) -> CommandResult<KernelInstallView> {
+    let install = state
+        .record_kernel_executable(&version, std::path::Path::new(&executable))
+        .await?;
+    Ok(install.into())
 }

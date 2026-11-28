@@ -391,6 +391,12 @@ impl AppState {
         self.manifest.kernel_version.clone()
     }
 
+    /// 清单声明的发布资产摘要；安装时比对它证明内核来自锁定的发布物。
+    #[allow(dead_code)]
+    pub fn manifest_asset_sha256(&self) -> String {
+        self.manifest.sha256.clone()
+    }
+
     /// 档案库连接池；命令层与集成测试读关系表时用它，不必暴露整个仓储。
     /// 集成测试作为独立 crate 编译，因此 `cfg(test)` 覆盖不到这里。
     #[allow(dead_code)]
@@ -416,43 +422,79 @@ impl AppState {
         Ok(KernelBinary { path, sha256 })
     }
 
-    /// 登记一次内核安装：可执行文件必须在位，且来源资产摘要必须与清单一致。
+    /// 登记一次内核安装：解包目录已存在、资产摘要与清单一致。
     ///
-    /// 这是校验的另一半。没有它，`start_runtime` 的 fail-closed 会让产品完全
-    /// 无法启动；有了它，安装过的内核才被信任。
+    /// 这是 `docs/DATABASE-SCHEMA.md` 里 `kernel_installs` 的第一半：
+    /// `asset_sha256` 证明这份内核来自锁定的发布资产。解包后的可执行文件摘要
+    /// 由 [`Self::record_kernel_executable`] 单独写入，因为解包是另一步。
     ///
     /// # Errors
     ///
-    /// 可执行文件缺失、来源摘要与清单不符，或写库失败。
+    /// 资产摘要与清单不符、可执行文件缺失，或写库失败。
     pub async fn install_kernel(
         &self,
         version: &str,
         executable: &Path,
-        source_asset_sha256: Option<&str>,
-    ) -> Result<mien_core::kernel::installs::KernelInstall, CoreError> {
+        asset_sha256: &str,
+    ) -> Result<mien_core::kernel::installs::KernelInstallRecord, CoreError> {
+        // 资产摘要必须与清单一致：否则"安装"只是把一个任意文件记成可信。
+        if !asset_sha256.eq_ignore_ascii_case(&self.manifest.sha256) {
+            return Err(CoreError::validation(
+                ErrorCode::KernelChecksumMismatch,
+                "source asset digest does not match the pinned manifest",
+            ));
+        }
         if !executable.is_file() {
             return Err(kernel_missing());
         }
-        // 声明了来源就必须与清单一致：否则"安装"只是把一个任意文件记成可信。
-        if let Some(asset) = source_asset_sha256 {
-            let expected = self.manifest.sha256.to_ascii_lowercase();
-            if asset.to_ascii_lowercase() != expected {
-                return Err(CoreError::validation(
-                    ErrorCode::KernelChecksumMismatch,
-                    "source asset digest does not match the pinned manifest",
-                ));
-            }
-        }
-        let sha256 = mien_core::kernel::registry::binary_sha256(executable)?;
-        let install = mien_core::kernel::installs::KernelInstall {
+        let install = mien_core::kernel::installs::KernelInstallRecord {
             version: version.to_owned(),
             platform: self.manifest.platform.clone(),
-            executable_sha256: sha256,
-            executable_path: executable.display().to_string(),
-            source_asset_sha256: source_asset_sha256.map(str::to_owned),
+            path: executable.display().to_string(),
+            asset_sha256: asset_sha256.to_ascii_lowercase(),
+            // 解包与摘要记录是下一步；这里留空让"已登记但未解包"可见。
+            binary_sha256: None,
+            manifest_json: mien_core::kernel::installs::manifest_json(&self.manifest)?,
+            active: true,
+            installed_at: mien_core::storage::now_utc(),
         };
         mien_core::kernel::installs::record(self.repository.pool(), &install).await?;
         Ok(install)
+    }
+
+    /// 记录解包后可执行文件的摘要；运行时校验只比对这个值。
+    ///
+    /// # Errors
+    ///
+    /// 尚未登记安装，或写库失败。
+    pub async fn record_kernel_executable(
+        &self,
+        version: &str,
+        executable: &Path,
+    ) -> Result<mien_core::kernel::installs::KernelInstallRecord, CoreError> {
+        if !executable.is_file() {
+            return Err(kernel_missing());
+        }
+        let sha256 = mien_core::kernel::registry::binary_sha256(executable)?;
+        mien_core::kernel::installs::set_binary_sha256(
+            self.repository.pool(),
+            version,
+            &self.manifest.platform,
+            &sha256,
+        )
+        .await?;
+        mien_core::kernel::installs::lookup(
+            self.repository.pool(),
+            version,
+            &self.manifest.platform,
+        )
+        .await?
+        .ok_or_else(|| {
+            CoreError::validation(
+                ErrorCode::KernelChecksumMismatch,
+                "kernel has no install record",
+            )
+        })
     }
 
     fn kernel_candidates(&self, profile: &Profile) -> Vec<PathBuf> {
