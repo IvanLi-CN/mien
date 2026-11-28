@@ -1,9 +1,16 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import { useTransport } from "../transport/context";
 import { ProfileForm } from "./profile-edit/profile-form";
-import { IsolationProof, ProfileStatus, ProofStrip } from "./profiles/profile-card";
+import type { Capabilities } from "./profiles/capabilities";
+import {
+  commandErrorText,
+  DeleteDialog,
+  IsolationProof,
+  ProfileStatus,
+  ProofStrip,
+} from "./profiles/profile-card";
 import { modeKeys, type Profile, profileState } from "./profiles/profile-model";
 
 export function ProfileNewPage() {
@@ -11,39 +18,127 @@ export function ProfileNewPage() {
 }
 export function ProfileDetailPage({ edit = false }: { edit?: boolean }) {
   const { id } = useParams<{ id: string }>();
-  return edit ? <ProfileForm profileId={id} /> : <ProfileDetail id={id} />;
+  if (edit) return <ProfileForm profileId={id} />;
+  return <ProfileDetail key={id} id={id} />;
 }
+
 function ProfileDetail({ id }: { id?: string }) {
   const { t } = useTranslation("profiles");
+  const navigate = useNavigate();
   const transport = useTransport();
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!id || !transport) return;
+  const [confirming, setConfirming] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const load = () => {
+    if (!id || !transport) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
     transport
       .command<Profile>("profiles_get", { id })
-      .then(setProfile)
-      .catch(() => setError("PROFILE_UNAVAILABLE"));
-  }, [id, transport]);
-  if (error)
+      .then((result) => setProfile(result))
+      .catch((failure) => setError(commandErrorText(failure, t("error.loadFailed"))))
+      .finally(() => setLoading(false));
+  };
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `load` is recreated per render but only `id`/`transport` change the request.
+  useEffect(load, [id, transport, t]);
+
+  useEffect(() => {
+    if (!transport) return;
+    let active = true;
+    transport
+      .command<Capabilities>("kernel_capabilities")
+      .then((result) => {
+        if (active) setCapabilities(result);
+      })
+      .catch(() => {
+        // 限制说明来自清单；读不到时用档案自带 limitations，不阻断详情。
+      });
+    return () => {
+      active = false;
+    };
+  }, [transport]);
+
+  if (loading) {
     return (
-      <section className="detail-page">
-        <p className="form-error" role="alert">
-          无法读取档案：{error}
-        </p>
-        <Link className="button button--quiet" to="/profiles">
-          回到档案
-        </Link>
-      </section>
-    );
-  if (!profile)
-    return (
-      <section className="detail-page">
+      <section className="detail-page" aria-busy="true">
         <h1 className="sr-only">{t("detail.profile")}</h1>
         <span className="profile-skeleton" />
       </section>
     );
+  }
+  if (error || !profile) {
+    return (
+      <section className="detail-page">
+        <p className="form-error" role="alert">
+          {t("error.loadFailed")}
+          {error ? `：${error}` : ""}
+        </p>
+        <div className="command-actions">
+          <button className="button button--quiet" type="button" onClick={load}>
+            {t("error.retry")}
+          </button>
+          <Link className="button button--quiet" to="/profiles">
+            {t("action.back")}
+          </Link>
+        </div>
+      </section>
+    );
+  }
+
   const state = profileState(profile);
+  // 清单是限制说明的权威来源；档案自带 limitations 是启动时快照，两者都可展示。
+  const limitations = capabilities?.limitations.length
+    ? [...profile.limitations, ...capabilities.limitations]
+    : profile.limitations;
+  const uniqueLimitations = [...new Set(limitations)];
+
+  const archive = async () => {
+    if (!transport || pending) return;
+    setPending(true);
+    setActionError(null);
+    try {
+      const result = await transport.command<Profile>("profiles_archive", { id: profile.id });
+      setProfile(result);
+    } catch (failure) {
+      setActionError(commandErrorText(failure, t("error.saveFailed")));
+    } finally {
+      setPending(false);
+    }
+  };
+  const restore = async () => {
+    if (!transport || pending) return;
+    setPending(true);
+    setActionError(null);
+    try {
+      const result = await transport.command<Profile>("profiles_restore", { id: profile.id });
+      setProfile(result);
+    } catch (failure) {
+      setActionError(commandErrorText(failure, t("error.saveFailed")));
+    } finally {
+      setPending(false);
+    }
+  };
+  const remove = async () => {
+    if (!transport) return;
+    setActionError(null);
+    try {
+      await transport.command<Profile>("profiles_delete", { id: profile.id });
+      setConfirming(false);
+      navigate("/profiles");
+    } catch (failure) {
+      setActionError(commandErrorText(failure, t("error.saveFailed")));
+    }
+  };
+
   return (
     <section className="detail-page">
       <header className="detail-heading">
@@ -53,18 +148,24 @@ function ProfileDetail({ id }: { id?: string }) {
           <div className="detail-status">
             <ProfileStatus state={state} />
             <span>{t(modeKeys[profile.mode])}</span>
+            <span>{t(`status.${profile.status}`)}</span>
             <IsolationProof isolation={profile.isolation} />
           </div>
         </div>
         <div className="command-actions">
           <Link className="button button--quiet" to={`/profiles/${profile.id}/edit`}>
-            编辑
+            {t("action.edit")}
           </Link>
           <Link className="button button--ghost" to="/profiles">
-            回到档案
+            {t("action.back")}
           </Link>
         </div>
       </header>
+      {actionError && (
+        <p className="form-error form-error--top" role="alert">
+          {actionError}
+        </p>
+      )}
       <div className="detail-grid">
         <article className="detail-panel">
           <p className="eyebrow">VERIFICATION</p>
@@ -86,12 +187,15 @@ function ProfileDetail({ id }: { id?: string }) {
             <div>
               <dt>{t("detail.limits")}</dt>
               <dd>
-                {profile.limitations.length
-                  ? profile.limitations.join(" · ")
-                  : t("detail.noLimits")}
+                {uniqueLimitations.length ? uniqueLimitations.join(" · ") : t("detail.noLimits")}
               </dd>
             </div>
           </dl>
+          <div className="limit-notes">
+            <p>{t("limitNote.screen")}</p>
+            <p>{t("limitNote.fonts")}</p>
+            <p>{t("limitNote.crossSystem")}</p>
+          </div>
         </article>
         <article className="detail-panel">
           <p className="eyebrow">RUNTIME</p>
@@ -99,11 +203,48 @@ function ProfileDetail({ id }: { id?: string }) {
           <p className="detail-runtime-state">
             <ProfileStatus state={state} />
           </p>
-          <p className="form-lede">
-            宿主绑定、字体、plugins 与运行模式限制在这里保持可见；凭据永不回显。
-          </p>
+          <p className="form-lede">{t("hint.fingerprintRo")}</p>
+          <div className="detail-actions">
+            {profile.status === "active" ? (
+              <button
+                className="button button--quiet"
+                type="button"
+                onClick={archive}
+                disabled={pending}
+              >
+                {t("lifecycle.archive")}
+              </button>
+            ) : (
+              <button
+                className="button button--quiet"
+                type="button"
+                onClick={restore}
+                disabled={pending}
+              >
+                {t("delete.restore")}
+              </button>
+            )}
+            <button
+              className="button button--danger"
+              type="button"
+              onClick={() => setConfirming(true)}
+              aria-haspopup="dialog"
+            >
+              {t("delete.action")}
+            </button>
+          </div>
         </article>
       </div>
+      {confirming && (
+        <DeleteDialog
+          name={profile.name}
+          running={state === "running" || state === "starting" || state === "stopping"}
+          deleting={false}
+          error={actionError}
+          onCancel={() => setConfirming(false)}
+          onConfirm={remove}
+        />
+      )}
     </section>
   );
 }

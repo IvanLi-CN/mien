@@ -13,14 +13,14 @@ const links = [
 export function Nav() {
   const { t } = useTranslation();
   return (
-    <nav aria-label={t("appName")} className="flex gap-1">
+    <nav aria-label={t("appName")} className="flex flex-wrap gap-1">
       {links.map((link) => (
         <NavLink
           key={link.to}
           to={link.to}
           className={({ isActive }) =>
             [
-              "rounded-md px-2.5 py-1 text-sm transition-colors",
+              "rounded-md px-2.5 py-1 text-xs whitespace-nowrap transition-colors sm:text-sm",
               isActive ? "bg-surface text-fg" : "text-muted hover:text-fg",
             ].join(" ")
           }

@@ -3,8 +3,11 @@
 //! 这里只依赖 `mien-core` 与 serde，不依赖 Tauri；`commands.rs` 是唯一适配层，
 //! 因此本文件可以按 `#[path]` 直接编入宿主测试。
 
+use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use mien_core::CoreError;
 use mien_core::domain::profile::{
@@ -12,17 +15,21 @@ use mien_core::domain::profile::{
     ProfileStatus,
 };
 use mien_core::error::ErrorCode;
+use mien_core::fingerprint::capability::{NetworkDohMode, NetworkIpv6Mode};
 use mien_core::fingerprint::spec::{FingerprintSpec, Network, Platform, Spoof, Webrtc, Window};
 use mien_core::fingerprint::{CapabilityManifest, load_pinned_manifest};
-use mien_core::ports::proxy::{ProxyId, ProxyKind, ProxyRepository};
+use mien_core::ports::proxy::{
+    ProxyId, ProxyInput, ProxyKind, ProxyPage, ProxyPatch, ProxyRepository, ProxySecret, ProxyView,
+};
 use mien_core::ports::repository::ProfileRepository;
-use mien_core::proxy::api::GrpcXrayApi;
+use mien_core::proxy::api::{self, GrpcXrayApi, XrayApi};
 use mien_core::proxy::attach::GatewayAttach;
 use mien_core::proxy::engine::{EngineBinary, EngineController, EngineProcess};
 use mien_core::proxy::keys::{
     Credentials, MuxSettings, OutboundSpec, ProxyConfig, ProxyProtocol, TlsSettings, Transport,
     build_outbound,
 };
+use mien_core::proxy::share_link::{ProxyDraft, parse_share_link};
 use mien_core::runtime::{
     Isolation, RestartPolicy, RuntimeSnapshot, RuntimeState, RuntimeSupervisor, StartProfile,
 };
@@ -31,6 +38,7 @@ use mien_core::storage::{
     open_and_migrate, proxy::SqliteProxyRepository, sqlite::SqliteProfileRepository,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// 内核可执行文件相对安装目录的候选位置（macOS 解包布局优先）。
 const KERNEL_NAMES: [&str; 3] = ["Chromium.app/Contents/MacOS/Chromium", "Chromium", "chrome"];
@@ -302,6 +310,24 @@ pub struct RuntimeStatusView {
     pub error_code: Option<String>,
 }
 
+/// `profiles_import` 单项结果（`ProfileImportResult.items`）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportItemView {
+    pub index: usize,
+    /// 成功项固定为 `imported`；部分失败不在本实现中产生。
+    pub status: &'static str,
+    pub profile: ProfileView,
+    /// 该项的稳定错误或警告；成功导入时为空数组。
+    pub errors: Vec<String>,
+}
+
+/// `profiles_import` 结果。
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportResultView {
+    pub items: Vec<ImportItemView>,
+}
+
 impl RuntimeStatusView {
     fn stopped() -> Self {
         Self {
@@ -326,6 +352,151 @@ impl RuntimeStatusView {
     }
 }
 
+/// 代理检查的节点失败分类；取值属于 `docs/contracts/openapi.yaml` 的
+/// `ProxyCheckErrorCode`。控制面失败（引擎、存储、代理不存在）不走这里。
+///
+/// `PROXY_AUTH_FAILED` 与 `PROXY_TLS_FAILED` 不在此处：引擎的 HTTP 入站把出站失败
+/// 折叠成空的 5xx，控制面拿不到底层原因，因此不猜更细的码，统一报
+/// `PROXY_CONNECTION_FAILED`（与服务端同一结论）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckFailure {
+    ConnectionRefused,
+    Timeout,
+    ConnectionFailed,
+    DnsFailed,
+}
+
+impl CheckFailure {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::ConnectionRefused => "PROXY_CONNECTION_REFUSED",
+            Self::Timeout => "PROXY_TIMEOUT",
+            Self::ConnectionFailed => "PROXY_CONNECTION_FAILED",
+            Self::DnsFailed => "PROXY_DNS_FAILED",
+        }
+    }
+
+    /// 稳定、脱敏的人读说明；不含节点地址、URL 或凭据。
+    const fn message(self) -> &'static str {
+        match self {
+            Self::ConnectionRefused => "The proxy node refused the connection.",
+            Self::Timeout => "The proxy check timed out.",
+            Self::ConnectionFailed => "The proxy node could not be reached.",
+            Self::DnsFailed => "The proxy node host could not be resolved.",
+        }
+    }
+}
+
+/// `ProxyCheck`（`docs/contracts/openapi.yaml`）：检查结果与
+/// `proxies.last_check_json` 同一形状，字段名与 HTTP 契约一致（snake_case）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProxyCheck {
+    pub ok: bool,
+    pub latency_ms: Option<i64>,
+    pub exit_ip: Option<String>,
+    pub region: Option<String>,
+    pub error_code: Option<String>,
+    pub message: Option<String>,
+    pub checked_at: String,
+}
+
+impl ProxyCheck {
+    /// 成功：延迟必有；出口 IP 与地区只在回显端点给出时出现。
+    fn success(latency_ms: i64, exit_ip: Option<String>, region: Option<String>) -> Self {
+        Self {
+            ok: true,
+            latency_ms: Some(latency_ms),
+            exit_ip,
+            region,
+            error_code: None,
+            message: None,
+            checked_at: mien_core::storage::now_utc(),
+        }
+    }
+
+    /// 节点失败：`ok=false` + 稳定错误码，不 panic、不改写成控制面错误。
+    fn failure(code: CheckFailure) -> Self {
+        Self {
+            ok: false,
+            latency_ms: None,
+            exit_ip: None,
+            region: None,
+            error_code: Some(code.as_str().to_owned()),
+            message: Some(code.message().to_owned()),
+            checked_at: mien_core::storage::now_utc(),
+        }
+    }
+}
+
+/// 探测目标：只接受 `http://host[:port][/path]`；拒绝 userinfo、https 与空主机。
+#[derive(Clone)]
+struct ProbeTarget {
+    /// `host[:port]`，用于 `Host` 头与绝对 URI。
+    authority: String,
+    /// 以 `/` 开头的路径与查询串。
+    path: String,
+}
+
+impl ProbeTarget {
+    fn parse(raw: &str) -> Option<Self> {
+        let rest = raw.strip_prefix("http://")?;
+        let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+        if authority.is_empty()
+            || authority.contains('@')
+            || authority
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return None;
+        }
+        Some(Self {
+            authority: authority.to_owned(),
+            path: format!("/{path}"),
+        })
+    }
+
+    /// 经 HTTP 代理发送的请求行使用绝对形式（RFC 9110 §7.1）。
+    fn absolute_uri(&self) -> String {
+        format!("http://{}{}", self.authority, self.path)
+    }
+}
+
+/// 回显端点里我们只保留两个非秘密标量。
+struct EchoBody {
+    exit_ip: Option<String>,
+    region: Option<String>,
+}
+
+/// 检查用的临时引擎；`_process` 只负责保活，drop 即按进程组终止。
+struct CheckEngine {
+    _process: EngineProcess,
+    api: Arc<GrpcXrayApi>,
+}
+
+/// 按需引擎槽：`Starting` 让并发的检查快速失败，而不是并行拉起第二个引擎。
+enum CheckSlot {
+    Empty,
+    Starting,
+    Ready(CheckEngine),
+}
+
+/// 检查回显端点；与 HTTP 宿主同一套环境变量（`docs/SECURITY.md` T-15 回环探测）。
+const PROXY_CHECK_URL_ENV: &str = "MIEN_PROXY_CHECK_URL";
+/// 单次检查预算（砂）；默认 10 秒，越界回落默认值。
+const PROXY_CHECK_TIMEOUT_ENV: &str = "MIEN_PROXY_CHECK_TIMEOUT_SECS";
+/// 回显响应读取上限。
+const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+/// 节点 TCP 预检的独立上限：不让不可达节点吃掉全部预算。
+const MAX_REACH_TIMEOUT: Duration = Duration::from_secs(3);
+/// 代理列表默认页大小（契约 `Limit` 默认值）。
+const DEFAULT_PROXY_LIMIT: u32 = 50;
+/// 代理列表页大小上限（契约 `Limit` 上限）。
+const MAX_PROXY_LIMIT: u32 = 200;
+/// 仓储单页上限；棱储层把 `limit` 收敛到 1..=100。
+const PROXY_REPOSITORY_PAGE: u32 = 100;
+/// 为过滤 `kind` 而连续读取的最大页数。
+const MAX_FILTER_PAGES: usize = 20;
+
 /// 进程内共享状态。
 pub struct AppState {
     data_root: PathBuf,
@@ -338,6 +509,13 @@ pub struct AppState {
     xray_sha256: String,
     /// 共享引擎控制器与失败监听；首次代理启动时创建，宿主全程复用。
     engine: std::sync::OnceLock<Arc<GatewayAttach<GrpcXrayApi>>>,
+    /// 共享引擎的管理 API 句柄；检查优先复用它，避免启动第二个引擎。
+    engine_api: std::sync::OnceLock<Arc<GrpcXrayApi>>,
+    /// 没有运行档案时检查按需启动的临时引擎；启动档案前释放。
+    check_engine: std::sync::Mutex<CheckSlot>,
+    /// 检查回显端点与预算；`None` 时检查按 `PROXY_ENGINE_NOT_READY` 失败关闭。
+    check_url: Option<String>,
+    check_timeout: Duration,
 }
 
 impl AppState {
@@ -367,6 +545,15 @@ impl AppState {
         let supervisor = RuntimeSupervisor::new(&data_root);
         let manifest = load_pinned_manifest()?;
         let (xray_bin, xray_sha256) = xray_bin(&data_root);
+        let check_url = std::env::var(PROXY_CHECK_URL_ENV)
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let check_timeout = std::env::var(PROXY_CHECK_TIMEOUT_ENV)
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .filter(|seconds| (1..=60).contains(seconds))
+            .unwrap_or(10);
         Ok(Self {
             data_root,
             repository,
@@ -374,10 +561,27 @@ impl AppState {
             xray_bin,
             xray_sha256,
             engine: std::sync::OnceLock::new(),
+            engine_api: std::sync::OnceLock::new(),
+            check_engine: std::sync::Mutex::new(CheckSlot::Empty),
+            check_url,
+            check_timeout: Duration::from_secs(check_timeout),
             manifest,
             schema_version,
             kernel_bin,
         })
+    }
+
+    /// 替换检查回显端点与预算（验收与受限宿主使用）；返回 `self` 以链式组合。
+    ///
+    /// 集成测试作为独立 crate 编译，`cfg(test)` 覆盖不到这里。
+    #[must_use]
+    #[allow(dead_code)]
+    pub fn with_proxy_check(mut self, url: Option<String>, timeout: Duration) -> Self {
+        self.check_url = url
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        self.check_timeout = timeout.clamp(Duration::from_secs(1), Duration::from_secs(60));
+        self
     }
 
     pub fn data_root(&self) -> &Path {
@@ -767,6 +971,129 @@ impl AppState {
         self.view(profile).await
     }
 
+    /// 导出档案为带 schema 版本的 JSON（`ProfileExportEnvelope`）。
+    ///
+    /// `ids` 为空表示导出全部未删除（active + archived）档案。明文与加密导出都
+    /// 不含代理凭据：绑定代理时只写非秘密 `options` 与 `credential_fields` 名称。
+    ///
+    /// # Errors
+    /// 档案不存在、代理行不可解密、口令与格式不匹配或序列化失败。
+    pub async fn export_profiles(
+        &self,
+        ids: Vec<String>,
+        format: mien_core::storage::profile::export::Format,
+        passphrase: Option<mien_core::storage::profile::export::Passphrase>,
+    ) -> Result<mien_core::storage::profile::export::Envelope, CoreError> {
+        use mien_core::storage::profile::export;
+        let profiles = if ids.is_empty() {
+            self.all_profiles().await?
+        } else {
+            let mut profiles = Vec::with_capacity(ids.len());
+            for id in &ids {
+                profiles.push(self.repository.get(&Self::profile_id(id)).await?);
+            }
+            profiles
+        };
+        let key = MasterKey::load(&self.data_root).ok();
+        let document = export::export_document(
+            self.repository.pool(),
+            key.as_ref(),
+            &profiles,
+            &mien_core::storage::now_utc(),
+        )
+        .await?;
+        export::envelope(&document, format, passphrase.as_ref())
+    }
+
+    /// 导入 `profiles_export` 产物（envelope、明文文档或加密容器字符串）。
+    ///
+    /// 每个导入项都分配新 ULID，`source_profile_id` 只用于冲突判定，永远不复用为
+    /// 新档案 ID，也不会覆盖同名档案。`conflict_strategy=abort` 在任何写入前失败。
+    /// 导入保留原 seed：使用相同内核与规格时指纹相同，凭据必须重新输入。
+    ///
+    /// # Errors
+    /// 载荷不符合 schema、口令错误、冲突（`abort`）、存储或目录清理失败。
+    pub async fn import_profiles(
+        &self,
+        payload: Value,
+        passphrase: Option<mien_core::storage::profile::export::Passphrase>,
+        conflict_strategy: Option<String>,
+    ) -> Result<ImportResultView, CoreError> {
+        use mien_core::storage::profile::{ConflictStrategy, ImportBatch, export};
+        let document = export::decode(&payload, passphrase.as_ref())?;
+        let strategy = match conflict_strategy.as_deref() {
+            None | Some("new_id") => ConflictStrategy::NewId,
+            Some("abort") => ConflictStrategy::Abort,
+            Some(other) => {
+                return Err(CoreError::validation(
+                    ErrorCode::ValidationFailed,
+                    format!("conflict_strategy must be new_id or abort, got `{other}`"),
+                ));
+            }
+        };
+        let pool = self.repository.pool();
+        let source_ids: Vec<String> = document
+            .profiles
+            .iter()
+            .map(|profile| profile.source_profile_id.clone())
+            .collect();
+        let conflicts =
+            mien_core::storage::profile::find_import_conflicts(pool, &source_ids).await?;
+        if strategy == ConflictStrategy::Abort && !conflicts.is_empty() {
+            return Err(CoreError::ProfileImportConflict);
+        }
+        let inputs = export::import_inputs(&document)?;
+        let key = MasterKey::load(&self.data_root).ok();
+        let request_id = ProfileId::new().0;
+        let imported = mien_core::storage::profile::insert_batch(
+            pool,
+            ImportBatch {
+                request_id: &request_id,
+                data_root: &self.data_root,
+                master_key: key.as_ref(),
+                strategy,
+                profiles: inputs,
+            },
+        )
+        .await?;
+        let items = imported
+            .into_iter()
+            .enumerate()
+            .map(|(index, imported)| ImportItemView {
+                index,
+                status: "imported",
+                profile: self.build_view(imported.profile, imported.group_id, imported.tags),
+                errors: Vec::new(),
+            })
+            .collect();
+        Ok(ImportResultView { items })
+    }
+
+    /// 未删除档案（active + archived）；导出没有显式 ID 时使用。
+    async fn all_profiles(&self) -> Result<Vec<Profile>, CoreError> {
+        let mut profiles = Vec::new();
+        for status in [ProfileStatus::Active, ProfileStatus::Archived] {
+            let mut cursor = None;
+            loop {
+                let page = self
+                    .repository
+                    .list(ProfileQuery {
+                        cursor: cursor.clone(),
+                        limit: Some(100),
+                        search: None,
+                        status: Some(status),
+                    })
+                    .await?;
+                profiles.extend(page.items);
+                match page.next_cursor {
+                    Some(next) => cursor = Some(next),
+                    None => break,
+                }
+            }
+        }
+        Ok(profiles)
+    }
+
     /// 启动档案：direct 模式直接进入 `StartProfile`；代理绑定在引擎落地前 fail-closed。
     ///
     /// # Errors
@@ -802,8 +1129,11 @@ impl AppState {
                 })?;
                 // One engine per host: the first proxy start owns the slot.
                 if self.engine.get().is_none() {
+                    // 检查用的临时引擎先让位，保证一个宿主只有一个引擎。
+                    self.release_check_engine();
                     let mut engine =
                         EngineProcess::start(&self.xray_bin, &self.xray_sha256).await?;
+                    let api = engine.api();
                     let attach = GatewayAttach::new(
                         Arc::new(EngineController::with_fallback(engine.api(), false)),
                         spec,
@@ -816,6 +1146,7 @@ impl AppState {
                     match request.start(&self.supervisor, &runtime_id).await {
                         Ok(started) => {
                             let _ = self.engine.set(Arc::new(attach));
+                            let _ = self.engine_api.set(api);
                             started
                         }
                         Err(error) => {
@@ -908,11 +1239,12 @@ impl AppState {
         }
     }
 
-    /// 代理配置 → 出站规格。只接受真实记录与真实凭据，任何一步缺失都失败关闭。
+    /// 代理仓储；凭据加密需要主密钥，缺失时按引擎未就绪拒绝而不是明文降级。
     ///
     /// # Errors
-    /// 主密钥缺失、代理不存在或凭据缺失时返回相应错误码；绝不构造占位节点。
-    async fn proxy_spec(&self, proxy_id: &str) -> Result<OutboundSpec, CoreError> {
+    ///
+    /// 主密钥不可用时返回 `PROXY_ENGINE_NOT_READY`。
+    fn proxy_repository(&self) -> Result<SqliteProxyRepository, CoreError> {
         let key = MasterKey::load(&self.data_root).map_err(|_| {
             CoreError::validation(
                 ErrorCode::ProxyEngineNotReady,
@@ -920,10 +1252,147 @@ impl AppState {
             )
         })?;
         let key_bytes: [u8; 32] = key.as_bytes().try_into().map_err(|_| CoreError::Storage)?;
-        let repository = SqliteProxyRepository::new(
+        Ok(SqliteProxyRepository::new(
             self.repository.pool().clone(),
             MasterKey::from_bytes(key_bytes),
-        );
+        ))
+    }
+
+    /// 列出代理；`kind` 过滤走仓储分页，凭据只回显字段名。
+    ///
+    /// 仓储没有 `kind` 条件，因此按页读取后过滤；过滤后不足一页时继续读取，
+    /// 命中页数上限时保留 `next_cursor` 由调用方续读（与 HTTP 宿主一致）。
+    ///
+    /// # Errors
+    /// 主密钥不可用、`limit` 越界或读库失败。
+    pub async fn list_proxies(
+        &self,
+        limit: Option<u32>,
+        cursor: Option<String>,
+        kind: Option<ProxyKind>,
+    ) -> Result<ProxyPage, CoreError> {
+        let limit = limit.unwrap_or(DEFAULT_PROXY_LIMIT);
+        if !(1..=MAX_PROXY_LIMIT).contains(&limit) {
+            return Err(CoreError::validation(
+                ErrorCode::ValidationFailed,
+                "limit must be an integer between 1 and 200",
+            ));
+        }
+        let repository = self.proxy_repository()?;
+        let mut cursor = cursor.filter(|value| !value.is_empty());
+        let mut items: Vec<ProxyView> = Vec::new();
+        for _ in 0..MAX_FILTER_PAGES {
+            let page = repository
+                .list(Some(PROXY_REPOSITORY_PAGE), cursor.clone())
+                .await?;
+            for view in page.items {
+                if kind.is_none_or(|kind| view.kind == kind) {
+                    items.push(view);
+                }
+                if items.len() as u32 == limit {
+                    return Ok(ProxyPage {
+                        items,
+                        next_cursor: None,
+                    });
+                }
+            }
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => {
+                    return Ok(ProxyPage {
+                        items,
+                        next_cursor: None,
+                    });
+                }
+            }
+        }
+        // 扫描上限：剩下的交给调用方用游标继续，而不是一次读完整个库。
+        let next_cursor = items.last().map(|view| view.id.0.clone());
+        Ok(ProxyPage { items, next_cursor })
+    }
+
+    /// 创建代理。凭据在这里加密写库，调用方拿到的视图只有 `credential_set`。
+    ///
+    /// # Errors
+    ///
+    /// 名称为空、凭据字段不合法、主密钥不可用或写库失败。
+    pub async fn create_proxy(&self, input: ProxyInput) -> Result<ProxyView, CoreError> {
+        let repository = self.proxy_repository()?;
+        Ok(repository.create(input).await?)
+    }
+
+    /// 读取单个代理。
+    ///
+    /// # Errors
+    ///
+    /// 不存在时返回 `PROXY_NOT_FOUND`。
+    pub async fn get_proxy(&self, id: &str) -> Result<ProxyView, CoreError> {
+        let repository = self.proxy_repository()?;
+        Ok(repository.get(&ProxyId(id.to_owned())).await?)
+    }
+
+    /// 更新代理；凭据整体替换，不合并。
+    ///
+    /// # Errors
+    ///
+    /// 不存在或写库失败。
+    pub async fn update_proxy(&self, id: &str, patch: ProxyPatch) -> Result<ProxyView, CoreError> {
+        let repository = self.proxy_repository()?;
+        Ok(repository.update(&ProxyId(id.to_owned()), patch).await?)
+    }
+
+    /// 删除代理。绑定该代理的档案会因外键置空转成直连。
+    ///
+    /// # Errors
+    ///
+    /// 不存在或写库失败。
+    pub async fn delete_proxy(&self, id: &str) -> Result<(), CoreError> {
+        let repository = self.proxy_repository()?;
+        repository.delete(&ProxyId(id.to_owned())).await?;
+        Ok(())
+    }
+
+    /// 解析一条分享链接为草稿并保存为代理行；不联网、不启动。
+    ///
+    /// 名称取链接片段（`#name`）的百分号解码结果，缺失时用 `<kind> <host>`；
+    /// 凭据只进加密列，返回值与草稿一样只带字段名。
+    ///
+    /// # Errors
+    /// 链接为空/过长/协议不支持/参数非法（`PROXY_CONFIG_INVALID`）、
+    /// 主密钥不可用或写库失败。
+    pub async fn import_proxy_link(&self, link: &str) -> Result<ProxyView, CoreError> {
+        let draft = parse_share_link(link)?;
+        let input = draft.proxy_input(Self::draft_name(link, &draft))?;
+        let repository = self.proxy_repository()?;
+        Ok(repository.create(input).await?)
+    }
+
+    /// 草稿名称：优先链接片段，退化到 `<kind> <host>:<port>`；均不含凭据。
+    fn draft_name(link: &str, draft: &ProxyDraft) -> String {
+        let fragment = link
+            .split_once('#')
+            .map(|(_, fragment)| fragment)
+            .map(percent_decode_lossy)
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty());
+        let name = fragment.unwrap_or_else(|| {
+            format!(
+                "{} {}:{}",
+                draft.kind().as_str(),
+                draft.server(),
+                draft.port()
+            )
+        });
+        // 仓储限制 1..=120 字符；切在字符边界上，不产生半个 UTF-8 序列。
+        name.chars().take(120).collect()
+    }
+
+    /// 代理配置 → 出站规格。只接受真实记录与真实凭据，任何一步缺失都失败关闭。
+    ///
+    /// # Errors
+    /// 主密钥缺失、代理不存在或凭据缺失时返回相应错误码；绝不构造占位节点。
+    async fn proxy_spec(&self, proxy_id: &str) -> Result<OutboundSpec, CoreError> {
+        let repository = self.proxy_repository()?;
         let id = ProxyId(proxy_id.to_owned());
         let view = repository.get(&id).await?;
         let secret = repository.load_secret(&id).await?;
@@ -945,7 +1414,152 @@ impl AppState {
                 values: secret.credentials.clone(),
             },
         };
+        let key = MasterKey::load(&self.data_root).map_err(|_| {
+            CoreError::validation(
+                ErrorCode::ProxyEngineNotReady,
+                "the master key is not available for proxy credentials",
+            )
+        })?;
         build_outbound(&config, key.as_bytes())
+    }
+
+    /// 通过共享引擎检查一条已保存代理，并把结果写回 `proxies.last_check_json`。
+    ///
+    /// 节点与网络失败不 panic、不改写成控制面错误：返回 `ok=false` +
+    /// `error_code`。控制面失败（代理不存在、引擎未就绪、存储不可用）才是 `Err`。
+    ///
+    /// # Errors
+    /// 代理不存在、主密钥缺失、引擎不可用、回显端点未配置或写库失败。
+    pub async fn check_proxy(&self, id: &str) -> Result<ProxyCheck, CoreError> {
+        let repository = self.proxy_repository()?;
+        let proxy_id = ProxyId(id.to_owned());
+        let view = repository.get(&proxy_id).await?;
+        let secret = repository.load_secret(&proxy_id).await?;
+        let target =
+            ProbeTarget::parse(&echo_endpoint(self.check_url.as_deref())?).ok_or_else(|| {
+                CoreError::validation(
+                    ErrorCode::ProxyEngineNotReady,
+                    "the proxy check echo endpoint is not a valid http:// URL",
+                )
+            })?;
+        let spec = outbound_spec(&self.data_root, &view, &secret)?;
+        self.run_check(&view, &spec, &target).await
+    }
+
+    /// 一次检查的临时资源 + 两段式探测；控制面错误与节点失败在此分离。
+    async fn run_check(
+        &self,
+        view: &ProxyView,
+        spec: &OutboundSpec,
+        target: &ProbeTarget,
+    ) -> Result<ProxyCheck, CoreError> {
+        let timeout = self.check_timeout;
+        // 节点可达性先于引擎：不可达节点根本不需要引擎，检查也就不必为它拉起或
+        // 复用引擎。这一顺序也让“引擎未就绪”只在真的要用引擎时才上报。
+        let addresses = match resolve_node(&view.server, view.port) {
+            Ok(addresses) => addresses,
+            Err(failure) => return Ok(ProxyCheck::failure(failure)),
+        };
+        if let Err(failure) = reach_node(&addresses, timeout) {
+            return Ok(ProxyCheck::failure(failure));
+        }
+        let engine = self.check_engine().await?;
+        let api = Arc::clone(&engine.api);
+        let check_id = ProxyId::new().0;
+        let inbound_tag = format!("chk:{check_id}:in");
+        let rule_tag = format!("chk:{check_id}:rule");
+        let outbound_tag = format!("chk:{check_id}:out");
+        let port = free_loopback_port()?;
+        let prepared = prepare_check(
+            api.as_ref(),
+            &inbound_tag,
+            &outbound_tag,
+            &rule_tag,
+            port,
+            spec,
+        );
+        if let Err(error) = prepared {
+            cleanup_check(api.as_ref(), &inbound_tag, &outbound_tag, &rule_tag);
+            return Err(error);
+        }
+
+        let started = Instant::now();
+        let outcome = probe_detached(target.clone(), port, timeout).await;
+        let latency_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        // 无论成功、失败还是提前返回，都在同一栈帧内回收三项临时资源。
+        cleanup_check(api.as_ref(), &inbound_tag, &outbound_tag, &rule_tag);
+
+        Ok(match outcome {
+            Ok(response) if (200..500).contains(&response.status) => {
+                let (exit_ip, region) = response
+                    .echo
+                    .map_or((None, None), |echo| (echo.exit_ip, echo.region));
+                ProxyCheck::success(latency_ms, exit_ip, region)
+            }
+            // 引擎把出站失败折叠成空的 5xx；回显端点自身不会这样回复。
+            Ok(_) => ProxyCheck::failure(CheckFailure::ConnectionFailed),
+            Err(failure) => ProxyCheck::failure(failure),
+        })
+    }
+
+    /// 检查用的引擎：优先复用已启动的共享引擎，否则按需拉起一个临时引擎。
+    ///
+    /// # Errors
+    /// 引擎二进制缺失/摘要不符/启动失败（`PROXY_ENGINE_*`），或并发的启动正在进行。
+    async fn check_engine(&self) -> Result<Arc<CheckEngineHandle>, CoreError> {
+        if let Some(api) = self.engine_api.get() {
+            return Ok(Arc::new(CheckEngineHandle {
+                api: Arc::clone(api),
+            }));
+        }
+        // 先在一次短锁里判定槽位，再离开锁做 `await`：`MutexGuard` 不是 `Send`，
+        // 跨 await 持有会让整个命令 future 失去 `Send`，Tauri 就拒绝注册它。
+        let existing = {
+            let mut slot = self.check_engine.lock().map_err(|_| CoreError::Storage)?;
+            match &*slot {
+                CheckSlot::Ready(engine) => Some(Some(Arc::new(CheckEngineHandle {
+                    api: Arc::clone(&engine.api),
+                }))),
+                CheckSlot::Starting => Some(None),
+                CheckSlot::Empty => {
+                    *slot = CheckSlot::Starting;
+                    None
+                }
+            }
+        };
+        match existing {
+            Some(Some(handle)) => return Ok(handle),
+            Some(None) => {
+                return Err(CoreError::validation(
+                    ErrorCode::ProxyEngineNotReady,
+                    "another proxy check is starting the engine",
+                ));
+            }
+            None => {}
+        }
+        let started = EngineProcess::start(&self.xray_bin, &self.xray_sha256).await;
+        let mut slot = self.check_engine.lock().map_err(|_| CoreError::Storage)?;
+        match started {
+            Ok(process) => {
+                let api = process.api();
+                *slot = CheckSlot::Ready(CheckEngine {
+                    _process: process,
+                    api: Arc::clone(&api),
+                });
+                Ok(Arc::new(CheckEngineHandle { api }))
+            }
+            Err(error) => {
+                *slot = CheckSlot::Empty;
+                Err(error)
+            }
+        }
+    }
+
+    /// 释放按需检查引擎；启动真实运行前调用，保证一个宿主只有一个引擎。
+    fn release_check_engine(&self) {
+        if let Ok(mut slot) = self.check_engine.lock() {
+            *slot = CheckSlot::Empty;
+        }
     }
 
     async fn view(&self, profile: Profile) -> Result<ProfileView, CoreError> {
@@ -1021,4 +1635,639 @@ pub fn parse_status(value: &str) -> Result<ProfileStatus, CoreError> {
             format!("unknown profile status `{other}`"),
         )),
     }
+}
+
+// ---------------------------------------------------------------------------
+// 代理检查（PRD-FR-022）。
+//
+// 复用共享引擎的管理 API：临时建入站/出站/规则三项资源，两段式探测（先节点 TCP
+// 可达性以分类，再经引擎发一次 HTTP 请求），无论成败都在同一栈帧回收。节点失败
+// 返回 `ok=false` + 稳定 `error_code`，不 panic、不改写成控制面错误。
+// ---------------------------------------------------------------------------
+
+/// 引擎管理 API 的共享句柄；只装 API 引用，不拥有进程。
+struct CheckEngineHandle {
+    api: Arc<GrpcXrayApi>,
+}
+
+/// 回显端点：未配置时检查失败关闭，而不是伪造一次节点失败。
+fn echo_endpoint(configured: Option<&str>) -> Result<String, CoreError> {
+    configured
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            CoreError::validation(
+                ErrorCode::ProxyEngineNotReady,
+                "no proxy check echo endpoint is configured",
+            )
+        })
+}
+
+/// 把脱敏视图 + 进程内凭据还原为引擎配置；传输/TLS 字段取自非秘密 `options`。
+fn outbound_spec(
+    data_root: &Path,
+    view: &ProxyView,
+    secret: &ProxySecret,
+) -> Result<OutboundSpec, CoreError> {
+    let option = |name: &str| {
+        secret
+            .options
+            .get(name)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let config = ProxyConfig {
+        protocol: protocol_for(view.kind)?,
+        server: view.server.clone(),
+        port: view.port,
+        transport: match option("transport").as_deref() {
+            Some("ws") => Transport::Ws,
+            Some("grpc") => Transport::Grpc,
+            Some("hysteria") => Transport::Hysteria,
+            Some("quic") => Transport::Quic,
+            _ => Transport::Tcp,
+        },
+        tls: TlsSettings {
+            server_name: option("sni"),
+            fingerprint: option("fingerprint"),
+            allow_insecure: secret
+                .options
+                .get("allow_insecure")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            reality_public_key: option("reality_pbk"),
+            reality_short_id: option("reality_sid"),
+        },
+        mux: MuxSettings::default(),
+        options: secret
+            .options
+            .iter()
+            .filter_map(|(name, value)| value.as_str().map(|text| (name.clone(), text.to_owned())))
+            .collect(),
+        credentials: Credentials {
+            values: secret.credentials.clone(),
+        },
+    };
+    let key = MasterKey::load(data_root)?;
+    build_outbound(&config, key.as_bytes())
+}
+
+/// 创建检查用临时入站、出站与规则；任一失败由调用方回收已建部分。
+fn prepare_check(
+    api: &dyn XrayApi,
+    inbound_tag: &str,
+    outbound_tag: &str,
+    rule_tag: &str,
+    port: u16,
+    spec: &OutboundSpec,
+) -> Result<(), CoreError> {
+    api::ensure_inbound(
+        api,
+        api::Inbound {
+            tag: inbound_tag.to_owned(),
+            listen: "127.0.0.1".to_owned(),
+            port,
+            protocol: "http".to_owned(),
+            settings: serde_json::json!({}),
+        },
+    )?;
+    api::ensure_outbound(
+        api,
+        api::Outbound {
+            tag: outbound_tag.to_owned(),
+            protocol: spec.protocol.clone(),
+            mux: spec.mux,
+            transport: Transport::Tcp,
+            settings: spec.settings.clone(),
+            stream_settings: spec.stream_settings.clone(),
+        },
+    )?;
+    api::ensure_rule(
+        api,
+        api::Rule {
+            tag: rule_tag.to_owned(),
+            inbound_tag: inbound_tag.to_owned(),
+            outbound_tag: outbound_tag.to_owned(),
+        },
+    )
+}
+
+/// 按 tag 回收检查资源：先规则、再入站、最后出站；失败只记日志。
+fn cleanup_check(api: &dyn XrayApi, inbound_tag: &str, outbound_tag: &str, rule_tag: &str) {
+    for (kind, tag, result) in [
+        ("rule", rule_tag, api::remove_rule(api, rule_tag)),
+        (
+            "inbound",
+            inbound_tag,
+            api::remove_inbound(api, inbound_tag),
+        ),
+        (
+            "outbound",
+            outbound_tag,
+            api::remove_outbound(api, outbound_tag),
+        ),
+    ] {
+        if let Err(error) = result {
+            tracing::warn!(
+                kind,
+                tag,
+                code = error.code().as_str(),
+                "a proxy check resource could not be removed; it remains an engine orphan"
+            );
+        }
+    }
+}
+
+/// 解析后的探测响应。
+struct ParsedResponse {
+    status: u16,
+    echo: Option<EchoBody>,
+}
+
+/// 两段式探测：先预检节点可达性以分类，再经引擎的临时资源发起 HTTP 请求。
+///
+/// 探测跑在阻塞线程上：桌面宿主没有 `tokio` 依赖，而 `std::net` 的超时语义
+/// 只在阻塞 API 上可靠；`spawn_blocking` 由 tauri 的运行时提供。
+async fn probe_detached(
+    target: ProbeTarget,
+    port: u16,
+    timeout: Duration,
+) -> Result<ParsedResponse, CheckFailure> {
+    tauri::async_runtime::spawn_blocking(move || probe_blocking(&target, port, timeout))
+        .await
+        .map_err(|_| CheckFailure::ConnectionFailed)?
+}
+
+/// `probe_detached` 的阻塞实现：经临时入站发一次 HTTP 请求并解析响应。
+fn probe_blocking(
+    target: &ProbeTarget,
+    port: u16,
+    timeout: Duration,
+) -> Result<ParsedResponse, CheckFailure> {
+    exchange(port, target, timeout)
+}
+
+/// 解析节点主机；只有代理节点主机名允许本地 bootstrap 解析（`REQ-PROXY-008`）。
+fn resolve_node(host: &str, port: u16) -> Result<Vec<SocketAddr>, CheckFailure> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    // `ToSocketAddrs` 没有超时参数，超时由调用方的 TCP 预检预算兜底。
+    match (host, port).to_socket_addrs() {
+        Ok(addresses) => {
+            let addresses: Vec<SocketAddr> = addresses.collect();
+            if addresses.is_empty() {
+                Err(CheckFailure::DnsFailed)
+            } else {
+                Ok(addresses)
+            }
+        }
+        Err(_) => Err(CheckFailure::DnsFailed),
+    }
+}
+
+/// 节点 TCP 可达性预检；区分拒绝连接与超时。
+fn reach_node(addresses: &[SocketAddr], timeout: Duration) -> Result<(), CheckFailure> {
+    let budget = timeout.min(MAX_REACH_TIMEOUT);
+    let mut last = CheckFailure::ConnectionFailed;
+    for address in addresses {
+        match TcpStream::connect_timeout(address, budget) {
+            Ok(stream) => {
+                drop(stream);
+                return Ok(());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                last = CheckFailure::ConnectionRefused;
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                last = CheckFailure::Timeout;
+            }
+            Err(_) => last = CheckFailure::ConnectionFailed,
+        }
+    }
+    Err(last)
+}
+
+/// 经临时入站发出一次 HTTP 探测，并按截止时间读取有界响应。
+fn exchange(
+    port: u16,
+    target: &ProbeTarget,
+    timeout: Duration,
+) -> Result<ParsedResponse, CheckFailure> {
+    let mut stream = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), timeout)
+        .map_err(|error| {
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) {
+                CheckFailure::Timeout
+            } else {
+                CheckFailure::ConnectionFailed
+            }
+        })?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .map_err(|_| CheckFailure::ConnectionFailed)?;
+    stream
+        .set_write_timeout(Some(timeout))
+        .map_err(|_| CheckFailure::ConnectionFailed)?;
+    let request = format!(
+        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: mien-proxy-check/1\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
+        target.absolute_uri(),
+        target.authority
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|_| CheckFailure::ConnectionFailed)?;
+    let mut buffer = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 4096];
+    loop {
+        if buffer.len() >= MAX_RESPONSE_BYTES {
+            break;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                return Err(CheckFailure::Timeout);
+            }
+            Err(_) => break,
+        }
+    }
+    parse_response(&buffer).ok_or(CheckFailure::ConnectionFailed)
+}
+
+/// 解析状态行、头与有界响应体；畸形响应按连接失败处理。
+fn parse_response(bytes: &[u8]) -> Option<ParsedResponse> {
+    let head_end = bytes.windows(4).position(|window| window == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&bytes[..head_end]).ok()?;
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next()?;
+    let mut parts = status_line.split_whitespace();
+    if !parts.next()?.starts_with("HTTP/1.") {
+        return None;
+    }
+    let status: u16 = parts.next()?.parse().ok()?;
+    let chunked = lines.any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.eq_ignore_ascii_case("transfer-encoding")
+                && value.to_ascii_lowercase().contains("chunked")
+        })
+    });
+    let body = &bytes[head_end + 4..];
+    let body = if chunked {
+        dechunk(body).unwrap_or_default()
+    } else {
+        body.to_vec()
+    };
+    Some(ParsedResponse {
+        status,
+        echo: parse_echo(&body),
+    })
+}
+
+/// 最小 chunked 解码；畸形输入按空体处理。
+fn dechunk(mut body: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let line_end = body.windows(2).position(|window| window == b"\r\n")?;
+        let size_text = std::str::from_utf8(&body[..line_end]).ok()?;
+        let size =
+            usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16).ok()?;
+        body = &body[line_end + 2..];
+        if size == 0 {
+            return Some(out);
+        }
+        if body.len() < size + 2 {
+            return None;
+        }
+        out.extend_from_slice(&body[..size]);
+        body = &body[size + 2..];
+    }
+}
+
+/// 回显响应里只取两个非秘密标量；缺字段或超长一律忽略。
+fn parse_echo(body: &[u8]) -> Option<EchoBody> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let field = |name: &str| {
+        value
+            .get(name)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .filter(|text| !text.is_empty() && text.chars().count() <= 128)
+    };
+    Some(EchoBody {
+        exit_ip: field("ip"),
+        region: field("region"),
+    })
+}
+
+/// 与引擎入站同一约束：只绑定回环的临时端口。
+fn free_loopback_port() -> Result<u16, CoreError> {
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| {
+        CoreError::validation(
+            ErrorCode::ProxyInboundConflict,
+            "no loopback port available",
+        )
+    })?;
+    listener
+        .local_addr()
+        .map(|address| address.port())
+        .map_err(|_| {
+            CoreError::validation(
+                ErrorCode::ProxyInboundConflict,
+                "no loopback port available",
+            )
+        })
+}
+
+/// 链接片段里的百分号解码；非法序列保留原字节，只求名称可读。
+fn percent_decode_lossy(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
+                (hex_digit(bytes[index + 1]), hex_digit(bytes[index + 2]))
+        {
+            out.push((high << 4) | low);
+            index += 3;
+            continue;
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    (byte as char).to_digit(16).map(|value| value as u8)
+}
+
+// ---------------------------------------------------------------------------
+// 档案列表筛选（PRD-FR-002）与内核能力清单视图（PRD-FR-012 / FR-015）。
+//
+// 分组、标签与运行状态都不在 `profiles` 行上（前两者是关系表，后者只在进程内
+// 监督器里），因此名称/生命周期条件下推到仓储，其余条件在视图上过滤。扫描上限
+// 防止无命中筛选把整库读进内存。
+// ---------------------------------------------------------------------------
+
+/// 列表筛选输入；字段全部可选，缺省即不筛选。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileFilter {
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+    /// 名称模糊匹配（仓储实现为 `name LIKE`）。
+    pub search: Option<String>,
+    /// 生命周期状态：`active` / `archived` / `deleted`。
+    pub status: Option<String>,
+    /// 分组 ID 或分组名。分组名在库内唯一。
+    pub group: Option<String>,
+    /// 标签名。
+    pub tag: Option<String>,
+    /// 运行状态：`starting` / `running` / `stopping` / `stopped` / `crashed` / `failed`。
+    pub runtime_state: Option<String>,
+}
+
+/// 运行状态查询参数解析；未知取值是显式校验失败，不静默忽略。
+///
+/// # Errors
+/// 取值不属于六个运行时状态之一。
+pub fn parse_runtime_state(value: &str) -> Result<RuntimeState, CoreError> {
+    match value {
+        "starting" => Ok(RuntimeState::Starting),
+        "running" => Ok(RuntimeState::Running),
+        "stopping" => Ok(RuntimeState::Stopping),
+        "stopped" => Ok(RuntimeState::Stopped),
+        "crashed" => Ok(RuntimeState::Crashed),
+        "failed" => Ok(RuntimeState::Failed),
+        other => Err(CoreError::validation(
+            ErrorCode::ValidationFailed,
+            format!("unknown runtime state `{other}`"),
+        )),
+    }
+}
+
+/// 单个筛选请求最多翻页次数；超出后返回已命中项与未读部分的游标。
+const FILTER_MAX_PAGES: usize = 4;
+
+fn trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// 视图上的有效运行状态；从未启动过的档案是 `stopped`。
+fn effective_state(view: &ProfileView) -> RuntimeState {
+    view.runtime
+        .as_ref()
+        .map_or(RuntimeState::Stopped, |runtime| runtime.state)
+}
+
+impl AppState {
+    /// 带筛选的档案列表；条件见 [`ProfileFilter`]。
+    ///
+    /// 关系与运行状态条件在取到视图后过滤，`nextCursor` 指向第一个未读的行，
+    /// 因此筛选结果不会漏掉后续页。
+    ///
+    /// # Errors
+    /// 状态或运行状态取值未知，或存储不可读。
+    pub async fn list_profiles_filtered(
+        &self,
+        filter: ProfileFilter,
+    ) -> Result<ProfileListView, CoreError> {
+        let limit = filter.limit.unwrap_or(50).clamp(1, 100) as usize;
+        let status = filter.status.as_deref().map(parse_status).transpose()?;
+        let runtime_state = trimmed(filter.runtime_state.as_deref())
+            .map(parse_runtime_state)
+            .transpose()?;
+        let group = trimmed(filter.group.as_deref());
+        let tag = trimmed(filter.tag.as_deref());
+        let search = trimmed(filter.search.as_deref()).map(str::to_owned);
+
+        let mut items: Vec<ProfileView> = Vec::new();
+        let mut next_cursor = filter.cursor.clone();
+        for _ in 0..FILTER_MAX_PAGES {
+            let page = self
+                .list_profiles(ProfileQuery {
+                    cursor: next_cursor.clone(),
+                    limit: Some(limit as u32),
+                    search: search.clone(),
+                    status,
+                })
+                .await?;
+            next_cursor = page.next_cursor.clone();
+            let empty = page.items.is_empty();
+            for view in page.items {
+                if runtime_state.is_some_and(|wanted| effective_state(&view) != wanted) {
+                    continue;
+                }
+                if tag.is_some_and(|tag| !view.tags.iter().any(|name| name == tag)) {
+                    continue;
+                }
+                if let Some(group) = group
+                    && !self
+                        .profile_in_group(&view.profile.id.0, group, view.group_id.as_deref())
+                        .await?
+                {
+                    continue;
+                }
+                items.push(view);
+                if items.len() == limit {
+                    return Ok(ProfileListView { items, next_cursor });
+                }
+            }
+            if empty || next_cursor.is_none() {
+                break;
+            }
+        }
+        Ok(ProfileListView { items, next_cursor })
+    }
+
+    /// 分组匹配：ID 直接比对；否则按分组名（库内唯一）比对。
+    async fn profile_in_group(
+        &self,
+        profile_id: &str,
+        group: &str,
+        group_id: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        if group_id == Some(group) {
+            return Ok(true);
+        }
+        let relations =
+            mien_core::storage::profile::relations(self.repository.pool(), profile_id).await?;
+        Ok(relations
+            .group
+            .is_some_and(|relations| relations.name == group))
+    }
+
+    /// 内核能力清单视图：UI 只渲染这里声明的开关与取值（PRD-FR-012），
+    /// 限制说明取自清单与 `docs/KNOWN-LIMITATIONS.md`（PRD-FR-015）。
+    pub fn capabilities(&self) -> CapabilityView {
+        let platforms = [Platform::Windows, Platform::Macos, Platform::Linux]
+            .into_iter()
+            .map(|platform| self.platform_capabilities(platform))
+            .collect();
+        CapabilityView {
+            kernel_version: self.manifest.kernel_version.clone(),
+            platform: self.manifest.platform.clone(),
+            sandbox_kind: self.manifest.sandbox_kind.clone(),
+            headless_chrome_ua_patch: self.manifest.headless_chrome_ua_patch,
+            limitations: self.manifest.limitations.clone(),
+            known_issues: self.manifest.known_issues.clone(),
+            seed_derived: self.manifest.seed_derived.clone(),
+            network_controls: NetworkControlView {
+                doh_mode: match self.manifest.network_controls.doh_mode {
+                    NetworkDohMode::Disabled => "disabled".to_owned(),
+                    NetworkDohMode::Unsupported => "unsupported".to_owned(),
+                },
+                ipv6_mode: match self.manifest.network_controls.ipv6_mode {
+                    NetworkIpv6Mode::Block => "block".to_owned(),
+                    NetworkIpv6Mode::Unsupported => "unsupported".to_owned(),
+                },
+            },
+            platforms,
+        }
+    }
+
+    fn platform_capabilities(&self, platform: Platform) -> PlatformCapabilitiesView {
+        let declared = |name: &str| -> Vec<String> {
+            let Some(flag) = self.manifest.flags.get(name) else {
+                return Vec::new();
+            };
+            self.manifest
+                .values_for(flag, platform)
+                .iter()
+                .filter_map(|value| value.as_str().map(str::to_owned))
+                .collect()
+        };
+        let window_sizes = self
+            .manifest
+            .flags
+            .get("window-size")
+            .map(|flag| self.manifest.values_for(flag, platform))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|value| {
+                let (width, height) = value.as_str()?.split_once(',')?;
+                Some(WindowSizeView {
+                    width: width.trim().parse().ok()?,
+                    height: height.trim().parse().ok()?,
+                })
+            })
+            .collect();
+        let hardware_concurrency = self
+            .manifest
+            .flags
+            .get("fingerprint-hardware-concurrency")
+            .map(|flag| self.manifest.values_for(flag, platform))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|value| value.as_u64().and_then(|count| u32::try_from(count).ok()))
+            .collect();
+        PlatformCapabilitiesView {
+            platform: match platform {
+                Platform::Windows => "windows",
+                Platform::Macos => "macos",
+                Platform::Linux => "linux",
+            },
+            brands: declared("fingerprint-brand"),
+            hardware_concurrency,
+            window_sizes,
+            // 只暴露清单确认有目标效果的类别；font/clientrects 不在其中。
+            spoof_categories: declared("disable-spoofing"),
+        }
+    }
+}
+
+/// 内核能力清单视图（`kernel_capabilities` 返回值）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityView {
+    pub kernel_version: String,
+    pub platform: String,
+    pub sandbox_kind: String,
+    pub headless_chrome_ua_patch: bool,
+    pub limitations: Vec<String>,
+    pub known_issues: Vec<String>,
+    pub seed_derived: Vec<String>,
+    pub network_controls: NetworkControlView,
+    pub platforms: Vec<PlatformCapabilitiesView>,
+}
+
+/// 网络控制项的清单声明；`unsupported` 表示内核不支持，UI 不得宣传。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkControlView {
+    pub doh_mode: String,
+    pub ipv6_mode: String,
+}
+
+/// 单个平台声明的取值集合；空列表表示清单不限制该维度。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformCapabilitiesView {
+    pub platform: &'static str,
+    pub brands: Vec<String>,
+    pub hardware_concurrency: Vec<u32>,
+    pub window_sizes: Vec<WindowSizeView>,
+    pub spoof_categories: Vec<String>,
+}
+
+/// 清单声明的窗口尺寸（`window-size` 是 `WIDTH,HEIGHT` 字符串）。
+#[derive(Debug, Clone, Serialize)]
+pub struct WindowSizeView {
+    pub width: u32,
+    pub height: u32,
 }

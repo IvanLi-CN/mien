@@ -40,8 +40,8 @@
 
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
-| PRD-FR-016 | partial | `crates/mien-server/src/proxies/routes.rs`, `src-tauri/src/commands.rs` | 代理 CRUD 只有 HTTP；桌面端无法建代理，只能绑定已存在的 `proxy_id` |
-| PRD-FR-017 | partial | `crates/mien-core/src/storage/proxy.rs` | 凭据加密存储在服务端；桌面端主密钥与钥匙串路径未接通 |
+| PRD-FR-016 | done | `src-tauri/src/commands.rs`, `src-tauri/tests/command_acceptance.rs` | — |
+| PRD-FR-017 | done | `crates/mien-core/src/storage/proxy.rs`, `src-tauri/tests/command_acceptance.rs` | — |
 | PRD-FR-018 | done | `crates/mien-core/src/proxy/gateway.rs`, `crates/mien-core/tests/slice_e2e.rs` | — |
 | PRD-FR-019 | partial | `crates/mien-core/src/proxy/gateway.rs` | 远程 DNS 经由 Xray 出站；没有测试证明目标域名未本地泄漏 |
 | PRD-FR-020 | partial | `crates/mien-core/src/fingerprint/spec.rs` | `disable_non_proxied_udp` 标 unverified 并披露；没有 WebRTC 候选的实际检测 |

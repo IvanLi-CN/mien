@@ -35,6 +35,10 @@ pub const TICKET_PARAM: &str = "ticket";
 pub const AFTER_PARAM: &str = "after";
 /// 实时页大小。
 const LIVE_PAGE: i64 = 128;
+
+/// 连续读页失败到这个次数就关闭连接。取 5 是让一次瞬时数据库忙不打断连接，
+/// 但持续故障必须让客户端收到明确的关闭帧而不是干等自己的超时。
+const MAX_PAGE_FAILURES: u32 = 5;
 /// 保留窗口越过实时游标时的关闭码（RFC 6455 私有段）；reason 为稳定错误码。
 pub const GAP_CLOSE_CODE: u16 = 4001;
 
@@ -351,11 +355,18 @@ async fn stream(
     let poll = runtime.live_poll().max(Duration::from_millis(10));
     let heartbeat = runtime.heartbeat();
     let mut last_ping = tokio::time::Instant::now();
+    // 连续读页失败次数；成功一次就归零。到上限必须关闭连接，不能无限沉默。
+    let mut page_failures: u32 = 0;
 
     loop {
-        if let Ok(Some(Ok(Message::Close(_))) | None) =
-            tokio::time::timeout(poll, socket.recv()).await
-        {
+        // 等客户端帧或等一次轮询周期，谁先到都进入 gap 检查。保留窗口的推进由
+        // 数据库写入触发，与客户端是否发帧无关；只用 `timeout(poll, recv)` 会在
+        // 高负载下被饿死，导致 gap 迟迟不被发现。`select!` 让两个来源同时等待。
+        let closed = tokio::select! {
+            received = socket.recv() => matches!(received, Some(Ok(Message::Close(_))) | None),
+            () = tokio::time::sleep(poll) => false,
+        };
+        if closed {
             let _ = socket.send(Message::Close(None)).await;
             return;
         }
@@ -371,6 +382,7 @@ async fn stream(
                 return;
             }
             Ok(page) => {
+                page_failures = 0;
                 for event in page.events {
                     cursor = event.sequence;
                     if socket
@@ -382,7 +394,26 @@ async fn stream(
                     }
                 }
             }
-            Err(_) => tracing::warn!(cursor, "cannot read the event stream page"),
+            Err(error) => {
+                // 读不到页时不能静默重试：客户端会一直挂着，既收不到事件也收不到
+                // 关闭帧，只能等自己的超时。连续失败到上限就明确关闭连接。
+                page_failures += 1;
+                tracing::warn!(
+                    cursor,
+                    ?error,
+                    page_failures,
+                    "cannot read the event stream page"
+                );
+                if page_failures >= MAX_PAGE_FAILURES {
+                    let _ = socket
+                        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                            code: GAP_CLOSE_CODE,
+                            reason: "EVENT_STREAM_UNAVAILABLE".into(),
+                        })))
+                        .await;
+                    return;
+                }
+            }
         }
         if last_ping.elapsed() >= heartbeat {
             if socket

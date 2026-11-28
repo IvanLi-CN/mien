@@ -1096,6 +1096,7 @@ name = "mien-core"
 version = "0.0.0"
 dependencies = [
  "aes-gcm",
+ "argon2",
  "base64",
  "futures-util",
  "libc",

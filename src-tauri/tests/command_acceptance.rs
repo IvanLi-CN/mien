@@ -235,7 +235,7 @@ fn create_start_status_stop_start_through_the_command_layer() {
 
         // 列表命令必须反映最终状态，UI 刷新后不会停在 running。
         let listed = json(
-            &commands::profiles_list(host.clone(), 10, None, None)
+            &commands::profiles_list(host.clone(), None, Some(10), None, None)
                 .await
                 .expect("list"),
         );
@@ -561,7 +561,7 @@ fn create_persists_group_tags_and_proxy() {
 
         // 列表视图同样要带关系字段，否则刷新后 UI 又变回空值。
         let listed = json(
-            &commands::profiles_list(host.clone(), 10, None, None)
+            &commands::profiles_list(host.clone(), None, Some(10), None, None)
                 .await
                 .expect("list"),
         );
@@ -687,3 +687,1038 @@ fn profile_lifecycle_duplicate_archive_restore_delete() {
         );
     });
 }
+
+/// 测试用主密钥：`<data-root>/secrets/master.key` 必须是 0600 的十六进制文件。
+/// 生产由首次启动写入钥匙串/文件，验收这里按契约直接落地，避免依赖钥匙串。
+fn write_master_key(state: &state::AppState) {
+    let secrets = state.data_root().join("secrets");
+    std::fs::create_dir_all(&secrets).expect("secrets dir");
+    let path = secrets.join("master.key");
+    std::fs::write(&path, "ab".repeat(32)).expect("write master key");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod master key");
+    }
+    mien_core::secrets::MasterKey::load(state.data_root()).expect("master key");
+}
+
+/// 创建一个带主密钥的宿主；`url` 是检查回显端点（`None` 表示未配置）。
+fn proxy_host(
+    directory: &tempfile::TempDir,
+    url: Option<String>,
+) -> tauri::App<tauri::test::MockRuntime> {
+    let state = state::AppState::open_at_with_kernel(directory.path().join("data"), None)
+        .expect("host state")
+        .with_proxy_check(url, std::time::Duration::from_secs(3));
+    write_master_key(&state);
+    mock_builder()
+        .manage(state)
+        .build(mock_context(noop_assets()))
+        .expect("mock app")
+}
+
+/// PRD-FR-016 / 017 / 063：桌面端能建、列、读、改、删代理，且凭据永不出现在响应里。
+#[test]
+fn proxy_crud_never_echoes_credentials() {
+    assert_eq!(std::env::consts::OS, "macos");
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let app = proxy_host(&directory, None);
+    let host = app.state::<state::AppState>();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+
+    runtime.block_on(async {
+        let secret = "s3cret-password-do-not-echo";
+        let created = json(
+            &commands::proxies_create(
+                host.clone(),
+                mien_core::ports::proxy::ProxyInput {
+                    name: "edge".into(),
+                    kind: mien_core::ports::proxy::ProxyKind::Socks5,
+                    server: "127.0.0.1".into(),
+                    port: 1080,
+                    options: Default::default(),
+                    credentials: std::collections::BTreeMap::from([
+                        ("username".to_string(), "user".to_string()),
+                        ("password".to_string(), secret.to_string()),
+                    ]),
+                },
+            )
+            .await
+            .expect("create proxy"),
+        );
+        let id = created["id"].as_str().expect("proxy id").to_owned();
+        assert_eq!(created["name"], "edge");
+        assert_eq!(created["kind"], "socks5");
+        assert_eq!(created["credential_set"], true, "{created:?}");
+        assert_eq!(
+            created["credential_fields"],
+            serde_json::json!(["password", "username"]),
+            "only field names may be echoed: {created:?}"
+        );
+        assert!(
+            !created.to_string().contains(secret),
+            "the create reply leaked the credential: {created:?}"
+        );
+
+        // 列表：分页形状 `{ items, next_cursor }`，凭据仍只有字段名。
+        let listed = json(
+            &commands::proxies_list(host.clone(), None, None, None)
+                .await
+                .expect("list"),
+        );
+        assert_eq!(listed["items"].as_array().expect("items").len(), 1);
+        assert!(listed["next_cursor"].is_null(), "{listed:?}");
+        assert!(
+            !listed.to_string().contains(secret),
+            "the list reply leaked the credential: {listed:?}"
+        );
+
+        let fetched = json(
+            &commands::proxies_get(host.clone(), id.clone())
+                .await
+                .expect("get"),
+        );
+        assert_eq!(fetched["id"], id);
+        assert!(
+            !fetched.to_string().contains(secret),
+            "the get reply leaked the credential: {fetched:?}"
+        );
+
+        // 更新：只改名，原凭据集合保持；给出的凭据整体替换。
+        let updated = json(
+            &commands::proxies_update(
+                host.clone(),
+                id.clone(),
+                mien_core::ports::proxy::ProxyPatch {
+                    name: Some("edge-renamed".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("update"),
+        );
+        assert_eq!(updated["name"], "edge-renamed");
+        assert_eq!(
+            updated["credential_set"], true,
+            "an omitted credentials field keeps the stored secrets: {updated:?}"
+        );
+
+        let replaced = "replaced-secret";
+        let rotated = json(
+            &commands::proxies_update(
+                host.clone(),
+                id.clone(),
+                mien_core::ports::proxy::ProxyPatch {
+                    credentials: Some(std::collections::BTreeMap::from([(
+                        "password".to_string(),
+                        replaced.to_string(),
+                    )])),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("rotate credentials"),
+        );
+        assert_eq!(
+            rotated["credential_fields"],
+            serde_json::json!(["password"]),
+            "credentials are replaced, not merged: {rotated:?}"
+        );
+        assert!(
+            !rotated.to_string().contains(replaced) && !rotated.to_string().contains(secret),
+            "rotation must not echo either value: {rotated:?}"
+        );
+
+        // `kind` 过滤与未知取值。
+        let empty = json(
+            &commands::proxies_list(host.clone(), None, None, Some("vless".into()))
+                .await
+                .expect("filtered list"),
+        );
+        assert!(
+            empty["items"].as_array().expect("items").is_empty(),
+            "kind=vless must not match a socks5 proxy: {empty:?}"
+        );
+        assert_eq!(
+            commands::proxies_list(host.clone(), None, None, Some("tuic".into()))
+                .await
+                .expect_err("unknown kind")
+                .code,
+            "PROXY_CONFIG_INVALID"
+        );
+
+        // 删除：之后读取必须是稳定错误码。
+        commands::proxies_delete(host.clone(), id.clone())
+            .await
+            .expect("delete");
+        let missing = commands::proxies_get(host.clone(), id)
+            .await
+            .expect_err("a deleted proxy must not be readable");
+        assert_eq!(missing.code, "PROXY_NOT_FOUND");
+    });
+}
+
+/// PRD-FR-060：`vless://` 链接导入后真的落成代理行，凭据只回显字段名。
+#[test]
+fn importing_a_vless_link_lands_a_proxy_row() {
+    assert_eq!(std::env::consts::OS, "macos");
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let app = proxy_host(&directory, None);
+    let host = app.state::<state::AppState>();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+
+    runtime.block_on(async {
+        let uuid = "00000000-0000-4000-8000-000000000001";
+        let link = format!(
+            "vless://{uuid}@edge.example.test:443?encryption=none&type=ws&security=tls&sni=edge.example.test&path=%2Fws#Tokyo%20Edge"
+        );
+        let imported = json(
+            &commands::proxies_import_link(host.clone(), link)
+                .await
+                .expect("import link"),
+        );
+        let id = imported["id"].as_str().expect("proxy id").to_owned();
+        assert_eq!(imported["kind"], "vless");
+        assert_eq!(imported["server"], "edge.example.test");
+        assert_eq!(imported["port"], 443);
+        assert_eq!(
+            imported["name"], "Tokyo Edge",
+            "the link fragment names the row: {imported:?}"
+        );
+        assert_eq!(imported["credential_fields"], serde_json::json!(["id"]));
+        assert!(
+            !imported.to_string().contains(uuid),
+            "the imported view leaked the UUID: {imported:?}"
+        );
+
+        // 真的落库：列表能读回同一行。
+        let listed = json(
+            &commands::proxies_list(host.clone(), None, None, None)
+                .await
+                .expect("list"),
+        );
+        assert_eq!(listed["items"][0]["id"], id);
+        assert!(
+            !listed.to_string().contains(uuid),
+            "listing must not leak the UUID: {listed:?}"
+        );
+
+        // 不支持或不合法：稳定错误码，不是 panic。
+        for bad in [
+            "tuic://id@edge.example.test:443",
+            "vless://not-a-uuid@edge.example.test:443",
+            "",
+        ] {
+            let error = commands::proxies_import_link(host.clone(), bad.to_owned())
+                .await
+                .expect_err(bad);
+            assert_eq!(error.code, "PROXY_CONFIG_INVALID", "{bad}: {error:?}");
+        }
+    });
+}
+
+/// PRD-FR-022：检查对不可达节点返回稳定错误码，不 panic。
+///
+/// 节点先经 TCP 预检分类，因此不可达节点在接触引擎之前就被拒绝；这里断言命令
+/// 本身返回 `ProxyCheck`（而不是 `Err`），错误码属于契约六值。
+#[test]
+fn check_reports_a_stable_code_for_an_unreachable_node() {
+    assert_eq!(std::env::consts::OS, "macos");
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let app = proxy_host(&directory, Some("http://127.0.0.1:9/check".to_owned()));
+    let host = app.state::<state::AppState>();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+
+    runtime.block_on(async {
+        // 端口 1 在回环上必定拒绝连接。
+        let created = json(
+            &commands::proxies_create(
+                host.clone(),
+                mien_core::ports::proxy::ProxyInput {
+                    name: "dead node".into(),
+                    kind: mien_core::ports::proxy::ProxyKind::Vless,
+                    server: "127.0.0.1".into(),
+                    port: 1,
+                    options: Default::default(),
+                    credentials: std::collections::BTreeMap::from([(
+                        "id".to_string(),
+                        "00000000-0000-4000-8000-000000000001".to_string(),
+                    )]),
+                },
+            )
+            .await
+            .expect("create proxy"),
+        );
+        let id = created["id"].as_str().expect("proxy id").to_owned();
+
+        let check = json(
+            &commands::proxies_check(host.clone(), id.clone())
+                .await
+                .expect("check"),
+        );
+        assert_eq!(check["ok"], false, "a dead node cannot be ok: {check:?}");
+        assert_eq!(
+            check["error_code"], "PROXY_CONNECTION_REFUSED",
+            "a closed loopback port classifies as a refusal: {check:?}"
+        );
+        assert!(check["latency_ms"].is_null());
+        assert!(check["exit_ip"].is_null());
+        // 响应必须脱敏：不含节点地址、端口之外的凭据。
+        assert!(
+            !check
+                .to_string()
+                .contains("00000000-0000-4000-8000-000000000001"),
+            "the check reply leaked the UUID: {check:?}"
+        );
+
+        // 不存在的代理是控制面错误（稳定码），不是节点失败。
+        let missing = commands::proxies_check(host.clone(), "no-such-proxy".into())
+            .await
+            .expect_err("unknown proxy");
+        assert_eq!(missing.code, "PROXY_NOT_FOUND");
+    });
+}
+
+/// PRD-FR-002 / 012 / 015：列表筛选走命令层，能力清单决定 UI 能渲染什么。
+///
+/// 这里断言的是 UI 实际收到的 JSON：筛选命中集合、未命中为空、未知取值是稳定
+/// 错误码，以及能力清单只声明内核验证过的类别。
+#[test]
+fn profile_filters_and_kernel_capabilities_reach_the_command_payload() {
+    assert_eq!(std::env::consts::OS, "macos");
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let state = state::AppState::open_at_with_kernel(directory.path().join("data"), None)
+        .expect("host state");
+    let app = mock_builder()
+        .manage(state)
+        .build(mock_context(noop_assets()))
+        .expect("mock app");
+    let host = app.state::<state::AppState>();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+
+    runtime.block_on(async {
+        let pool = host.pool();
+        let now = mien_core::storage::now_utc();
+        sqlx::query(
+            "INSERT INTO groups (id,name,sort_order,created_at,updated_at) VALUES (?1,?2,?3,?4,?4)",
+        )
+        .bind("01M8G7P1Y4000000000000FLT")
+        .bind("filter-group")
+        .bind(0_i64)
+        .bind(&now)
+        .execute(pool)
+        .await
+        .expect("group");
+        sqlx::query("INSERT INTO tags (id,name,color,created_at) VALUES (?1,?2,?3,?4)")
+            .bind("01M8G7P1Y40000000000000FLT")
+            .bind("filter-tag")
+            .bind("#123456")
+            .bind(&now)
+            .execute(pool)
+            .await
+            .expect("tag");
+
+        let create = |name: &'static str| {
+            commands::profiles_create(
+                host.clone(),
+                state::CreateProfileInput {
+                    name: name.into(),
+                    fingerprint: None,
+                    mode: Some(ProfileMode::Headful),
+                    start_url: None,
+                    notes: None,
+                    automation_api: None,
+                    group_id: Some("01M8G7P1Y4000000000000FLT".into()),
+                    tags: vec!["filter-tag".into()],
+                    proxy_id: None,
+                    kernel_version: None,
+                },
+            )
+        };
+        json(&create("alpha-filter").await.expect("alpha"));
+        json(&create("beta-filter").await.expect("beta"));
+
+        // 名称筛选：只命中带 alpha 的那一条。
+        let by_name = json(
+            &commands::profiles_list(
+                host.clone(),
+                Some(state::ProfileFilter {
+                    limit: Some(10),
+                    search: Some("alpha".into()),
+                    ..Default::default()
+                }),
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("list by name"),
+        );
+        let names: Vec<&str> = by_name["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .filter_map(|item| item["name"].as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["alpha-filter"],
+            "name search filters: {by_name:?}"
+        );
+
+        // 分组与标签筛选：两者都命中两条。
+        for (label, filter) in [
+            (
+                "group by name",
+                state::ProfileFilter {
+                    group: Some("filter-group".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "group by id",
+                state::ProfileFilter {
+                    group: Some("01M8G7P1Y4000000000000FLT".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "tag",
+                state::ProfileFilter {
+                    tag: Some("filter-tag".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "runtime stopped",
+                state::ProfileFilter {
+                    runtime_state: Some("stopped".into()),
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let listed = json(
+                &commands::profiles_list(host.clone(), Some(filter), None, None, None)
+                    .await
+                    .unwrap_or_else(|error| panic!("{label} must succeed: {error:?}")),
+            );
+            assert_eq!(
+                listed["items"].as_array().expect("items").len(),
+                2,
+                "{label} must match both profiles: {listed:?}"
+            );
+        }
+
+        // 未命中就是空集合，而不是回落到全部。
+        let miss = json(
+            &commands::profiles_list(
+                host.clone(),
+                Some(state::ProfileFilter {
+                    search: Some("no-such-profile".into()),
+                    ..Default::default()
+                }),
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("list miss"),
+        );
+        assert_eq!(miss["items"].as_array().expect("items").len(), 0);
+
+        // 未知取值是显式校验失败，不是静默忽略。
+        let bad_runtime = commands::profiles_list(
+            host.clone(),
+            Some(state::ProfileFilter {
+                runtime_state: Some("zombie".into()),
+                ..Default::default()
+            }),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("unknown runtime state must fail");
+        assert_eq!(bad_runtime.code, "VALIDATION_FAILED");
+
+        // 能力清单：只声明内核验证过的类别，并带上限制原文。
+        let capabilities = json(&commands::kernel_capabilities(host.clone()));
+        assert_eq!(capabilities["kernelVersion"], "148.0.7778.215");
+        assert_eq!(capabilities["sandboxKind"], "seatbelt");
+        let spoof = capabilities["platforms"]
+            .as_array()
+            .expect("platforms")
+            .iter()
+            .find(|platform| platform["platform"] == "macos")
+            .expect("macos entry")["spoofCategories"]
+            .as_array()
+            .expect("spoof categories")
+            .iter()
+            .filter_map(|value| value.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            spoof,
+            vec!["audio", "canvas", "gpu"],
+            "only manifest-verified spoof categories may be exposed"
+        );
+        let windows = capabilities["platforms"]
+            .as_array()
+            .expect("platforms")
+            .iter()
+            .find(|platform| platform["platform"] == "macos")
+            .expect("macos entry")["windowSizes"]
+            .as_array()
+            .expect("window sizes");
+        assert!(
+            windows
+                .iter()
+                .any(|size| size["width"] == 1440 && size["height"] == 900),
+            "the manifest window sizes must reach the UI: {windows:?}"
+        );
+        assert!(
+            capabilities["limitations"]
+                .as_array()
+                .expect("limitations")
+                .iter()
+                .any(|line| line
+                    .as_str()
+                    .is_some_and(|text| text.contains("devicePixelRatio"))),
+            "host-bound screen limitations must be declared to the UI"
+        );
+    });
+}
+
+/// PRD-FR-045：导出 → 导入往返得到等价档案，但新 ID、不覆盖原档案。
+#[test]
+fn export_import_round_trip_keeps_config_but_assigns_new_ids() {
+    assert_eq!(std::env::consts::OS, "macos");
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let state = state::AppState::open_at_with_kernel(directory.path().join("data"), None)
+        .expect("host state");
+    let app = mock_builder()
+        .manage(state)
+        .build(mock_context(noop_assets()))
+        .expect("mock app");
+    let host = app.state::<state::AppState>();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+
+    runtime.block_on(async {
+        let now = mien_core::storage::now_utc();
+        sqlx::query(
+            "INSERT INTO groups (id,name,sort_order,created_at,updated_at) VALUES (?1,?2,?3,?4,?4)",
+        )
+        .bind("01M8G7P1Y4000000000000EXP")
+        .bind("export-group")
+        .bind(3_i64)
+        .bind(&now)
+        .execute(host.pool())
+        .await
+        .expect("group");
+        sqlx::query("INSERT INTO tags (id,name,color,created_at) VALUES (?1,?2,?3,?4)")
+            .bind("01M8G7P1Y4000000000000EXT")
+            .bind("export-tag")
+            .bind("#123456")
+            .bind(&now)
+            .execute(host.pool())
+            .await
+            .expect("tag");
+
+        let created = json(
+            &commands::profiles_create(
+                host.clone(),
+                state::CreateProfileInput {
+                    name: "round-trip".into(),
+                    fingerprint: None,
+                    mode: Some(ProfileMode::PseudoHeadful),
+                    start_url: Some("https://example.test/start".into()),
+                    notes: Some("keep these notes".into()),
+                    automation_api: Some(true),
+                    group_id: Some("01M8G7P1Y4000000000000EXP".into()),
+                    tags: vec!["export-tag".into()],
+                    proxy_id: None,
+                    kernel_version: None,
+                },
+            )
+            .await
+            .expect("create"),
+        );
+        let source_id = created["id"].as_str().expect("id").to_owned();
+        let source_seed = created["fingerprint"]["seed"].as_u64().expect("seed");
+
+        // 导出：带 schema 版本的明文 envelope，payload 里是文档本身。
+        let envelope = json(
+            &commands::profiles_export(
+                host.clone(),
+                Some(vec![source_id.clone()]),
+                Some("plain".into()),
+                None,
+            )
+            .await
+            .expect("export"),
+        );
+        assert_eq!(envelope["schema_version"], 1);
+        assert_eq!(envelope["format"], "plain");
+        assert!(envelope["exported_at"].is_string());
+        let document = &envelope["payload"];
+        assert_eq!(document["schema_version"], 1);
+        assert_eq!(
+            document["profiles"][0]["source_profile_id"], source_id,
+            "the export carries the stable source identity: {document:?}"
+        );
+
+        // 导入同一份文件：source_profile_id 命中现有 id，必须换新 ID 而不是覆盖。
+        let imported = json(
+            &commands::profiles_import(host.clone(), envelope.clone(), None, None)
+                .await
+                .expect("import"),
+        );
+        let items = imported["items"].as_array().expect("items");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["status"], "imported");
+        assert_eq!(items[0]["errors"].as_array().expect("errors").len(), 0);
+        let copy = &items[0]["profile"];
+        let copy_id = copy["id"].as_str().expect("imported id");
+        assert_ne!(copy_id, source_id, "an import must not reuse the source id");
+
+        // 等价配置：名称、备注、启动页、模式、分组、标签、内核版本与 seed。
+        assert_eq!(copy["name"], "round-trip");
+        assert_eq!(copy["notes"], "keep these notes");
+        assert_eq!(copy["start_url"], "https://example.test/start");
+        assert_eq!(copy["mode"], "pseudo_headful");
+        assert_eq!(copy["automation_api"], true);
+        assert_eq!(copy["kernel_version"], created["kernel_version"]);
+        assert_eq!(
+            copy["group_id"], "01M8G7P1Y4000000000000EXP",
+            "group is matched by name: {copy:?}"
+        );
+        assert_eq!(
+            copy["tags"],
+            serde_json::json!(["export-tag"]),
+            "tags are matched by name: {copy:?}"
+        );
+        assert_eq!(
+            copy["fingerprint"]["seed"].as_u64().expect("seed"),
+            source_seed,
+            "imports keep the original seed"
+        );
+
+        // 原档案仍在，且没有被覆盖成一个导入项。
+        let original = json(
+            &commands::profiles_get(host.clone(), source_id.clone())
+                .await
+                .expect("original"),
+        );
+        assert_eq!(original["id"], source_id);
+        assert_eq!(original["name"], "round-trip");
+        let listed = json(
+            &commands::profiles_list(host.clone(), None, Some(50), None, None)
+                .await
+                .expect("list"),
+        );
+        let same_name = listed["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .filter(|item| item["name"] == "round-trip")
+            .count();
+        assert_eq!(
+            same_name, 2,
+            "an import adds a profile instead of overwriting the same name: {listed:?}"
+        );
+
+        // `abort` 在写入前失败：现在该来源已冲突。
+        let aborted =
+            commands::profiles_import(host.clone(), envelope.clone(), None, Some("abort".into()))
+                .await;
+        assert_eq!(
+            aborted.expect_err("abort must refuse").code,
+            "PROFILE_IMPORT_CONFLICT"
+        );
+    });
+}
+
+/// PRD-FR-046：口令加密导出；错口令失败，对口令成功。
+#[test]
+fn encrypted_export_requires_the_right_passphrase() {
+    assert_eq!(std::env::consts::OS, "macos");
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let state = state::AppState::open_at_with_kernel(directory.path().join("data"), None)
+        .expect("host state");
+    let app = mock_builder()
+        .manage(state)
+        .build(mock_context(noop_assets()))
+        .expect("mock app");
+    let host = app.state::<state::AppState>();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+
+    runtime.block_on(async {
+        let created = json(
+            &commands::profiles_create(
+                host.clone(),
+                state::CreateProfileInput {
+                    name: "secret-profile".into(),
+                    fingerprint: None,
+                    mode: None,
+                    start_url: None,
+                    notes: None,
+                    automation_api: None,
+                    group_id: None,
+                    tags: Vec::new(),
+                    proxy_id: None,
+                    kernel_version: None,
+                },
+            )
+            .await
+            .expect("create"),
+        );
+        let id = created["id"].as_str().expect("id").to_owned();
+        let passphrase = "correct horse battery staple".to_owned();
+
+        let envelope = json(
+            &commands::profiles_export(
+                host.clone(),
+                Some(vec![id.clone()]),
+                Some("encrypted".into()),
+                Some(passphrase.clone()),
+            )
+            .await
+            .expect("export"),
+        );
+        assert_eq!(envelope["format"], "encrypted");
+        let container = envelope["payload"]
+            .as_str()
+            .expect("the encrypted payload is an opaque string");
+        assert!(
+            container.starts_with("profile-encrypted-v1."),
+            "container prefix must be versioned: {container}"
+        );
+        // 明文内容与口令都不得出现在文件里。
+        let serialized = envelope.to_string();
+        assert!(
+            !serialized.contains("secret-profile"),
+            "no plaintext payload"
+        );
+        assert!(
+            !serialized.contains(&passphrase),
+            "the passphrase is never written"
+        );
+        assert!(
+            !serialized.contains("salt"),
+            "KDF parameters stay inside the container"
+        );
+
+        let wrong = commands::profiles_import(
+            host.clone(),
+            envelope.clone(),
+            Some("not the passphrase".into()),
+            None,
+        )
+        .await;
+        let error = wrong.expect_err("a wrong passphrase must fail");
+        assert_eq!(error.code, "VALIDATION_FAILED");
+        assert!(
+            error.message.contains("passphrase"),
+            "the error names the field: {error:?}"
+        );
+
+        let imported = json(
+            &commands::profiles_import(host.clone(), envelope, Some(passphrase), None)
+                .await
+                .expect("import"),
+        );
+        let copy = &imported["items"][0]["profile"];
+        assert_eq!(copy["name"], "secret-profile");
+        assert_ne!(copy["id"].as_str().expect("id"), id);
+    });
+}
+
+/// PRD-FR-060：五种分享链接各解析一条，草稿只回显凭据字段名。
+#[test]
+fn share_links_for_all_five_protocols_parse_through_the_command() {
+    assert_eq!(std::env::consts::OS, "macos");
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let app = proxy_host(&directory, None);
+    let host = app.state::<state::AppState>();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+
+    runtime.block_on(async {
+        // 与服务端共享同一 fixtures 表里的接受样例。
+        let cases = [
+            (
+                "vless",
+                "vless://00000000-0000-4000-8000-000000000001@edge.example.test:443?encryption=none&type=tcp&security=tls&sni=edge.example.test",
+                "id",
+            ),
+            (
+                "vmess",
+                "vmess://eyJ2IjoiMiIsInBzIjoiVGVzdCBub2RlIiwiYWRkIjoiZWRnZS5leGFtcGxlLnRlc3QiLCJwb3J0IjoiNDQzIiwiaWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJhaWQiOiIwIiwic2N5IjoiYXV0byIsIm5ldCI6IndzIiwidHlwZSI6Im5vbmUiLCJob3N0IjoiY2RuLmV4YW1wbGUudGVzdCIsInBhdGgiOiIvdm0iLCJ0bHMiOiJ0bHMiLCJzbmkiOiJjZG4uZXhhbXBsZS50ZXN0In0=",
+                "id",
+            ),
+            (
+                "shadowsocks",
+                "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQtdGVzdA@edge.example.test:8388#Legacy",
+                "password",
+            ),
+            (
+                "trojan",
+                "trojan://password-test@edge.example.test:443?sni=edge.example.test&type=tcp",
+                "password",
+            ),
+            (
+                "hysteria2",
+                "hysteria2://auth-token@edge.example.test:8443?sni=edge.example.test&insecure=1",
+                "auth",
+            ),
+        ];
+        for (kind, link, credential) in cases {
+            let draft = json(
+                &commands::proxies_import_link(host.clone(), link.to_owned())
+                    .await
+                    .unwrap_or_else(|error| panic!("{kind} rejected: {error:?}")),
+            );
+            assert_eq!(draft["kind"], kind);
+            assert_eq!(draft["server"], "edge.example.test");
+            assert!(draft["port"].as_u64().is_some_and(|port| port > 0));
+            assert!(
+                draft["credential_fields"]
+                    .as_array()
+                    .expect("credential fields")
+                    .iter()
+                    .any(|field| field == credential),
+                "{kind} must report the credential field name: {draft:?}"
+            );
+            // 值不进入载荷：只有字段名。
+            let text = draft.to_string();
+            assert!(
+                !text.contains("auth-token")
+                    && !text.contains("password-test")
+                    && !text.contains("00000000-0000-4000-8000-000000000001"),
+                "{kind} must not echo credential values: {draft:?}"
+            );
+        }
+
+        // 不支持的协议被拒绝，而不是静默降级。
+        let unsupported = commands::proxies_import_link(
+            host.clone(),
+            "tuic://id@edge.example.test:443".to_owned(),
+        )
+        .await;
+        assert_eq!(
+            unsupported.expect_err("tuic is not supported").code,
+            "PROXY_CONFIG_INVALID"
+        );
+    });
+}
+
+/// PRD-FR-022：成功路径。真实 Xray + 本地 HTTP 转发代理 + 回显端点。
+///
+/// 需要 `MIEN_XRAY_BIN`；未设置时打印显式跳过原因，不静默通过。
+///
+/// 拓扑：Xray 出站（`http` 协议）连本地转发代理，代理把绝对形式请求转给回显端点，
+/// 回显端点返回出口 IP 与地区。三者都是本进程内的回环套接字，不触碰外网。
+#[test]
+fn check_succeeds_through_the_shared_engine() {
+    assert_eq!(std::env::consts::OS, "macos");
+    let Some(xray) = std::env::var_os("MIEN_XRAY_BIN").map(std::path::PathBuf::from) else {
+        eprintln!("skipped: MIEN_XRAY_BIN not set");
+        return;
+    };
+    assert!(xray.is_file(), "MIEN_XRAY_BIN is not a file: {xray:?}");
+
+    // 回显端点：回一段带出口信息的 JSON。
+    let echo = std::net::TcpListener::bind("127.0.0.1:0").expect("echo listener");
+    let echo_port = echo.local_addr().expect("echo addr").port();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    // 转发代理：接受绝对形式请求，连到目标并原样转发、回传响应。
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").expect("proxy listener");
+    let proxy_port = proxy.local_addr().expect("proxy addr").port();
+
+    let echo_stop = std::sync::Arc::clone(&stop);
+    let echo_handle = std::thread::spawn(move || {
+        serve(&echo, &echo_stop, |_request| {
+            let body = r#"{"ip":"203.0.113.7","region":"tokyo"}"#;
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes()
+        });
+    });
+    let proxy_stop = std::sync::Arc::clone(&stop);
+    let proxy_handle = std::thread::spawn(move || {
+        serve(&proxy, &proxy_stop, |request| {
+            forward(request).unwrap_or_else(|| {
+                b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec()
+            })
+        });
+    });
+
+    // 引擎路径由 `open_at_with_kernel` 从 `MIEN_XRAY_BIN` 解析；SAFETY: 用例串行
+    // 设置自己需要的值，先写环境再装配宿主。
+    unsafe { std::env::set_var("MIEN_XRAY_BIN", &xray) };
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let state = state::AppState::open_at_with_kernel(directory.path().join("data"), None)
+        .expect("host state")
+        .with_proxy_check(
+            Some(format!("http://127.0.0.1:{echo_port}/check")),
+            std::time::Duration::from_secs(10),
+        );
+    write_master_key(&state);
+    let app = mock_builder()
+        .manage(state)
+        .build(mock_context(noop_assets()))
+        .expect("mock app");
+    let host = app.state::<state::AppState>();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+
+    runtime.block_on(async {
+        let created = json(
+            &commands::proxies_create(
+                host.clone(),
+                mien_core::ports::proxy::ProxyInput {
+                    name: "loopback proxy".into(),
+                    kind: mien_core::ports::proxy::ProxyKind::Http,
+                    server: "127.0.0.1".into(),
+                    port: proxy_port,
+                    options: Default::default(),
+                    credentials: Default::default(),
+                },
+            )
+            .await
+            .expect("create proxy"),
+        );
+        let id = created["id"].as_str().expect("proxy id").to_owned();
+
+        let check = json(&commands::proxies_check(host.clone(), id).await.expect("check"));
+        println!("check: {check}");
+        assert_eq!(check["ok"], true, "the proxy chain must answer: {check:?}");
+        assert_eq!(check["exit_ip"], "203.0.113.7", "{check:?}");
+        assert_eq!(check["region"], "tokyo", "{check:?}");
+        assert!(check["latency_ms"].as_i64().is_some_and(|ms| ms >= 0));
+        assert!(check["error_code"].is_null(), "{check:?}");
+    });
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = proxy_handle.join();
+    let _ = echo_handle.join();
+}
+
+/// 请求是 `CONNECT host:port` 时返回目标地址与握手头之后的剩余字节。
+fn connect_target(request: &[u8]) -> Option<(String, &[u8])> {
+    let head_end = request
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")?;
+    let text = std::str::from_utf8(&request[..head_end]).ok()?;
+    let line = text.lines().next()?;
+    let mut parts = line.split_whitespace();
+    if parts.next()? != "CONNECT" {
+        return None;
+    }
+    let target = parts.next()?.to_owned();
+    parts.next()?;
+    Some((target, &request[head_end + 4..]))
+}
+
+/// 循环 accept 一个回环监听器；`respond` 把读到的一个请求变成响应字节。
+fn serve(
+    listener: &std::net::TcpListener,
+    stop: &std::sync::atomic::AtomicBool,
+    respond: impl Fn(&[u8]) -> Vec<u8>,
+) {
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut buffer = [0u8; 4096];
+                // 可达性预检只连不发，读到 0 就直接关。
+                let read = std::io::Read::read(&mut stream, &mut buffer).unwrap_or(0);
+                if read == 0 {
+                    continue;
+                }
+                if let Some((target, rest)) = connect_target(&buffer[..read]) {
+                    let _ = tunnel(&mut stream, &target, rest);
+                    continue;
+                }
+                let response = respond(&buffer[..read]);
+                let _ = std::io::Write::write_all(&mut stream, &response);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+/// 处理一个客户端请求：`CONNECT` 建隧道，其余按绝对形式转发。
+fn forward(request: &[u8]) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(request).ok()?;
+    let mut lines = text.split("\r\n");
+    let request_line = lines.next()?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next()?.to_owned();
+    let target = parts.next()?.to_owned();
+    let version = parts.next()?.to_owned();
+    if method == "CONNECT" {
+        // 隧道由调用方在 `serve` 里完成握手；这里只回 200，后续字节直接转发。
+        return None;
+    }
+    let rest = target.strip_prefix("http://")?;
+    let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+    let mut stream = std::net::TcpStream::connect(authority).ok()?;
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .ok()?;
+    let mut outbound = format!("{method} /{path} {version}\r\nHost: {authority}\r\n");
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        if !line.to_ascii_lowercase().starts_with("host:") {
+            outbound.push_str(line);
+            outbound.push_str("\r\n");
+        }
+    }
+    outbound.push_str("\r\n");
+    std::io::Write::write_all(&mut stream, outbound.as_bytes()).ok()?;
+    let mut response = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut stream, &mut response);
+    Some(response)
+}
+
+/// `CONNECT host:port` 隧道：回 200 后双向转发，直到任一侧关闭。
+fn tunnel(
+    client: &mut std::net::TcpStream,
+    target: &str,
+    first: &[u8],
+) -> std::io::Result<()> {
+    let mut upstream = std::net::TcpStream::connect(target)?;
+    upstream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+    client.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+    std::io::Write::write_all(client, b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
+    // `first` 是握手头之后、已经读到的隧道字节（通常为空）。
+    if !first.is_empty() {
+        std::io::Write::write_all(&mut upstream, first)?;
+    }
+    let mut client_read = client.try_clone()?;
+    let mut upstream_write = upstream.try_clone()?;
+    let up = std::thread::spawn(move || {
+        let _ = std::io::copy(&mut client_read, &mut upstream_write);
+        let _ = upstream_write.shutdown(std::net::Shutdown::Write);
+    });
+    let mut client_write = client.try_clone()?;
+    let mut upstream_read = upstream.try_clone()?;
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut upstream_read, &mut client_write);
+        let _ = client_write.shutdown(std::net::Shutdown::Write);
+    });
+    let _ = up.join();
+    Ok(())
+}
+

@@ -981,7 +981,10 @@ async fn engine_api_is_not_reachable_from_a_lan_address() {
         &([127, 0, 0, 1], port).into(),
         std::time::Duration::from_secs(5),
     );
-    assert!(loopback.is_ok(), "the API must answer on loopback: {loopback:?}");
+    assert!(
+        loopback.is_ok(),
+        "the API must answer on loopback: {loopback:?}"
+    );
 
     // 非回环必须连不上。
     let blocked = std::net::TcpStream::connect_timeout(

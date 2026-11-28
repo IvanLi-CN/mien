@@ -14,6 +14,11 @@ function createCommandMock(implementation: () => Promise<unknown> = async () => 
   const mock = vi.fn(async (_name: string, _args?: unknown) => implementation());
   return { mock, command: mock as unknown as ControlTransport["command"] };
 }
+
+/** 表单挂载时会读能力清单；断言写命令次数时必须排除这类只读调用。 */
+function callsTo(mock: ReturnType<typeof vi.fn>, name: string) {
+  return mock.mock.calls.filter(([command]) => command === name).length;
+}
 function renderForm(command: ControlTransport["command"]) {
   return render(
     <MemoryRouter initialEntries={["/profiles/new"]}>
@@ -90,11 +95,15 @@ function profileFixture(overrides: Partial<Profile> = {}): Profile {
   };
 }
 
-function renderCard(command: ControlTransport["command"], profile = profileFixture()) {
+function renderCard(
+  command: ControlTransport["command"],
+  profile = profileFixture(),
+  onNotice?: (message: string | null) => void,
+) {
   return render(
     <MemoryRouter initialEntries={["/profiles"]}>
       <TransportProvider value={createTransport(command)}>
-        <ProfileCard profile={profile} />
+        <ProfileCard profile={profile} onNotice={onNotice} />
       </TransportProvider>
     </MemoryRouter>,
   );
@@ -171,7 +180,7 @@ describe("ProfileForm safeguards", () => {
     expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "名称" }));
     expect(screen.queryByLabelText(/密码|password/i)).not.toBeInTheDocument();
     expect(screen.getByText(/凭据不会回显/)).toBeInTheDocument();
-    expect(mock).not.toHaveBeenCalled();
+    expect(callsTo(mock, "profiles_create")).toBe(0);
   });
   it("asks before leaving dirty form and stays when navigation is cancelled", () => {
     const { command } = createCommandMock();
@@ -196,7 +205,160 @@ describe("ProfileForm safeguards", () => {
       .closest("form") as HTMLFormElement;
     fireEvent.submit(form);
     fireEvent.submit(form);
-    await waitFor(() => expect(mock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(callsTo(mock, "profiles_create")).toBe(1));
     expect(screen.getByRole("button", { name: "保存中…" })).toBeDisabled();
+  });
+});
+
+/** 桌面宿主内嵌的清单形状；断言只依赖字段名，不重复内核事实。 */
+const capabilitiesFixture = {
+  kernelVersion: "148.0.7778.215",
+  platform: "macos-arm64",
+  sandboxKind: "seatbelt",
+  headlessChromeUaPatch: true,
+  limitations: [
+    "Host-bound screen size, devicePixelRatio, color depth and font enumeration remain observable.",
+  ],
+  knownIssues: ["#98"],
+  seedDerived: ["canvas"],
+  networkControls: { dohMode: "disabled", ipv6Mode: "block" },
+  platforms: [
+    {
+      platform: "macos",
+      brands: ["Edge", "Opera"],
+      hardwareConcurrency: [12],
+      windowSizes: [
+        { width: 1280, height: 720 },
+        { width: 1440, height: 900 },
+      ],
+      spoofCategories: ["audio", "canvas", "gpu"],
+    },
+    {
+      platform: "windows",
+      brands: ["Edge", "Opera"],
+      hardwareConcurrency: [8, 12],
+      windowSizes: [{ width: 1280, height: 720 }],
+      spoofCategories: ["audio"],
+    },
+  ],
+};
+
+function renderProfileForm(command: ControlTransport["command"]) {
+  return render(
+    <MemoryRouter initialEntries={["/profiles/new"]}>
+      <TransportProvider value={createTransport(command)}>
+        <ProfileForm />
+      </TransportProvider>
+    </MemoryRouter>,
+  );
+}
+
+describe("capability-driven form (PRD-FR-012 / 015)", () => {
+  const command = (async (name: string) => {
+    if (name === "kernel_capabilities") return capabilitiesFixture;
+    throw new Error(`unexpected command ${name}`);
+  }) as unknown as ControlTransport["command"];
+
+  it("renders only manifest-declared spoof categories and window sizes", async () => {
+    renderProfileForm(command);
+    expect(await screen.findByRole("checkbox", { name: "音频" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "画布" })).toBeInTheDocument();
+    // 清单没声明 font/clientrects；内核接受参数但没有目标效果，不得出现在表单里。
+    expect(screen.queryByRole("checkbox", { name: "字体" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "元素尺寸" })).not.toBeInTheDocument();
+    const windowSelect = screen.getByLabelText(/窗口尺寸/);
+    expect(windowSelect).toHaveDisplayValue("1440×900");
+    expect(windowSelect.querySelectorAll("option")).toHaveLength(2);
+  });
+
+  it("explains host-bound screen, font and cross-system limits in place", async () => {
+    renderProfileForm(command);
+    // 先等清单落地，否则抓到的是加载态的同一个标签，随后被替换成游离节点。
+    expect(await screen.findByRole("checkbox", { name: "音频" })).toBeInTheDocument();
+    expect(screen.getByText(/屏幕尺寸、设备像素比与色深来自宿主/)).toBeInTheDocument();
+    expect(screen.getByText(/字体枚举结果来自宿主字体集合/)).toBeInTheDocument();
+    expect(screen.getByText(/跨系统画像不是 v1 能力/)).toBeInTheDocument();
+    expect(screen.getByText(/时区与语言来自宿主/)).toBeInTheDocument();
+  });
+
+  it("falls back to free-form window fields when the manifest declares no sizes", async () => {
+    const empty = {
+      ...capabilitiesFixture,
+      platforms: [
+        {
+          platform: "macos",
+          brands: [],
+          hardwareConcurrency: [],
+          windowSizes: [],
+          spoofCategories: [],
+        },
+      ],
+    };
+    renderProfileForm((async (name: string) => {
+      if (name === "kernel_capabilities") return empty;
+      throw new Error(`unexpected command ${name}`);
+    }) as unknown as ControlTransport["command"]);
+    expect(await screen.findByText(/字体枚举结果来自宿主字体集合/)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/窗口尺寸/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "音频" })).not.toBeInTheDocument();
+  });
+});
+
+describe("profile deletion confirmation (PRD-FR-004 / 057)", () => {
+  it("states the data-directory consequence and refuses nothing until confirmed", async () => {
+    const calls: string[] = [];
+    const command = vi.fn(async (name: string) => {
+      calls.push(name);
+      if (name === "runtime_status") return { state: "stopped", isolation: "unknown" };
+      if (name === "profiles_delete") return profileFixture({ status: "deleted" });
+      throw new Error(`unexpected command ${name}`);
+    }) as unknown as ControlTransport["command"];
+    const onNotice = vi.fn();
+
+    renderCard(command, profileFixture(), onNotice);
+    fireEvent.click(await screen.findByRole("button", { name: "删除" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("数据目录会移入回收站");
+    expect(dialog).toHaveTextContent("可以用「恢复」收回");
+    expect(calls).not.toContain("profiles_delete");
+
+    // 焦点落在取消上，避免回车误删。
+    expect(screen.getByRole("button", { name: "取消" })).toHaveFocus();
+
+    fireEvent.click(screen.getByRole("button", { name: "删除到回收站" }));
+    await waitFor(() => expect(calls).toContain("profiles_delete"));
+    expect(onNotice).toHaveBeenCalledWith("已删除「Slice」，数据目录在回收站。");
+  });
+
+  it("keeps the dialog open and shows the stable error when deletion fails", async () => {
+    const command = vi.fn(async (name: string) => {
+      if (name === "runtime_status") return { state: "running", isolation: "enforced" };
+      if (name === "profiles_delete")
+        throw { code: "RUNTIME_CONFLICT", message: "a running profile must be stopped" };
+      throw new Error(`unexpected command ${name}`);
+    }) as unknown as ControlTransport["command"];
+
+    renderCard(command);
+    fireEvent.click(await screen.findByRole("button", { name: "删除" }));
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("运行中的档案不能被删除");
+    fireEvent.click(screen.getByRole("button", { name: "删除到回收站" }));
+    expect(await screen.findByText(/RUNTIME_CONFLICT/)).toBeInTheDocument();
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+  });
+
+  it("offers restore instead of delete for a deleted row", async () => {
+    const calls: string[] = [];
+    const command = vi.fn(async (name: string) => {
+      calls.push(name);
+      if (name === "runtime_status") return { state: "stopped", isolation: "unknown" };
+      if (name === "profiles_restore") return profileFixture({ status: "active" });
+      throw new Error(`unexpected command ${name}`);
+    }) as unknown as ControlTransport["command"];
+
+    renderCard(command, profileFixture({ status: "deleted" }));
+    expect(screen.queryByRole("button", { name: "删除" })).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "恢复" }));
+    await waitFor(() => expect(calls).toContain("profiles_restore"));
   });
 });

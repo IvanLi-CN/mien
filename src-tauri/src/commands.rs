@@ -3,14 +3,17 @@
 //! 命名固定为 `<domain>_<action>`，参数与返回值用 `rename_all = "camelCase"`（ADR-0008）。
 //! 失败统一返回 `{ code, message }`，`code` 是 `CoreError::code_str()`。
 
-use mien_core::CoreError;
-use mien_core::domain::profile::ProfileQuery;
 use serde::Serialize;
 use tauri::State;
 
+use mien_core::CoreError;
+use mien_core::error::ErrorCode;
+use mien_core::ports::proxy::{ProxyInput, ProxyKind, ProxyPage, ProxyPatch, ProxyView};
+use mien_core::storage::profile::export::{Format, Passphrase};
+
 use crate::state::{
-    AppState, CreateProfileInput, ProfileListView, ProfileView, RuntimeStartView,
-    RuntimeStatusView, UpdateProfileInput, parse_status,
+    AppState, CapabilityView, CreateProfileInput, ImportResultView, ProfileFilter, ProfileListView,
+    ProfileView, ProxyCheck, RuntimeStartView, RuntimeStatusView, UpdateProfileInput,
 };
 
 /// 命令失败载荷：稳定错误码 + 人类可读诊断。
@@ -54,17 +57,24 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
 #[tauri::command]
 pub async fn profiles_list(
     state: State<'_, AppState>,
-    limit: u32,
+    filter: Option<ProfileFilter>,
+    // 兼容旧调用方：顶层参数仍被接受，优先取 `filter`。
+    limit: Option<u32>,
     cursor: Option<String>,
     status: Option<String>,
 ) -> CommandResult<ProfileListView> {
-    let query = ProfileQuery {
-        cursor,
-        limit: Some(limit),
-        search: None,
-        status: status.as_deref().map(parse_status).transpose()?,
-    };
-    Ok(state.list_profiles(query).await?)
+    let mut filter = filter.unwrap_or_default();
+    filter.limit = filter.limit.or(limit);
+    filter.cursor = filter.cursor.or(cursor);
+    filter.status = filter.status.or(status);
+    Ok(state.list_profiles_filtered(filter).await?)
+}
+
+/// 内核能力清单：UI 只渲染这里声明的开关与取值（PRD-FR-012），
+/// 并在这里拿到宿主绑定限制的原文（PRD-FR-015）。
+#[tauri::command]
+pub fn kernel_capabilities(state: State<'_, AppState>) -> CapabilityView {
+    state.capabilities()
 }
 
 /// 单个档案。
@@ -227,4 +237,101 @@ pub async fn profiles_restore(
 #[tauri::command]
 pub async fn profiles_delete(state: State<'_, AppState>, id: String) -> CommandResult<ProfileView> {
     Ok(state.delete_profile(&id).await?)
+}
+
+/// 代理分页列表；`kind` 过滤在仓储分页之上完成，凭据只回显字段名。
+#[tauri::command]
+pub async fn proxies_list(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+    kind: Option<String>,
+) -> CommandResult<ProxyPage> {
+    let kind = kind.as_deref().map(ProxyKind::parse).transpose()?;
+    Ok(state.list_proxies(limit, cursor, kind).await?)
+}
+
+/// 创建代理；凭据只进加密列，返回视图只有 `credentialSet` 与字段名。
+#[tauri::command]
+pub async fn proxies_create(
+    state: State<'_, AppState>,
+    input: ProxyInput,
+) -> CommandResult<ProxyView> {
+    Ok(state.create_proxy(input).await?)
+}
+
+/// 读取单个代理。
+#[tauri::command]
+pub async fn proxies_get(state: State<'_, AppState>, id: String) -> CommandResult<ProxyView> {
+    Ok(state.get_proxy(&id).await?)
+}
+
+/// 更新代理；给出的 `credentials` 整体替换凭据集合，从不读回旧值。
+#[tauri::command]
+pub async fn proxies_update(
+    state: State<'_, AppState>,
+    id: String,
+    patch: ProxyPatch,
+) -> CommandResult<ProxyView> {
+    Ok(state.update_proxy(&id, patch).await?)
+}
+
+/// 删除代理；仍被档案引用时返回 `RESOURCE_IN_USE`。
+#[tauri::command]
+pub async fn proxies_delete(state: State<'_, AppState>, id: String) -> CommandResult<()> {
+    Ok(state.delete_proxy(&id).await?)
+}
+
+/// 导入单条分享链接：解析并落地为代理行，不联网、不启动。
+#[tauri::command]
+pub async fn proxies_import_link(
+    state: State<'_, AppState>,
+    link: String,
+) -> CommandResult<ProxyView> {
+    Ok(state.import_proxy_link(&link).await?)
+}
+
+/// 通过共享引擎检查代理；节点失败也返回 `ProxyCheck`（`ok=false`），不 panic。
+#[tauri::command]
+pub async fn proxies_check(state: State<'_, AppState>, id: String) -> CommandResult<ProxyCheck> {
+    Ok(state.check_proxy(&id).await?)
+}
+
+/// 导出档案：带 schema 版本的 JSON；明文或口令加密（`format=plain|encrypted`）。
+///
+/// `ids` 缺省或为空时导出全部未删除档案。加密口令只存在于本次调用内存中。
+#[tauri::command]
+pub async fn profiles_export(
+    state: State<'_, AppState>,
+    ids: Option<Vec<String>>,
+    format: Option<String>,
+    passphrase: Option<String>,
+) -> CommandResult<mien_core::storage::profile::export::Envelope> {
+    let format = match format.as_deref() {
+        None | Some("plain") => Format::Plain,
+        Some("encrypted") => Format::Encrypted,
+        Some(other) => {
+            return Err(CommandError::from(CoreError::validation(
+                ErrorCode::ValidationFailed,
+                format!("format must be plain or encrypted, got `{other}`"),
+            )));
+        }
+    };
+    let passphrase = passphrase.map(Passphrase::new);
+    Ok(state
+        .export_profiles(ids.unwrap_or_default(), format, passphrase)
+        .await?)
+}
+
+/// 导入档案：接受 `profiles_export` 的产物；冲突项分配新 ID，同名档案不被覆盖。
+#[tauri::command]
+pub async fn profiles_import(
+    state: State<'_, AppState>,
+    payload: serde_json::Value,
+    passphrase: Option<String>,
+    conflict_strategy: Option<String>,
+) -> CommandResult<ImportResultView> {
+    Ok(state
+        .import_profiles(payload, passphrase.map(Passphrase::new), conflict_strategy)
+        .await?)
 }

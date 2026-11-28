@@ -27,10 +27,10 @@ export function LanguagePicker() {
   const current = i18n.language;
 
   return (
-    <label className="ml-auto flex items-center gap-2 text-xs">
+    <label className="flex items-center gap-2 text-xs sm:ml-auto">
       <span className="text-muted-foreground">{t("language.label")}</span>
       <select
-        className="rounded border border-border bg-transparent px-2 py-1"
+        className="max-w-[8rem] rounded border border-border bg-transparent px-2 py-1 text-xs"
         value={current}
         onChange={(event) => {
           const next = event.target.value as Language;

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { useTransport } from "../../transport/context";
+import type { Capabilities } from "../profiles/capabilities";
+import { platformCapabilities, platformsFor, windowSizesFor } from "../profiles/capabilities";
 import {
   defaultProfileInput,
   type Profile,
@@ -13,17 +15,49 @@ import {
 /** 运行模式的文案键；文案本身在 `i18n.ts` 的 `profiles.mode` 下。 */
 const MODE_KEYS: RuntimeMode[] = ["headful", "headless", "pseudo_headful"];
 
+/** 伪装类别 → 表单字段；只包含清单可能声明的类别。 */
+const SPOOF_LABELS = ["audio", "canvas", "gpu", "font", "clientrects"] as const;
+type SpoofCategory = (typeof SPOOF_LABELS)[number];
+
+/** 契约把五个类别都声明为必填布尔，缺省即开启。 */
+const SPOOF_DEFAULTS: NonNullable<ProfileInput["fingerprint"]["spoof"]> = {
+  font: true,
+  audio: true,
+  canvas: true,
+  clientrects: true,
+  gpu: true,
+};
+
 export function ProfileForm({ profile, profileId }: { profile?: Profile; profileId?: string }) {
   const { t } = useTranslation("profiles");
   const navigate = useNavigate();
   const transport = useTransport();
+  const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
+  const [capabilitiesError, setCapabilitiesError] = useState(false);
   const [values, setValues] = useState<ProfileInput>(() => profileToInput(profile));
   const [savedValues, setSavedValues] = useState(() => JSON.stringify(values));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
   const dirty = JSON.stringify(values) !== savedValues;
+
+  useEffect(() => {
+    if (!transport) return;
+    let active = true;
+    transport
+      .command<Capabilities>("kernel_capabilities")
+      .then((result) => {
+        if (active) setCapabilities(result);
+      })
+      .catch(() => {
+        if (active) setCapabilitiesError(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [transport]);
 
   useEffect(() => {
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -56,6 +90,26 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
         window: { ...current.fingerprint.window, [key]: value },
       },
     }));
+  const updateSpoof = (category: SpoofCategory, spoofed: boolean) =>
+    setValues((current) => ({
+      ...current,
+      fingerprint: {
+        ...current.fingerprint,
+        // 契约里五个开关都是必填布尔；未设置过的类别默认开启。
+        spoof: { ...SPOOF_DEFAULTS, ...current.fingerprint.spoof, [category]: spoofed },
+      },
+    }));
+
+  const platform = values.fingerprint.platform;
+  const capability = platformCapabilities(capabilities, platform);
+  const platforms = platformsFor(capabilities);
+  const windowSizes = windowSizesFor(capabilities, platform);
+  const manifestLoaded = capabilities !== null || capabilitiesError;
+  const windowDeclared = windowSizes.some(
+    (size) =>
+      size.width === values.fingerprint.window.width &&
+      size.height === values.fingerprint.window.height,
+  );
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -76,6 +130,7 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
         : await transport?.command<Profile>("profiles_create", { input: toCreateArgs(values) });
       if (!result) throw new Error(t("error.transportMissing"));
       setSavedValues(JSON.stringify(values));
+      setSaved(true);
       // 创建后回到列表，让新档案在真实查询里出现。
       navigate(profileId ? `/profiles/${result.id}` : "/profiles");
     } catch (error) {
@@ -95,17 +150,20 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
         <div>
           <p className="eyebrow">PROFILE CONFIGURATION</p>
           <h1>{profileId ? t("heading.edit") : t("heading.create")}</h1>
-          <p className="form-lede">
-            把身份、指纹、代理和运行限制放在同一处；凭据只显示是否已设置。
-          </p>
+          <p className="form-lede">{t("hint.capabilitySource")}</p>
         </div>
         <span className={dirty ? "save-state save-state--dirty" : "save-state"}>
-          {dirty ? t("state.dirty") : t("state.clean")}
+          {dirty ? t("state.dirty") : saved ? t("state.saved") : t("state.clean")}
         </span>
       </div>
       {submitError && (
         <p className="form-error form-error--top" role="alert">
-          保存失败：{submitError}
+          {submitError}
+        </p>
+      )}
+      {saved && !dirty && (
+        <p className="form-success" role="status">
+          {t("state.saved")}
         </p>
       )}
       <fieldset className="form-section">
@@ -162,13 +220,19 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
           </label>
         </div>
       </fieldset>
+
       <fieldset className="form-section">
         <legend>{t("section.fingerprint")}</legend>
+        {!manifestLoaded && (
+          <p className="form-lede" role="status">
+            {t("hint.capabilityMissing")}
+          </p>
+        )}
         <div className="form-grid form-grid--three">
           <label className="field">
             <span>{t("label.platform")}</span>
             <select
-              value={values.fingerprint.platform}
+              value={platform}
               onChange={(event) =>
                 updateFingerprint(
                   "platform",
@@ -176,10 +240,13 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
                 )
               }
             >
-              <option value="macos">macOS</option>
-              <option value="windows">Windows</option>
-              <option value="linux">Linux</option>
+              {platforms.map((entry) => (
+                <option key={entry} value={entry}>
+                  {t(`platform.${entry}`)}
+                </option>
+              ))}
             </select>
+            <small>{t("limitNote.crossSystem")}</small>
           </label>
           <label className="field">
             <span>{t("label.platformVersion")}</span>
@@ -188,34 +255,51 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
               onChange={(event) => updateFingerprint("platform_version", event.target.value)}
             />
           </label>
+          {/* 品牌只在清单声明了候选值时才是选择器；否则内核接受参数但没有
+              验证过的取值，展示成下拉框等于暗示支持。 */}
+          {capability && capability.brands.length > 0 && (
+            <label className="field">
+              <span>{t("label.brand")}</span>
+              <select
+                value={values.fingerprint.brand}
+                onChange={(event) =>
+                  updateFingerprint(
+                    "brand",
+                    event.target.value as ProfileInput["fingerprint"]["brand"],
+                  )
+                }
+              >
+                {capability.brands.map((brand) => (
+                  <option key={brand}>{brand}</option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="field">
-            <span>{t("label.brand")}</span>
-            <select
-              value={values.fingerprint.brand}
-              onChange={(event) =>
-                updateFingerprint(
-                  "brand",
-                  event.target.value as ProfileInput["fingerprint"]["brand"],
-                )
-              }
-            >
-              <option>Chrome</option>
-              <option>Edge</option>
-              <option>Opera</option>
-              <option>Vivaldi</option>
-            </select>
-          </label>
-          <label className="field">
-            <span>{t("label.cores")}</span>
+            <span>{t("label.brandVersion")}</span>
             <input
-              type="number"
-              min="1"
-              value={values.fingerprint.hardware_concurrency}
-              onChange={(event) =>
-                updateFingerprint("hardware_concurrency", Number(event.target.value))
-              }
+              value={values.fingerprint.brand_version}
+              onChange={(event) => updateFingerprint("brand_version", event.target.value)}
             />
           </label>
+          {capability && capability.hardwareConcurrency.length > 0 && (
+            <label className="field">
+              <span>{t("label.cores")}</span>
+              <select
+                value={String(values.fingerprint.hardware_concurrency)}
+                onChange={(event) =>
+                  updateFingerprint("hardware_concurrency", Number(event.target.value))
+                }
+              >
+                {capability.hardwareConcurrency.map((cores) => (
+                  <option key={cores} value={cores}>
+                    {cores}
+                  </option>
+                ))}
+              </select>
+              <small>{t("hint.capabilitySource")}</small>
+            </label>
+          )}
           <label className="field">
             <span>{t("label.languages")}</span>
             <input
@@ -237,32 +321,81 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
               value={values.fingerprint.timezone}
               onChange={(event) => updateFingerprint("timezone", event.target.value)}
             />
+            <small>{t("limitNote.timezone")}</small>
           </label>
-          <label className="field">
-            <span>{t("label.windowWidth")}</span>
-            <input
-              type="number"
-              min="320"
-              value={values.fingerprint.window.width}
-              onChange={(event) => updateWindow("width", Number(event.target.value))}
-            />
-          </label>
-          <label className="field">
-            <span>{t("label.windowHeight")}</span>
-            <input
-              type="number"
-              min="240"
-              value={values.fingerprint.window.height}
-              onChange={(event) => updateWindow("height", Number(event.target.value))}
-            />
-          </label>
+          {windowSizes.length > 0 ? (
+            <label className="field">
+              <span>{t("label.window")}</span>
+              <select
+                value={
+                  windowDeclared
+                    ? `${values.fingerprint.window.width},${values.fingerprint.window.height}`
+                    : ""
+                }
+                onChange={(event) => {
+                  const [width, height] = event.target.value.split(",").map(Number);
+                  updateWindow("width", width ?? 0);
+                  updateWindow("height", height ?? 0);
+                }}
+              >
+                {!windowDeclared && (
+                  <option value="">
+                    {values.fingerprint.window.width}×{values.fingerprint.window.height}
+                  </option>
+                )}
+                {windowSizes.map((size) => (
+                  <option
+                    key={`${size.width}x${size.height}`}
+                    value={`${size.width},${size.height}`}
+                  >
+                    {size.width}×{size.height}
+                  </option>
+                ))}
+              </select>
+              <small>{t("limitNote.screen")}</small>
+            </label>
+          ) : (
+            <div className="field-note">
+              <strong>{t("label.window")}</strong>
+              <span className="mono">
+                {values.fingerprint.window.width}×{values.fingerprint.window.height}
+              </span>
+              <small>{t("limitNote.screen")}</small>
+            </div>
+          )}
           <div className="field-note">
             <strong>Seed</strong>
             <span className="mono">{profile?.fingerprint.seed ?? "—"}</span>
             <small>{t("hint.fingerprintRo")}</small>
           </div>
         </div>
+        <p className="limit-note">{t("limitNote.fonts")}</p>
+        {capability && capability.spoofCategories.length > 0 && (
+          <div className="spoof-picker">
+            <span className="field-label">{t("label.spoof")}</span>
+            {capability.spoofCategories.map((category) => {
+              const known = SPOOF_LABELS.find((label) => label === category);
+              if (!known) return null;
+              const spoofed = values.fingerprint.spoof?.[known] ?? true;
+              return (
+                <label className="spoof-option" key={category}>
+                  <input
+                    type="checkbox"
+                    checked={spoofed}
+                    onChange={(event) => updateSpoof(known, event.target.checked)}
+                  />
+                  <span>{t(`spoof.${category}`)}</span>
+                </label>
+              );
+            })}
+            <small>{t("limitNote.spoofCategories")}</small>
+            {spoofAllDisabled(values) && (
+              <small className="field-error">{t("limitNote.allSpoofDisabled")}</small>
+            )}
+          </div>
+        )}
       </fieldset>
+
       <fieldset className="form-section">
         <legend>{t("section.proxyRun")}</legend>
         <div className="form-grid form-grid--two">
@@ -296,33 +429,43 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
         </div>
         <div className="mode-picker">
           <span className="field-label">{t("mode.label")}</span>
-          {MODE_KEYS.map((mode) => (
-            <label
-              key={mode}
-              className={`mode-option${values.mode === mode ? " mode-option--selected" : ""}`}
-            >
-              <input
-                type="radio"
-                name="mode"
-                value={mode}
-                checked={values.mode === mode}
-                onChange={() => update("mode", mode)}
-              />
-              <span>
-                <strong>{t(`mode.${mode}`)}</strong>
-                <small>{t(`mode.${mode}Hint`)}</small>
-              </span>
-            </label>
-          ))}
+          {MODE_KEYS.map((mode) => {
+            const disabled =
+              mode === "pseudo_headful" && capabilities?.headlessChromeUaPatch === false;
+            return (
+              <label
+                key={mode}
+                className={`mode-option${values.mode === mode ? " mode-option--selected" : ""}${
+                  disabled ? " mode-option--disabled" : ""
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="mode"
+                  value={mode}
+                  checked={values.mode === mode}
+                  disabled={disabled}
+                  onChange={() => update("mode", mode)}
+                />
+                <span>
+                  <strong>{t(`mode.${mode}`)}</strong>
+                  <small>
+                    {disabled ? t("limitNote.headlessUnsupported") : t(`mode.${mode}Hint`)}
+                  </small>
+                </span>
+              </label>
+            );
+          })}
         </div>
-        <p className="limit-callout">
-          宿主绑定、字体与 plugins 限制会随环境变化；无头与伪有头持续显示降低保证。unsandboxed /
-          unknown 也会在档案证据中保留。
-        </p>
+        {values.mode === "headless" && <p className="limit-note">{t("limitNote.headless")}</p>}
+        {values.mode === "pseudo_headful" && (
+          <p className="limit-note">{t("limitNote.pseudoHeadful")}</p>
+        )}
+        <p className="limit-note">{t("limitNote.kernelDefects")}</p>
       </fieldset>
       <div className="form-actions">
         <button className="button button--quiet" type="button" onClick={leave}>
-          取消
+          {t("action.cancel")}
         </button>
         <button className="button button--primary" type="submit" disabled={submitting}>
           {submitting
@@ -332,8 +475,19 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
               : t("action.createProfile")}
         </button>
       </div>
+      <span className="sr-only" role="status" aria-live="polite">
+        {submitting ? t("state.saving") : ""}
+      </span>
     </form>
   );
+}
+
+/** 清单声明的类别全部被关闭时给出降低保证前提。 */
+function spoofAllDisabled(values: ProfileInput): boolean {
+  const spoof = values.fingerprint.spoof;
+  if (!spoof) return false;
+  const declared = Object.entries(spoof).filter(([, value]) => value !== undefined);
+  return declared.length > 0 && declared.every(([, value]) => value === false);
 }
 
 function profileToInput(profile?: Profile): ProfileInput {
@@ -347,6 +501,7 @@ function profileToInput(profile?: Profile): ProfileInput {
       ...profile.fingerprint,
       window: { ...profile.fingerprint.window },
       languages: [...profile.fingerprint.languages],
+      spoof: profile.fingerprint.spoof ? { ...profile.fingerprint.spoof } : undefined,
     },
     proxy_id: profile.proxy_id,
     mode: profile.mode,
