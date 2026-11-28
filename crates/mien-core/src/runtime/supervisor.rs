@@ -1174,6 +1174,9 @@ fn spawn_log_pump<R: AsyncRead + Unpin + Send + 'static>(
     logs: Arc<RuntimeLogs>,
     stream: &'static str,
 ) {
+    // 每行交给 `RuntimeLogs::record`：它脱敏、写 JSON Lines，并按 8 MiB / 1 个
+    // `runtime.jsonl.1` 轮转（`RuntimeLogs::new` 的默认值）。上限属于文件而不是
+    // 进程流，因为重启后的新进程继续写同一个档案日志。
     tokio::spawn(async move {
         let mut lines = BufReader::new(reader).lines();
         while let Ok(Some(line)) = lines.next_line().await {
