@@ -24,13 +24,17 @@ export type RuntimeStart = RuntimeStatus & {
   disclosures: string[];
 };
 
-export const runtimeStateLabels: Record<RuntimeState, string> = {
-  starting: "启动中",
-  running: "运行中",
-  stopping: "停止中",
-  stopped: "已停止",
-  crashed: "已崩溃",
-  failed: "启动失败",
+/**
+ * 运行时状态的文案键前缀；真实文案在 `i18n.ts` 的 `profiles.state` 下。
+ * 数据层不携带文案，否则切换语言时要重新构造整张表。
+ */
+export const runtimeStateKeys: Record<RuntimeState, string> = {
+  starting: "runtime.state.starting",
+  running: "runtime.state.running",
+  stopping: "runtime.state.stopping",
+  stopped: "runtime.state.stopped",
+  crashed: "runtime.state.crashed",
+  failed: "runtime.state.failed",
 };
 
 export const runtimeStateClasses: Record<RuntimeState, string> = {
@@ -42,16 +46,16 @@ export const runtimeStateClasses: Record<RuntimeState, string> = {
   failed: "profile-status profile-status--failed",
 };
 
-export const modeLabels: Record<RuntimeMode, string> = {
-  headful: "有头",
-  headless: "无头",
-  pseudo_headful: "伪有头",
+export const modeKeys: Record<RuntimeMode, string> = {
+  headful: "mode.headful",
+  headless: "mode.headless",
+  pseudo_headful: "mode.pseudo_headful",
 };
 
-export const isolationLabels: Record<Isolation, string> = {
-  enforced: "沙箱已生效",
-  unsandboxed: "无沙箱",
-  unknown: "未确认",
+export const isolationKeys: Record<Isolation, string> = {
+  enforced: "isolation.enforced",
+  unsandboxed: "isolation.unsandboxed",
+  unknown: "isolation.unknown",
 };
 
 export const defaultProfileInput: ProfileInput = {

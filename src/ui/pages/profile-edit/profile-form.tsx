@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { useTransport } from "../../transport/context";
 import {
@@ -9,16 +10,11 @@ import {
   type RuntimeMode,
 } from "../profiles/profile-model";
 
-const modeCopy: Record<RuntimeMode, { label: string; description: string }> = {
-  headful: { label: "有头", description: "正常窗口；桌面使用宿主窗口，服务端使用 Xvfb。" },
-  headless: { label: "无头", description: "Chromium headless；降低保证，不承诺 UA 结果。" },
-  pseudo_headful: {
-    label: "伪有头",
-    description: "仅 UA 伪装，不是有头等价；其他 Headless 特征保留。",
-  },
-};
+/** 运行模式的文案键；文案本身在 `i18n.ts` 的 `profiles.mode` 下。 */
+const MODE_KEYS: RuntimeMode[] = ["headful", "headless", "pseudo_headful"];
 
 export function ProfileForm({ profile, profileId }: { profile?: Profile; profileId?: string }) {
+  const { t } = useTranslation("profiles");
   const navigate = useNavigate();
   const transport = useTransport();
   const [values, setValues] = useState<ProfileInput>(() => profileToInput(profile));
@@ -65,7 +61,7 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
     event.preventDefault();
     if (submitting) return;
     if (!values.name.trim()) {
-      setErrors({ name: "请输入档案名称" });
+      setErrors({ name: t("error.nameRequired") });
       nameRef.current?.focus();
       return;
     }
@@ -78,18 +74,18 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
             patch: toPatch(values),
           })
         : await transport?.command<Profile>("profiles_create", { input: toCreateArgs(values) });
-      if (!result) throw new Error("传输层未装配");
+      if (!result) throw new Error(t("error.transportMissing"));
       setSavedValues(JSON.stringify(values));
       // 创建后回到列表，让新档案在真实查询里出现。
       navigate(profileId ? `/profiles/${result.id}` : "/profiles");
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : "保存失败，请稍后重试");
+      setSubmitError(error instanceof Error ? error.message : t("error.saveFailed"));
     } finally {
       setSubmitting(false);
     }
   };
   const leave = () => {
-    if (!dirty || window.confirm("有未保存的更改，确定离开吗？"))
+    if (!dirty || window.confirm(t("error.unsavedLeave")))
       navigate(profileId ? `/profiles/${profileId}` : "/profiles");
   };
 
@@ -98,13 +94,13 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
       <div className="form-heading">
         <div>
           <p className="eyebrow">PROFILE CONFIGURATION</p>
-          <h1>{profileId ? "编辑档案" : "创建档案"}</h1>
+          <h1>{profileId ? t("heading.edit") : t("heading.create")}</h1>
           <p className="form-lede">
             把身份、指纹、代理和运行限制放在同一处；凭据只显示是否已设置。
           </p>
         </div>
         <span className={dirty ? "save-state save-state--dirty" : "save-state"}>
-          {dirty ? "未保存" : "已保存"}
+          {dirty ? t("state.dirty") : t("state.clean")}
         </span>
       </div>
       {submitError && (
@@ -113,15 +109,16 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
         </p>
       )}
       <fieldset className="form-section">
-        <legend>基本身份</legend>
+        <legend>{t("section.identity")}</legend>
         <div className="form-grid form-grid--two">
           <label className="field field--wide">
-            <span>名称</span>
+            <span>{t("field.name")}</span>
             <input
               ref={nameRef}
-              aria-label="名称"
+              aria-label={t("field.name")}
               value={values.name}
               onChange={(event) => update("name", event.target.value)}
+              placeholder={t("field.namePlaceholder")}
               aria-invalid={Boolean(errors.name)}
               aria-describedby={errors.name ? "name-error" : undefined}
             />
@@ -132,15 +129,15 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
             )}
           </label>
           <label className="field">
-            <span>Space / 分组</span>
+            <span>{t("field.group")}</span>
             <input
               value={values.group_id ?? ""}
               onChange={(event) => update("group_id", event.target.value || null)}
-              placeholder="例如 Growth"
+              placeholder={t("field.groupPlaceholder")}
             />
           </label>
           <label className="field field--wide">
-            <span>标签</span>
+            <span>{t("field.tags")}</span>
             <input
               value={values.tags?.join(", ") ?? ""}
               onChange={(event) =>
@@ -152,11 +149,11 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
                     .filter(Boolean),
                 )
               }
-              placeholder="用逗号分隔"
+              placeholder={t("field.tagsPlaceholder")}
             />
           </label>
           <label className="field field--wide">
-            <span>备注</span>
+            <span>{t("field.notes")}</span>
             <textarea
               value={values.notes ?? ""}
               onChange={(event) => update("notes", event.target.value || null)}
@@ -166,10 +163,10 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
         </div>
       </fieldset>
       <fieldset className="form-section">
-        <legend>指纹与宿主限制</legend>
+        <legend>{t("section.fingerprint")}</legend>
         <div className="form-grid form-grid--three">
           <label className="field">
-            <span>平台</span>
+            <span>{t("label.platform")}</span>
             <select
               value={values.fingerprint.platform}
               onChange={(event) =>
@@ -185,14 +182,14 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
             </select>
           </label>
           <label className="field">
-            <span>平台版本</span>
+            <span>{t("label.platformVersion")}</span>
             <input
               value={values.fingerprint.platform_version}
               onChange={(event) => updateFingerprint("platform_version", event.target.value)}
             />
           </label>
           <label className="field">
-            <span>浏览器品牌</span>
+            <span>{t("label.brand")}</span>
             <select
               value={values.fingerprint.brand}
               onChange={(event) =>
@@ -209,7 +206,7 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
             </select>
           </label>
           <label className="field">
-            <span>核心数</span>
+            <span>{t("label.cores")}</span>
             <input
               type="number"
               min="1"
@@ -220,7 +217,7 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
             />
           </label>
           <label className="field">
-            <span>语言</span>
+            <span>{t("label.languages")}</span>
             <input
               value={values.fingerprint.languages.join(", ")}
               onChange={(event) =>
@@ -235,14 +232,14 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
             />
           </label>
           <label className="field">
-            <span>时区</span>
+            <span>{t("label.timezone")}</span>
             <input
               value={values.fingerprint.timezone}
               onChange={(event) => updateFingerprint("timezone", event.target.value)}
             />
           </label>
           <label className="field">
-            <span>窗口宽度</span>
+            <span>{t("label.windowWidth")}</span>
             <input
               type="number"
               min="320"
@@ -251,7 +248,7 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
             />
           </label>
           <label className="field">
-            <span>窗口高度</span>
+            <span>{t("label.windowHeight")}</span>
             <input
               type="number"
               min="240"
@@ -261,25 +258,25 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
           </label>
           <div className="field-note">
             <strong>Seed</strong>
-            <span className="mono">{profile?.fingerprint.seed ?? "创建后由服务端生成"}</span>
-            <small>只读；字体、插件面和屏幕字段受宿主约束。</small>
+            <span className="mono">{profile?.fingerprint.seed ?? "—"}</span>
+            <small>{t("hint.fingerprintRo")}</small>
           </div>
         </div>
       </fieldset>
       <fieldset className="form-section">
-        <legend>代理与运行</legend>
+        <legend>{t("section.proxyRun")}</legend>
         <div className="form-grid form-grid--two">
           <label className="field">
-            <span>代理 ID</span>
+            <span>{t("label.proxyId")}</span>
             <input
               value={values.proxy_id ?? ""}
               onChange={(event) => update("proxy_id", event.target.value || null)}
-              placeholder="留空表示直连"
+              placeholder={t("field.proxyPlaceholder")}
             />
-            <small>凭据不会回显；仅显示已设置状态。</small>
+            <small>{t("hint.proxySecret")}</small>
           </label>
           <label className="field">
-            <span>启动地址</span>
+            <span>{t("label.startUrl")}</span>
             <input
               type="url"
               value={values.start_url ?? ""}
@@ -288,18 +285,18 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
             />
           </label>
           <label className="field">
-            <span>CDP 自动化</span>
+            <span>{t("label.automationApi")}</span>
             <input
               type="checkbox"
               checked={values.automation_api}
               onChange={(event) => update("automation_api", event.target.checked)}
             />{" "}
-            <small>启用后暴露自动化端口。</small>
+            <small>{t("hint.automationPort")}</small>
           </label>
         </div>
         <div className="mode-picker">
-          <span className="field-label">运行模式</span>
-          {(Object.keys(modeCopy) as RuntimeMode[]).map((mode) => (
+          <span className="field-label">{t("mode.label")}</span>
+          {MODE_KEYS.map((mode) => (
             <label
               key={mode}
               className={`mode-option${values.mode === mode ? " mode-option--selected" : ""}`}
@@ -312,8 +309,8 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
                 onChange={() => update("mode", mode)}
               />
               <span>
-                <strong>{modeCopy[mode].label}</strong>
-                <small>{modeCopy[mode].description}</small>
+                <strong>{t(`mode.${mode}`)}</strong>
+                <small>{t(`mode.${mode}Hint`)}</small>
               </span>
             </label>
           ))}
@@ -328,7 +325,11 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
           取消
         </button>
         <button className="button button--primary" type="submit" disabled={submitting}>
-          {submitting ? "保存中…" : profileId ? "保存档案" : "创建档案"}
+          {submitting
+            ? t("state.saving")
+            : profileId
+              ? t("action.saveProfile")
+              : t("action.createProfile")}
         </button>
       </div>
     </form>

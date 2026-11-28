@@ -131,6 +131,8 @@ jobs:
         run: bun run test:field-parity
       - name: PRD coverage ledger tests
         run: bun run test:prd-coverage
+      - name: i18n parity tests (PRD-FR-055)
+        run: bun run test:i18n
   integration:
     name: integration
     runs-on: ubuntu-latest

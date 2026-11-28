@@ -123,7 +123,7 @@
 
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
-| PRD-FR-055 | missing | — | 没有 i18n 资源；界面只有中文 |
+| PRD-FR-055 | done | `src/ui/i18n.ts`, `src/ui/layout/language-picker.tsx`, `src/ui/i18n.test.mjs` | — |
 | PRD-FR-056 | partial | `src/ui/pages/profiles/profile-card.tsx` | 运行时有加载与错误态；列表与表单缺空态与成功反馈 |
 | PRD-FR-057 | partial | `src/ui/pages/profile-edit/profile-form.tsx` | 有未保存离开确认；危险操作确认缺失（无删除入口） |
 | PRD-FR-058 | partial | `src/ui/layout` | 有响应式断点；窄屏没有实测证据 |

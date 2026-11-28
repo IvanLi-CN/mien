@@ -1,34 +1,37 @@
 import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { useTransport } from "../../transport/context";
 import type { ControlTransport } from "../../transport/types";
 import type { Profile, RuntimeStart, RuntimeStatus } from "./profile-model";
 import {
-  isolationLabels,
-  modeLabels,
+  isolationKeys,
+  modeKeys,
   profileState,
   proofTone,
   runtimeStateClasses,
-  runtimeStateLabels,
+  runtimeStateKeys,
 } from "./profile-model";
 
-export function ProfileStatus({ state }: { state: keyof typeof runtimeStateLabels }) {
+export function ProfileStatus({ state }: { state: keyof typeof runtimeStateKeys }) {
+  const { t } = useTranslation("profiles");
   return (
     <span className={runtimeStateClasses[state]}>
-      <span className="sr-only">状态：</span>
+      <span className="sr-only">{t("runtime.label")}</span>
       <span className="profile-status__dot" aria-hidden="true" />
-      {runtimeStateLabels[state]}
+      {t(runtimeStateKeys[state])}
     </span>
   );
 }
 export function IsolationProof({ isolation }: { isolation: Profile["isolation"] }) {
+  const { t } = useTranslation("profiles");
   const tone =
     isolation === "enforced" ? "verified" : isolation === "unsandboxed" ? "warning" : "unknown";
   return (
-    <span className={proofTone(tone)} title={isolationLabels[isolation]}>
+    <span className={proofTone(tone)} title={t(isolationKeys[isolation])}>
       <span className="proof-segment__mark" aria-hidden="true">
         {isolation === "unknown" ? "?" : ""}
       </span>
-      <span>IS · {isolationLabels[isolation]}</span>
+      <span>IS · {t(isolationKeys[isolation])}</span>
     </span>
   );
 }
@@ -38,9 +41,10 @@ export function ProofStrip({
   isolation,
 }: {
   profile: Profile;
-  state: keyof typeof runtimeStateLabels;
+  state: keyof typeof runtimeStateKeys;
   isolation: Profile["isolation"];
 }) {
+  const { t } = useTranslation("profiles");
   const runtimeTone =
     state === "running"
       ? "verified"
@@ -56,11 +60,11 @@ export function ProofStrip({
       </span>
       <span className={proofTone(proxyTone)}>
         <span className="proof-segment__mark" aria-hidden="true" />
-        PX · {profile.direct ? "直连" : "代理"}
+        PX · {profile.direct ? t("runtime.direct") : t("runtime.proxied")}
       </span>
       <span className={proofTone(runtimeTone)}>
         <span className="proof-segment__mark" aria-hidden="true" />
-        RT · {runtimeStateLabels[state]}
+        RT · {t(runtimeStateKeys[state])}
       </span>
       <IsolationProof isolation={isolation} />
     </div>
@@ -81,6 +85,7 @@ export function commandErrorText(error: unknown, fallback: string): string {
 }
 
 export function ProfileCard({ profile }: { profile: Profile }) {
+  const { t } = useTranslation("profiles");
   const transport = useTransport();
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
   const [disclosures, setDisclosures] = useState<string[]>([]);
@@ -131,7 +136,7 @@ export function ProfileCard({ profile }: { profile: Profile }) {
       } as RuntimeStatus);
       setDisclosures(result.disclosures ?? []);
     } catch (failure) {
-      setError(commandErrorText(failure, "启动失败"));
+      setError(commandErrorText(failure, t("runtime.startFailed")));
       await refresh();
     } finally {
       setPending(false);
@@ -148,7 +153,7 @@ export function ProfileCard({ profile }: { profile: Profile }) {
       setStatus(result);
       setDisclosures([]);
     } catch (failure) {
-      setError(commandErrorText(failure, "停止失败"));
+      setError(commandErrorText(failure, t("runtime.stopFailed")));
       await refresh();
     } finally {
       setPending(false);
@@ -168,7 +173,7 @@ export function ProfileCard({ profile }: { profile: Profile }) {
       <dl className="profile-meta">
         <div>
           <dt>MODE</dt>
-          <dd>{modeLabels[profile.mode]}</dd>
+          <dd>{t(modeKeys[profile.mode])}</dd>
         </div>
         <div>
           <dt>KERNEL</dt>
@@ -176,7 +181,7 @@ export function ProfileCard({ profile }: { profile: Profile }) {
         </div>
         <div>
           <dt>PROXY</dt>
-          <dd>{profile.proxy_id ? "已配置" : "直连"}</dd>
+          <dd>{profile.proxy_id ? t("runtime.configured") : t("runtime.direct")}</dd>
         </div>
       </dl>
       <ProofStrip profile={profile} state={state} isolation={isolation} />
@@ -184,7 +189,7 @@ export function ProfileCard({ profile }: { profile: Profile }) {
         <p className="profile-card__warning">{profile.limitations[0]}</p>
       )}
       {disclosures.length > 0 && (
-        <ul className="profile-card__disclosures" aria-label="启动声明">
+        <ul className="profile-card__disclosures" aria-label={t("runtime.isolationDeclared")}>
           {disclosures.map((disclosure) => (
             <li key={disclosure}>{disclosure}</li>
           ))}
@@ -224,6 +229,7 @@ function RuntimeButton({
   onStop: () => Promise<void>;
   transport: ControlTransport | null;
 }) {
+  const { t } = useTranslation("profiles");
   return (
     <button
       className="button button--ghost"
@@ -231,7 +237,7 @@ function RuntimeButton({
       disabled={busy || !transport}
       onClick={running ? onStop : onStart}
     >
-      {busy ? "处理中…" : running ? "停止" : "启动"}
+      {busy ? t("list.action.busy") : running ? t("list.action.stop") : t("list.action.start")}
     </button>
   );
 }
