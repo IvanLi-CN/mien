@@ -60,7 +60,11 @@ test("不存在的证据路径会被拒绝", () => {
 });
 
 test("partial 与 missing 必须写明缺口", () => {
-  const blank = ledger.replace(/(\| PRD-FR-001 \| partial \|[^|]*\|)[^|]*\|/, "$1 — |");
+  // 不依赖台账当前的状态：把某一行改成 partial 且缺口留空，无论仓库里还有什么
+  // 状态，这条都必须被判为不合格。
+  const blank = `${ledger}
+| PRD-FR-001 | partial | \`docs/RELEASE.md\` | — |
+`;
   const { errors } = audit(prd, blank, allExist);
   assert.ok(
     errors.some((error) => error.includes("PRD-FR-001: status partial must name the gap")),
