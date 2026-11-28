@@ -113,7 +113,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .list-footer { display: flex; justify-content: center; padding-top: 14px; }
 .profile-card__tags { display: flex; flex-wrap: wrap; gap: 5px; margin: 10px 0 0; }
 .tag-chip { display: inline-flex; min-height: 20px; align-items: center; border: 1px solid var(--color-border); border-radius: 5px; color: var(--color-muted); padding: 0 6px; font-family: var(--font-mono); font-size: 9px; }
-.tag-chip--spoof { color: #5be1f5; border-color: rgba(91,225,245,.3); }
 .card-success { margin: 12px 0 0; border-left: 2px solid #45d483; color: #45d483; padding-left: 8px; font-size: 10px; line-height: 1.45; }
 .button--danger { border-color: rgba(255,107,107,.45); background: transparent; color: #ff6b6b; }
 .button--danger:hover:not(:disabled) { border-color: #ff6b6b; background: rgba(255,107,107,.1); }

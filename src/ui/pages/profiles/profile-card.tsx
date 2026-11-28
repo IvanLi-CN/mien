@@ -3,8 +3,6 @@ import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { useTransport } from "../../transport/context";
 import type { ControlTransport } from "../../transport/types";
-import type { Capabilities, PlatformCapabilities } from "./capabilities";
-import { platformCapabilities } from "./capabilities";
 import type { Profile, RuntimeStart, RuntimeStatus } from "./profile-model";
 import {
   isolationKeys,
@@ -89,13 +87,11 @@ export function commandErrorText(error: unknown, fallback: string): string {
 
 export function ProfileCard({
   profile,
-  capabilities = null,
   onChanged,
   onNotice,
   showDelete = true,
 }: {
   profile: Profile;
-  capabilities?: Capabilities | null;
   onChanged?: () => void | Promise<void>;
   onNotice?: (message: string | null) => void;
   showDelete?: boolean;
@@ -141,7 +137,6 @@ export function ProfileCard({
   const archived = profile.status === "archived";
   const deletedRow = profile.status === "deleted";
   const canStart = !archived && !deletedRow;
-  const capability = platformCapabilities(capabilities, profile.fingerprint.platform);
 
   const start = async () => {
     if (!transport || pending) return;
@@ -250,7 +245,6 @@ export function ProfileCard({
       {profile.limitations.length > 0 && (
         <p className="profile-card__warning">{profile.limitations[0]}</p>
       )}
-      {capability && <SpoofSummary capability={capability} />}
       {disclosures.length > 0 && (
         <ul className="profile-card__disclosures" aria-label={t("runtime.isolationDeclared")}>
           {disclosures.map((disclosure) => (
@@ -318,22 +312,6 @@ export function ProfileCard({
         />
       )}
     </article>
-  );
-}
-
-/** 历史归档/删除行的恢复入口；删除按钮不对已删除行出现。 */
-export function SpoofSummary({ capability }: { capability: PlatformCapabilities }) {
-  const { t } = useTranslation("profiles");
-  if (capability.spoofCategories.length === 0) return null;
-  return (
-    <p className="profile-card__tags">
-      {capability.spoofCategories.map((category) => (
-        <span className="tag-chip tag-chip--spoof" key={category}>
-          {category}
-        </span>
-      ))}
-      <span className="sr-only">{t("limitNote.spoofCategories")}</span>
-    </p>
   );
 }
 

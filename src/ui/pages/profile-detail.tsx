@@ -32,6 +32,7 @@ function ProfileDetail({ id }: { id?: string }) {
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const [reloadKey, setReloadKey] = useState(0);
@@ -141,7 +142,9 @@ function ProfileDetail({ id }: { id?: string }) {
     }
   };
   const remove = async () => {
-    if (!transport) return;
+    // 删除不可回滚到"再点一次"：重复提交会拿到 PROFILE_NOT_FOUND，掩盖真正的失败原因。
+    if (!transport || deleting) return;
+    setDeleting(true);
     setActionError(null);
     try {
       await transport.command<Profile>("profiles_delete", { id: profile.id });
@@ -149,6 +152,8 @@ function ProfileDetail({ id }: { id?: string }) {
       navigate("/profiles");
     } catch (failure) {
       setActionError(commandErrorText(failure, t("error.saveFailed")));
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -252,7 +257,7 @@ function ProfileDetail({ id }: { id?: string }) {
         <DeleteDialog
           name={profile.name}
           running={state === "running" || state === "starting" || state === "stopping"}
-          deleting={false}
+          deleting={deleting}
           error={actionError}
           onCancel={() => setConfirming(false)}
           onConfirm={remove}

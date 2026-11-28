@@ -362,3 +362,31 @@ describe("profile deletion confirmation (PRD-FR-004 / 057)", () => {
     await waitFor(() => expect(calls).toContain("profiles_restore"));
   });
 });
+
+describe("profile card delete re-entrancy", () => {
+  it("blocks a second delete while the first is still in flight", async () => {
+    let resolveDelete: (() => void) | undefined;
+    const calls: string[] = [];
+    const command = vi.fn(async (name: string) => {
+      calls.push(name);
+      if (name === "runtime_status") return { state: "stopped", isolation: "unknown" };
+      if (name === "profiles_delete")
+        return new Promise((resolve) => {
+          resolveDelete = () => resolve(profileFixture({ status: "deleted" }));
+        });
+      throw new Error(`unexpected command ${name}`);
+    }) as unknown as ControlTransport["command"];
+
+    renderCard(command);
+    fireEvent.click(await screen.findByRole("button", { name: "删除" }));
+    fireEvent.click(await screen.findByRole("button", { name: "删除到回收站" }));
+
+    const pendingButton = await screen.findByRole("button", { name: "正在删除…" });
+    expect(pendingButton).toBeDisabled();
+    fireEvent.click(pendingButton);
+    expect(calls.filter((name) => name === "profiles_delete")).toHaveLength(1);
+
+    resolveDelete?.();
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+  });
+});

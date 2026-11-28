@@ -2,12 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { useTransport } from "../transport/context";
-import type {
-  Capabilities,
-  LifecycleFilter,
-  ProfileFilters,
-  RuntimeFilter,
-} from "./profiles/capabilities";
+import type { LifecycleFilter, ProfileFilters, RuntimeFilter } from "./profiles/capabilities";
 import { emptyFilters, filterArgs, filtersActive } from "./profiles/capabilities";
 import { commandErrorText, ProfileCard, ProfileStatus } from "./profiles/profile-card";
 import type { Profile, RuntimeState } from "./profiles/profile-model";
@@ -44,23 +39,6 @@ export function ProfilesPage() {
   const [loadedAt, setLoadedAt] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
-
-  useEffect(() => {
-    if (!transport) return;
-    let active = true;
-    transport
-      .command<Capabilities>("kernel_capabilities")
-      .then((result) => {
-        if (active) setCapabilities(result);
-      })
-      .catch(() => {
-        // 清单用于表单与限制说明；列表页没有它也能工作，不阻断。
-      });
-    return () => {
-      active = false;
-    };
-  }, [transport]);
 
   useEffect(() => {
     let active = true;
@@ -337,7 +315,6 @@ export function ProfilesPage() {
                   <ProfileCard
                     key={`${profile.id}-${loadedAt}`}
                     profile={profile}
-                    capabilities={capabilities}
                     onChanged={reload}
                     onNotice={(message) => {
                       if (message) setNotice(message);
