@@ -12,6 +12,7 @@ mod commands;
 mod state;
 
 use serde_json::json;
+use tauri::Manager;
 use tauri::WebviewWindowBuilder;
 use tauri::test::{INVOKE_KEY, mock_builder};
 use tauri::webview::InvokeRequest;
@@ -39,6 +40,8 @@ fn build_app(state: state::AppState) -> tauri::App<tauri::test::MockRuntime> {
             commands::proxies_get,
             commands::proxies_update,
             commands::proxies_delete,
+            commands::proxies_import_link,
+            commands::proxies_check,
             commands::profiles_duplicate,
             commands::profiles_archive,
             commands::profiles_restore,
@@ -294,4 +297,110 @@ fn ui_payloads_drive_the_real_kernel_lifecycle() {
     let listed = invoke(&webview, "profiles_list", json!({ "limit": 10 }));
     assert_eq!(listed["items"][0]["id"], id);
     assert_eq!(listed["items"][0]["runtime"]["state"], "stopped");
+}
+
+/// 代理命令走真实 ACL 与参数映射：授权、命令名、camelCase 实参、路由参数名。
+///
+/// 覆盖 `proxies_list`（`limit`/`cursor`/`kind`）、`proxies_create`
+/// （`input.kind`/`credentials`）、`proxies_get`/`proxies_update`/`proxies_delete`
+/// 的 `id`，以及 `proxies_check` 的 `id`；任一名字漂移都会在这里被拒绝。
+#[test]
+fn proxy_commands_traverse_the_real_ipc_acl() {
+    let directory = tempdir().expect("temporary directory");
+    let app = app(&directory);
+    // 凭据加密需要主密钥；生产由首次启动落地，测试按契约写一个 0600 文件。
+    let secrets = app.state::<state::AppState>().data_root().join("secrets");
+    std::fs::create_dir_all(&secrets).expect("secrets dir");
+    let key_path = secrets.join("master.key");
+    std::fs::write(&key_path, "cd".repeat(32)).expect("write master key");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod master key");
+    }
+    let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .expect("webview");
+
+    let empty = invoke(&webview, "proxies_list", json!({ "limit": 10 }));
+    assert!(
+        empty["items"].as_array().expect("items").is_empty(),
+        "{empty:?}"
+    );
+
+    let created = invoke(
+        &webview,
+        "proxies_create",
+        json!({ "input": {
+            "name": "ipc-proxy",
+            "kind": "socks5",
+            "server": "127.0.0.1",
+            "port": 1080,
+            "credentials": { "password": "ipc-secret" }
+        }}),
+    );
+    let id = created["id"].as_str().expect("proxy id").to_owned();
+    // 返回形状就是 OpenAPI `Proxy`（snake_case）：桌面与服务端共用同一契约字段名。
+    assert_eq!(created["credential_set"], true, "{created:?}");
+    assert_eq!(created["credential_fields"], json!(["password"]));
+    assert!(
+        !created.to_string().contains("ipc-secret"),
+        "credentials must never cross IPC: {created:?}"
+    );
+
+    let listed = invoke(
+        &webview,
+        "proxies_list",
+        json!({ "limit": 10, "kind": "socks5" }),
+    );
+    assert_eq!(listed["items"][0]["id"], id);
+    assert!(listed["next_cursor"].is_null());
+
+    let fetched = invoke(&webview, "proxies_get", json!({ "id": id }));
+    assert_eq!(fetched["id"], id);
+
+    let updated = invoke(
+        &webview,
+        "proxies_update",
+        json!({ "id": id, "patch": { "name": "ipc-renamed" } }),
+    );
+    assert_eq!(updated["name"], "ipc-renamed");
+
+    // 未配置回显端点时检查是控制面错误，而不是伪造的节点结果。
+    let check_error = tauri::test::get_ipc_response(
+        &webview,
+        InvokeRequest {
+            cmd: "proxies_check".into(),
+            callback: tauri::ipc::CallbackFn(0),
+            error: tauri::ipc::CallbackFn(1),
+            url: "tauri://localhost".parse().expect("invoke url"),
+            body: tauri::ipc::InvokeBody::Json(json!({ "id": id })),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.to_string(),
+        },
+    );
+    let error = check_error.expect_err("unconfigured check endpoint must fail");
+    assert!(
+        format!("{error:?}").contains("PROXY_ENGINE_NOT_READY"),
+        "the check must report a stable control-plane code: {error:?}"
+    );
+
+    invoke(&webview, "proxies_delete", json!({ "id": id }));
+    assert!(
+        tauri::test::get_ipc_response(
+            &webview,
+            InvokeRequest {
+                cmd: "proxies_get".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "tauri://localhost".parse().expect("invoke url"),
+                body: tauri::ipc::InvokeBody::Json(json!({ "id": id })),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.to_string(),
+            },
+        )
+        .is_err(),
+        "a deleted proxy must not be readable"
+    );
 }

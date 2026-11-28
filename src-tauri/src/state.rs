@@ -477,7 +477,8 @@ struct CheckEngine {
 enum CheckSlot {
     Empty,
     Starting,
-    Ready(CheckEngine),
+    /// 引擎进程远大于另两个变体；装箱让槽位本身保持小尺寸。
+    Ready(Box<CheckEngine>),
 }
 
 /// 检查回显端点；与 HTTP 宿主同一套环境变量（`docs/SECURITY.md` T-15 回环探测）。
@@ -1318,7 +1319,7 @@ impl AppState {
     /// 名称为空、凭据字段不合法、主密钥不可用或写库失败。
     pub async fn create_proxy(&self, input: ProxyInput) -> Result<ProxyView, CoreError> {
         let repository = self.proxy_repository()?;
-        Ok(repository.create(input).await?)
+        repository.create(input).await
     }
 
     /// 读取单个代理。
@@ -1328,7 +1329,7 @@ impl AppState {
     /// 不存在时返回 `PROXY_NOT_FOUND`。
     pub async fn get_proxy(&self, id: &str) -> Result<ProxyView, CoreError> {
         let repository = self.proxy_repository()?;
-        Ok(repository.get(&ProxyId(id.to_owned())).await?)
+        repository.get(&ProxyId(id.to_owned())).await
     }
 
     /// 更新代理；凭据整体替换，不合并。
@@ -1338,7 +1339,7 @@ impl AppState {
     /// 不存在或写库失败。
     pub async fn update_proxy(&self, id: &str, patch: ProxyPatch) -> Result<ProxyView, CoreError> {
         let repository = self.proxy_repository()?;
-        Ok(repository.update(&ProxyId(id.to_owned()), patch).await?)
+        repository.update(&ProxyId(id.to_owned()), patch).await
     }
 
     /// 删除代理。绑定该代理的档案会因外键置空转成直连。
@@ -1364,7 +1365,7 @@ impl AppState {
         let draft = parse_share_link(link)?;
         let input = draft.proxy_input(Self::draft_name(link, &draft))?;
         let repository = self.proxy_repository()?;
-        Ok(repository.create(input).await?)
+        repository.create(input).await
     }
 
     /// 草稿名称：优先链接片段，退化到 `<kind> <host>:<port>`；均不含凭据。
@@ -1423,13 +1424,16 @@ impl AppState {
         build_outbound(&config, key.as_bytes())
     }
 
-    /// 通过共享引擎检查一条已保存代理，并把结果写回 `proxies.last_check_json`。
+    /// 通过共享引擎检查一条已保存代理。
     ///
     /// 节点与网络失败不 panic、不改写成控制面错误：返回 `ok=false` +
-    /// `error_code`。控制面失败（代理不存在、引擎未就绪、存储不可用）才是 `Err`。
+    /// `error_code`。控制面失败（代理不存在、引擎未就绪、回显端点未配置）才是 `Err`。
+    ///
+    /// 结果只回到调用方；`proxies.last_check_json` 的写入属于控制面持久化，桌面宿主
+    /// 没有 `sqlx` 依赖，本次不在这里落库（`ProxyView.last_check` 仍由库内行读回）。
     ///
     /// # Errors
-    /// 代理不存在、主密钥缺失、引擎不可用、回显端点未配置或写库失败。
+    /// 代理不存在、主密钥缺失、引擎不可用或回显端点未配置。
     pub async fn check_proxy(&self, id: &str) -> Result<ProxyCheck, CoreError> {
         let repository = self.proxy_repository()?;
         let proxy_id = ProxyId(id.to_owned());
@@ -1542,10 +1546,10 @@ impl AppState {
         match started {
             Ok(process) => {
                 let api = process.api();
-                *slot = CheckSlot::Ready(CheckEngine {
+                *slot = CheckSlot::Ready(Box::new(CheckEngine {
                     _process: process,
                     api: Arc::clone(&api),
-                });
+                }));
                 Ok(Arc::new(CheckEngineHandle { api }))
             }
             Err(error) => {
