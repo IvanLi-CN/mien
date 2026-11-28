@@ -373,6 +373,10 @@ pub struct ProfilePatchInput {
     pub automation_api: Option<bool>,
     #[serde(default, deserialize_with = "double_option")]
     pub start_url: Option<Option<String>>,
+    /// 高级确认：允许把 `webrtc.disable_non_proxied_udp` 设为 `false`。
+    /// 缺省或为 `false` 时该降级被拒绝（PRD-FR-020 / FP-012）。
+    #[serde(default)]
+    pub acknowledge_non_proxied_udp_disable: Option<bool>,
 }
 
 /// 保留「字段缺省」与「显式 null」的差别；`ProfilePatch` 需要清空可空列。
@@ -431,6 +435,44 @@ impl FingerprintInput {
         };
         validate_spec(&spec)?;
         Ok(spec)
+    }
+
+    /// 构造规格，并把 `disable_non_proxied_udp=false` 交给高级确认判定。
+    ///
+    /// 返回降级信号时，调用方必须为它写 `proxy.non_proxied_udp.disable` 审计。
+    ///
+    /// # Errors
+    /// seed 生成失败、规格不在清单内，或降级未获确认。
+    pub fn into_spec_acknowledged(
+        self,
+        seed_override: Option<u32>,
+        acknowledged: bool,
+    ) -> Result<
+        (
+            FingerprintSpec,
+            Option<mien_core::fingerprint::NetworkDowngrade>,
+        ),
+        CoreError,
+    > {
+        let spec = FingerprintSpec {
+            schema_version: self.schema_version,
+            seed: seed_override.unwrap_or(generate_seed()?),
+            platform: self.platform,
+            platform_version: self.platform_version,
+            brand: self.brand,
+            brand_version: self.brand_version,
+            hardware_concurrency: self.hardware_concurrency,
+            languages: self.languages,
+            timezone: self.timezone,
+            window: self.window,
+            spoof: self.spoof,
+            webrtc: self.webrtc,
+            network: self.network,
+        };
+        let manifest = mien_core::fingerprint::CapabilityManifest::pinned()?;
+        let validated =
+            mien_core::fingerprint::validate_spec_acknowledged(&spec, &manifest, acknowledged)?;
+        Ok((validated.explicit, validated.acknowledged_downgrade))
     }
 }
 
@@ -868,7 +910,13 @@ pub async fn update(
     state: &AppState,
     id: &str,
     patch: ProfilePatchInput,
-) -> Result<view::ProfileView, ApiError> {
+) -> Result<
+    (
+        view::ProfileView,
+        Option<mien_core::fingerprint::NetworkDowngrade>,
+    ),
+    ApiError,
+> {
     let repository = repository(state)?;
     let pool = pool_for(state)?;
     let current = load_profile(state, id).await?;
@@ -894,11 +942,18 @@ pub async fn update(
     if let Some(Some(proxy_id)) = &patch.proxy_id {
         ensure_proxy(pool, proxy_id).await?;
     }
+    // 指纹验证与降级判定一次完成：缺确认的 `disable_non_proxied_udp=false`
+    // 在这里就被拒绝，不会走到下面的写入。
+    let mut downgrade = None;
     if let Some(fingerprint) = &patch.fingerprint {
-        fingerprint
+        let (_, acknowledged) = fingerprint
             .clone()
-            .into_spec(Some(current.fingerprint.seed))
+            .into_spec_acknowledged(
+                Some(current.fingerprint.seed),
+                patch.acknowledge_non_proxied_udp_disable.unwrap_or(false),
+            )
             .map_err(ApiError::from_core)?;
+        downgrade = acknowledged;
     }
 
     // 显式 `null` 先清空可空列；核心 PATCH 的 COALESCE 会保留其余列。
@@ -922,12 +977,18 @@ pub async fn update(
             .map_err(|error| ApiError::storage(&error))?;
     }
 
+    // 写入路径同样走带确认的版本：`into_spec` 会重新校验并拒绝降级，绕过它
+    // 等于让前面那次判定白做。
     let fingerprint = match patch.fingerprint {
-        Some(input) => Some(
-            input
-                .into_spec(Some(current.fingerprint.seed))
-                .map_err(ApiError::from_core)?,
-        ),
+        Some(input) => {
+            let (spec, _) = input
+                .into_spec_acknowledged(
+                    Some(current.fingerprint.seed),
+                    patch.acknowledge_non_proxied_udp_disable.unwrap_or(false),
+                )
+                .map_err(ApiError::from_core)?;
+            Some(spec)
+        }
         None => None,
     };
     repository
@@ -972,7 +1033,8 @@ pub async fn update(
         .await
         .map_err(ApiError::from_core)?;
     let live = state.supervisor().state(&view::runtime_id(&profile.id));
-    view::profile_view(pool, profile, live, manifest()?.limitations.clone()).await
+    let view = view::profile_view(pool, profile, live, manifest()?.limitations.clone()).await?;
+    Ok((view, downgrade))
 }
 
 /// 归档：`active -> archived`。

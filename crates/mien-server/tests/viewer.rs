@@ -262,3 +262,108 @@ fn a_viewer_link_is_single_use_and_stored_only_as_a_hash() {
     });
     unsafe { std::env::remove_var("MIEN_VIEWER_BASE_URL") };
 }
+
+/// FP-012 / PRD-FR-020：默认阻止非代理 UDP；无高级确认的降级被拒绝；
+/// 确认后放行并写入 `proxy.non_proxied_udp.disable` 审计。
+#[test]
+fn disabling_non_proxied_udp_needs_acknowledgement_and_is_audited() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    unsafe { std::env::remove_var("MIEN_VIEWER_BASE_URL") };
+    let (_dir, state) = state();
+    let pool = state.db().cloned().expect("pool");
+    let rt = runtime();
+    rt.block_on(async move {
+        let app = router(state);
+        let session = login(app.clone()).await;
+        let id = create_profile(app.clone(), &session).await;
+
+        let base = json!({
+            "schema_version": 1,
+            "platform": "macos",
+            "platform_version": "14.5",
+            "brand": "Edge",
+            "brand_version": "148.0.0.0",
+            "hardware_concurrency": 12,
+            "languages": ["en-US", "en"],
+            "timezone": "America/Los_Angeles",
+            "window": { "width": 1280, "height": 720 },
+            "webrtc": { "disable_non_proxied_udp": false },
+            "network": { "doh_mode": "disabled", "ipv6_mode": "block" }
+        });
+
+        // 1. 没有确认：拒绝。
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, session.cookie.parse().unwrap());
+        headers.insert(header::ORIGIN, "http://127.0.0.1:8787".parse().unwrap());
+        headers.insert(
+            header::HeaderName::from_static(mien_server::auth::csrf::CSRF_HEADER),
+            session.csrf.parse().unwrap(),
+        );
+        let mut builder = Request::builder()
+            .method(Method::PATCH)
+            .uri(format!("/api/v1/profiles/{id}"))
+            .header(header::CONTENT_TYPE, "application/json");
+        for (name, value) in &headers {
+            builder = builder.header(name, value);
+        }
+        let payload = json!({ "fingerprint": base.clone() });
+        let refused = app
+            .clone()
+            .oneshot(builder.body(Body::from(payload.to_string())).unwrap())
+            .await
+            .expect("response");
+        assert!(
+            !refused.status().is_success(),
+            "an unacknowledged downgrade must be refused, got {}",
+            refused.status()
+        );
+        let refusal = body_json(refused).await;
+        assert_eq!(
+            refusal["code"], "FINGERPRINT_INVALID",
+            "the refusal must name the reason: {refusal}"
+        );
+        assert!(
+            refusal["message"]
+                .as_str()
+                .is_some_and(|text| text.contains("audited confirmation")),
+            "the refusal must say what is missing: {refusal}"
+        );
+
+        // 2. 带确认：放行。
+        let mut builder = Request::builder()
+            .method(Method::PATCH)
+            .uri(format!("/api/v1/profiles/{id}"))
+            .header(header::CONTENT_TYPE, "application/json");
+        for (name, value) in &headers {
+            builder = builder.header(name, value);
+        }
+        let payload = json!({
+            "fingerprint": base,
+            "acknowledge_non_proxied_udp_disable": true,
+        });
+        let accepted = app
+            .clone()
+            .oneshot(builder.body(Body::from(payload.to_string())).unwrap())
+            .await
+            .expect("response");
+        let status = accepted.status();
+        let body = body_json(accepted).await;
+        assert!(
+            status.is_success(),
+            "an acknowledged downgrade must pass: {body}"
+        );
+        assert_eq!(
+            body["fingerprint"]["webrtc"]["disable_non_proxied_udp"], false,
+            "the downgrade must be stored as given: {body}"
+        );
+
+        // 3. 审计必须留下记录。
+        let audited: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM audit_events WHERE event_type='proxy.non_proxied_udp.disable'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("audit query");
+        assert_eq!(audited, 1, "the downgrade must be audited exactly once");
+    });
+}

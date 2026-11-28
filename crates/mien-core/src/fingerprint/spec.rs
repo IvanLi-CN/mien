@@ -177,6 +177,41 @@ pub fn validate_spec(spec: &FingerprintSpec) -> Result<(), CoreError> {
     validate_spec_with_manifest(spec, &manifest).map(|_| ())
 }
 
+/// 带高级确认的验证（PRD-FR-020 / FP-012）。
+///
+/// 默认必须阻止非代理 UDP。`acknowledged` 为真时允许把它关掉，并把结果记进
+/// `acknowledged_downgrade`，调用方据此写 `proxy.non_proxied_udp.disable` 审计。
+/// 没给确认就写 `false` 仍然拒绝——这是"未经确认的降级不得落库"的那一半。
+///
+/// # Errors
+///
+/// 与 [`validate_spec_with_manifest`] 相同，另外在缺确认时拒绝降级。
+pub fn validate_spec_acknowledged(
+    spec: &FingerprintSpec,
+    manifest: &CapabilityManifest,
+    acknowledged: bool,
+) -> Result<ValidatedSpec, CoreError> {
+    // 先按"必须阻止"校验一次；通过说明没有降级，不需要审计。
+    if spec.webrtc.disable_non_proxied_udp {
+        return validate_spec_with_manifest(spec, manifest);
+    }
+    if !acknowledged {
+        return Err(capability::unsafe_network(
+            "disable_non_proxied_udp=false requires audited confirmation",
+        ));
+    }
+    // 确认后放行：把这一位临时改为 true 走完其余校验，再还原，避免为一次降级
+    // 复制整套校验逻辑。
+    let mut probe = spec.clone();
+    probe.webrtc.disable_non_proxied_udp = true;
+    let mut validated = validate_spec_with_manifest(&probe, manifest)?;
+    validated.explicit = spec.clone();
+    validated.acknowledged_downgrade = Some(NetworkDowngrade {
+        non_proxied_udp_disabled: true,
+    });
+    Ok(validated)
+}
+
 pub fn validate_spec_with_manifest(
     spec: &FingerprintSpec,
     manifest: &CapabilityManifest,
@@ -316,6 +351,7 @@ pub fn validate_spec_with_manifest(
     Ok(ValidatedSpec {
         explicit: spec.clone(),
         derived: derive_traits(spec.seed),
+        acknowledged_downgrade: None,
     })
 }
 
@@ -323,6 +359,26 @@ pub fn validate_spec_with_manifest(
 pub struct ValidatedSpec {
     pub explicit: FingerprintSpec,
     pub derived: DerivedTraits,
+    /// 本次验证放行了一个默认禁止的保护关闭；调用方必须为它写审计事件
+    /// `proxy.non_proxied_udp.disable`。`None` 表示没有任何降级被放行。
+    pub acknowledged_downgrade: Option<NetworkDowngrade>,
+}
+
+/// 被高级确认放行的网络保护降级。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetworkDowngrade {
+    /// `webrtc.disable_non_proxied_udp` 被显式设为 `false`。
+    pub non_proxied_udp_disabled: bool,
+}
+
+impl NetworkDowngrade {
+    /// 审计事件的动作名，与 `docs/PRD.md` 的 `proxy.non_proxied_udp.disable` 一致。
+    pub const AUDIT_ACTION: &'static str = "proxy.non_proxied_udp.disable";
+
+    /// 是否需要写审计。
+    pub fn is_empty(self) -> bool {
+        !self.non_proxied_udp_disabled
+    }
 }
 
 pub fn derive_traits(seed: u32) -> DerivedTraits {

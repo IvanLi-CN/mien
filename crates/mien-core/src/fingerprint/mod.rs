@@ -27,4 +27,7 @@ pub use argv::{
 };
 pub use capability::{CapabilityManifest, load_pinned_manifest};
 pub use json::parse_spec_json;
-pub use spec::{FingerprintSpec, validate_spec, validate_spec_with_manifest};
+pub use spec::{
+    FingerprintSpec, NetworkDowngrade, validate_spec, validate_spec_acknowledged,
+    validate_spec_with_manifest,
+};

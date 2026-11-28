@@ -2089,6 +2089,10 @@ components:
         start_url:
           type: string
           pattern: "^(https?://|about:)"
+        acknowledge_non_proxied_udp_disable:
+          type: boolean
+          default: false
+          description: 高级确认；为 true 才允许把 webrtc.disable_non_proxied_udp 设为 false，并写入 proxy.non_proxied_udp.disable 审计。
     ProfilePage:
       type: object
       required:

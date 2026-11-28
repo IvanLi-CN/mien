@@ -44,7 +44,7 @@
 | PRD-FR-017 | done | `crates/mien-core/src/storage/proxy.rs`, `src-tauri/tests/command_acceptance.rs` | — |
 | PRD-FR-018 | done | `crates/mien-core/src/proxy/gateway.rs`, `crates/mien-core/tests/slice_e2e.rs` | — |
 | PRD-FR-019 | done | `docs/acceptance/proxy-matrix.md`, `crates/mien-core/src/proxy/gateway.rs` | — |
-| PRD-FR-020 | partial | `crates/mien-core/src/fingerprint/spec.rs` | `disable_non_proxied_udp` 标 unverified 并披露；没有 WebRTC 候选的实际检测 |
+| PRD-FR-020 | done | `crates/mien-core/src/fingerprint/spec.rs`, `crates/mien-server/tests/viewer.rs` | — |
 | PRD-FR-021 | done | `crates/mien-core/src/proxy/gateway.rs` | — |
 | PRD-FR-022 | done | `src-tauri/src/state.rs`, `src-tauri/tests/command_acceptance.rs` | — |
 | PRD-FR-023 | partial | `crates/mien-core/src/fingerprint/spec.rs` | `doh_mode`/`ipv6_mode` 写入 argv 并标 unverified；无 DNS canary |

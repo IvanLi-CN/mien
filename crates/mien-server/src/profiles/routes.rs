@@ -204,7 +204,7 @@ async fn update(
         fingerprint,
         &request_id,
         |state| async move {
-            let view = super::update(&state, &profile_id, patch).await?;
+            let (view, downgrade) = super::update(&state, &profile_id, patch).await?;
             audit_profile(
                 &state,
                 "profile.updated",
@@ -213,6 +213,19 @@ async fn update(
                 json!({}),
             )
             .await;
+            // 放行了一个默认禁止的保护关闭时必须留下审计记录（FP-012）。
+            if let Some(downgrade) = downgrade {
+                if !downgrade.is_empty() {
+                    audit_profile(
+                        &state,
+                        mien_core::fingerprint::NetworkDowngrade::AUDIT_ACTION,
+                        &view.profile.id.0,
+                        &audit_request_id,
+                        json!({ "non_proxied_udp_disabled": downgrade.non_proxied_udp_disabled }),
+                    )
+                    .await;
+                }
+            }
             Ok(ok(&view))
         },
     )
