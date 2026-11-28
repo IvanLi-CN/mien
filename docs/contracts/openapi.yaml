@@ -1731,6 +1731,7 @@ components:
         PROFILE_NOT_DELETED: {http: 409, retryable: false}
         PROFILE_PURGE_FAILED: {http: 500, retryable: true}
         PROXY_NOT_FOUND: {http: 404, retryable: false}
+        VIEWER_TICKET_INVALID: {http: 422, retryable: false}
         RUNTIME_NOT_FOUND: {http: 404, retryable: false}
         TOKEN_NOT_FOUND: {http: 404, retryable: false}
         PROFILE_ARCHIVED: {http: 409, retryable: false}
@@ -2091,8 +2092,7 @@ components:
           pattern: "^(https?://|about:)"
         acknowledge_non_proxied_udp_disable:
           type: boolean
-          default: false
-          description: 高级确认；为 true 才允许把 webrtc.disable_non_proxied_udp 设为 false，并写入 proxy.non_proxied_udp.disable 审计。
+          description: 高级确认；缺省为 false。为 true 才允许把 webrtc.disable_non_proxied_udp 设为 false，并写入 proxy.non_proxied_udp.disable 审计。
     ProfilePage:
       type: object
       required:
@@ -3109,6 +3109,7 @@ components:
       - PROFILE_NOT_DELETED
       - PROFILE_PURGE_FAILED
       - PROXY_NOT_FOUND
+      - VIEWER_TICKET_INVALID
       - RUNTIME_NOT_FOUND
       - TOKEN_NOT_FOUND
       - PROFILE_ARCHIVED

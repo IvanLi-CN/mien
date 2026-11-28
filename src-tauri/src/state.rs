@@ -125,12 +125,15 @@ pub struct FingerprintInput {
 
 impl FingerprintInput {
     /// `seed_override` 优先（更新时保留已存 seed）；都不存在时生成新 seed。
+    ///
+    /// 构造后必须交给核心校验：桌面端以前直接返回，等于绕过了 `doh_mode`、
+    /// `ipv6_mode` 与非代理 UDP 的 fail-closed 判定。
     fn into_spec(self, seed_override: Option<u32>) -> Result<FingerprintSpec, CoreError> {
         let seed = match seed_override.or(self.seed) {
             Some(seed) if seed != 0 => seed,
             _ => mien_core::fingerprint::spec::generate_seed()?,
         };
-        Ok(FingerprintSpec {
+        let spec = FingerprintSpec {
             schema_version: self.schema_version,
             seed,
             platform: self.platform,
@@ -149,7 +152,33 @@ impl FingerprintInput {
                 doh_mode: "disabled".to_owned(),
                 ipv6_mode: "block".to_owned(),
             }),
-        })
+        };
+        mien_core::fingerprint::validate_spec(&spec)?;
+        Ok(spec)
+    }
+
+    /// 带高级确认的构造：`disable_non_proxied_udp=false` 只有在确认后才放行，
+    /// 并返回需要写审计的降级信号。
+    ///
+    /// # Errors
+    ///
+    /// 与 [`Self::into_spec`] 相同，另外在缺确认时拒绝降级。
+    fn into_spec_acknowledged(
+        self,
+        seed_override: Option<u32>,
+        acknowledged: bool,
+    ) -> Result<
+        (
+            FingerprintSpec,
+            Option<mien_core::fingerprint::NetworkDowngrade>,
+        ),
+        CoreError,
+    > {
+        let spec = self.into_spec(seed_override)?;
+        let manifest = mien_core::fingerprint::CapabilityManifest::pinned()?;
+        let validated =
+            mien_core::fingerprint::validate_spec_acknowledged(&spec, &manifest, acknowledged)?;
+        Ok((validated.explicit, validated.acknowledged_downgrade))
     }
 }
 
@@ -202,6 +231,9 @@ pub struct UpdateProfileInput {
     pub mode: Option<ProfileMode>,
     #[serde(default)]
     pub automation_api: Option<bool>,
+    /// 高级确认：允许把 `webrtc.disable_non_proxied_udp` 设为 `false`。
+    #[serde(default)]
+    pub acknowledge_non_proxied_udp_disable: Option<bool>,
     /// 三层区分：字段缺失＝不改，`null`＝清空，字符串＝设值。
     #[serde(default, deserialize_with = "double_option")]
     pub group_id: Option<Option<String>>,
@@ -917,8 +949,27 @@ impl AppState {
     ) -> Result<ProfileView, CoreError> {
         let profile_id = Self::profile_id(id);
         let current = self.repository.get(&profile_id).await?;
+        // 桌面端也要走带确认的判定：否则 UI 上关掉 WebRTC 保护会被这里静默拒绝，
+        // 而用户已经勾选了确认。
         let fingerprint = match input.fingerprint {
-            Some(fingerprint) => Some(fingerprint.into_spec(Some(current.fingerprint.seed))?),
+            Some(fingerprint) => {
+                let (spec, acknowledged) = fingerprint.into_spec_acknowledged(
+                    Some(current.fingerprint.seed),
+                    input.acknowledge_non_proxied_udp_disable.unwrap_or(false),
+                )?;
+                if let Some(acknowledged) = acknowledged {
+                    if !acknowledged.is_empty() {
+                        // 桌面端没有审计表；至少留下结构化痕迹，而不是静默放行。
+                        tracing::warn!(
+                            profile_id = %current.id.0,
+                            action = mien_core::fingerprint::NetworkDowngrade::AUDIT_ACTION,
+                            non_proxied_udp_disabled = acknowledged.non_proxied_udp_disabled,
+                            "network protection downgrade acknowledged"
+                        );
+                    }
+                }
+                Some(spec)
+            }
             None => None,
         };
         let patch = ProfilePatch {

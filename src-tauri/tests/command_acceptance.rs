@@ -485,6 +485,7 @@ fn create_persists_group_tags_and_proxy() {
                 host.clone(),
                 profile_id.clone(),
                 state::UpdateProfileInput {
+                    acknowledge_non_proxied_udp_disable: None,
                     name: None,
                     notes: None,
                     start_url: None,
