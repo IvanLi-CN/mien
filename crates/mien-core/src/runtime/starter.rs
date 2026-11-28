@@ -183,6 +183,13 @@ impl StartProfile<'_> {
                 let mode = launch.mode;
                 let ua_scope = launch.ua_scope;
                 let reduced_assurance = snapshot.reduced_assurance;
+                // PRD-FR-023：探针在真实命令行里没找到的控制项必须作为明确限制
+                // 披露；静默通过等于宣称已保护。
+                for missing in &snapshot.missing_network_controls {
+                    disclosures.push(format!(
+                        "{missing} is absent from the running kernel command line"
+                    ));
+                }
                 Ok(StartedProfile {
                     snapshot,
                     launch,

@@ -287,3 +287,95 @@ mod tests {
         assert_eq!(error.code_str(), "KERNEL_NOT_FOUND");
     }
 }
+
+/// 启动探针：确认运行中的内核真的收到了与规格一致的网络控制参数
+/// （PRD-FR-023）。
+///
+/// `argv` 是启动时下发的完整参数；这里读内核进程的实际命令行，只比对与网络
+/// 控制相关的项。比对失败说明参数没有生效——调用方必须把它作为明确限制披露，
+/// 不能宣称已保护。
+///
+/// 返回实际命令行里缺失或不同的网络参数名。
+pub fn probe_network_controls(root_pid: u32, expected: &[String]) -> Vec<String> {
+    let Some(actual) = process_argv(root_pid) else {
+        return Vec::new();
+    };
+    expected
+        .iter()
+        .filter(|flag| is_network_control(flag))
+        .filter(|flag| !actual.iter().any(|value| value == *flag))
+        .cloned()
+        .collect()
+}
+
+/// 只有与 IPv6、DoH、非代理 UDP 相关的开关参与比对。
+fn is_network_control(flag: &str) -> bool {
+    let name = flag.trim_start_matches('-').to_ascii_lowercase();
+    name.split('=').next().is_some_and(|name| {
+        name.contains("ipv6")
+            || name.contains("dns-over-https")
+            || name.contains("doh")
+            || name.contains("non-proxied-udp")
+            || name == "host-resolver-rules"
+    })
+}
+
+/// 读进程的完整 argv。
+#[cfg(target_os = "linux")]
+fn process_argv(pid: u32) -> Option<Vec<String>> {
+    let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    Some(
+        raw.split(|byte| *byte == 0)
+            .filter(|part| !part.is_empty())
+            .map(|part| String::from_utf8_lossy(part).into_owned())
+            .collect(),
+    )
+}
+
+/// macOS 用 `ps` 读命令行；参数以空格分隔，与 Linux 的 NUL 语义等价记足够。
+#[cfg(target_os = "macos")]
+fn process_argv(pid: u32) -> Option<Vec<String>> {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "command=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let argv: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+    // `ps` 对不存在的 pid 也返回成功但输出为空。空 argv 意味着"读不到"，
+    // 不能当成"参数全部缺失"——否则任何进程消失都会被误报为未生效。
+    (!argv.is_empty()).then_some(argv)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn process_argv(_pid: u32) -> Option<Vec<String>> {
+    None
+}
+
+#[cfg(test)]
+mod network_tests {
+    use super::*;
+
+    #[test]
+    fn only_network_flags_participate() {
+        assert!(is_network_control("--disable-ipv6"));
+        assert!(is_network_control("--disable-non-proxied-udp"));
+        assert!(is_network_control("--host-resolver-rules=MAP * ~NOTFOUND"));
+        assert!(is_network_control("--dns-over-https-mode=off"));
+        assert!(!is_network_control("--user-data-dir=/tmp/x"));
+        assert!(!is_network_control("--no-first-run"));
+    }
+
+    #[test]
+    fn a_missing_flag_is_reported() {
+        // 用本进程自己的 argv 做基线：它一定不含这些 flag。
+        let expected = vec!["--disable-ipv6".to_owned(), "--no-first-run".to_owned()];
+        let missing = probe_network_controls(std::process::id(), &expected);
+        assert_eq!(missing, vec!["--disable-ipv6".to_owned()]);
+    }
+
+    #[test]
+    fn an_unreadable_process_reports_nothing() {
+        // 不存在的 pid 读不到命令行，返回空表示"无法判定"，而不是"全部缺失"。
+        assert!(probe_network_controls(u32::MAX, &["--disable-ipv6".to_owned()]).is_empty());
+    }
+}

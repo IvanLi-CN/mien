@@ -266,6 +266,9 @@ pub struct RuntimeSnapshot {
     pub proxy_port: Option<u16>,
     pub exit_code: Option<i32>,
     pub error_code: Option<String>,
+    /// 启动探针在真实命令行里没找到的网络控制参数（PRD-FR-023）。
+    /// 非空时必须作为明确限制披露，不能宣称已保护。
+    pub missing_network_controls: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -284,6 +287,10 @@ struct RuntimeMetadata {
     pgid: i32,
     cdp_port: Option<u16>,
     state: RuntimeState,
+    /// 探针在真实命令行里没找到的网络控制参数；启动时写入。
+    /// `serde(default)` 让旧记录仍能反序列化。
+    #[serde(default)]
+    missing_network_controls: Vec<String>,
 }
 
 pub(crate) struct RuntimeRecord {
@@ -314,6 +321,7 @@ struct RecordState {
     cdp_port: Option<u16>,
     exit_code: Option<i32>,
     error_code: Option<String>,
+    missing_network_controls: Vec<String>,
 }
 
 impl RuntimeRecord {
@@ -339,6 +347,7 @@ impl RuntimeRecord {
                 cdp_port: None,
                 exit_code: None,
                 error_code: None,
+                missing_network_controls: Vec::new(),
             }),
             child: Mutex::new(None),
             stop_requested: Mutex::new(false),
@@ -437,6 +446,7 @@ impl RuntimeRecord {
             proxy_port: self.options.proxy_port,
             exit_code: state.exit_code,
             error_code: state.error_code,
+            missing_network_controls: state.missing_network_controls,
         }
     }
 
@@ -459,6 +469,7 @@ impl RuntimeRecord {
             pgid,
             cdp_port: snapshot.cdp_port,
             state: snapshot.state,
+            missing_network_controls: snapshot.missing_network_controls,
         };
         if let Ok(bytes) = serde_json::to_vec_pretty(&metadata) {
             let _ = std::fs::write(self.options.data_dir.join("runtime.json"), bytes);
@@ -477,6 +488,14 @@ impl RuntimeRecord {
 
     fn set_isolation(&self, isolation: Isolation) {
         self.state.lock().expect("runtime state lock").isolation = isolation;
+    }
+
+    /// 记录启动探针的结论；非空时调用方必须把它作为明确限制披露。
+    fn set_missing_network_controls(&self, missing: Vec<String>) {
+        self.state
+            .lock()
+            .expect("runtime state lock")
+            .missing_network_controls = missing;
     }
 
     fn set_cdp_port(&self, port: u16) {
@@ -709,6 +728,17 @@ impl RuntimeRecord {
                 return Err(spawn_failed("kernel process could not be created"));
             }
         }
+        // PRD-FR-023：启动探针验证网络控制真的生效。缺失的参数不是启动失败——
+        // 参数可能在进程启动后被忽略——但它必须作为明确限制披露，不能宣称已保护。
+        let missing_network = probe::probe_network_controls(pid, &options.launch_args);
+        if !missing_network.is_empty() {
+            tracing::warn!(
+                pid,
+                missing = ?missing_network,
+                "network controls missing from the kernel command line"
+            );
+        }
+        self.set_missing_network_controls(missing_network);
         #[cfg(target_os = "linux")]
         {
             // The declared-`none` case already skipped the check above; everything
@@ -1044,6 +1074,7 @@ fn reconciled_snapshot(metadata: RuntimeMetadata, state: RuntimeState) -> Runtim
         proxy_port: metadata.proxy_port,
         exit_code: None,
         error_code: None,
+        missing_network_controls: metadata.missing_network_controls,
     }
 }
 

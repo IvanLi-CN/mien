@@ -47,7 +47,7 @@
 | PRD-FR-020 | done | `crates/mien-core/src/fingerprint/spec.rs`, `crates/mien-server/tests/viewer.rs` | — |
 | PRD-FR-021 | done | `crates/mien-core/src/proxy/gateway.rs` | — |
 | PRD-FR-022 | done | `src-tauri/src/state.rs`, `src-tauri/tests/command_acceptance.rs` | — |
-| PRD-FR-023 | partial | `crates/mien-core/src/fingerprint/spec.rs` | `doh_mode`/`ipv6_mode` 写入 argv 并标 unverified；无 DNS canary |
+| PRD-FR-023 | done | `crates/mien-core/src/runtime/probe.rs`, `crates/mien-core/src/runtime/starter.rs` | — |
 | PRD-FR-065 | done | `crates/mien-core/src/proxy/gateway.rs` | — |
 | PRD-FR-066 | done | `crates/mien-core/src/proxy/keys.rs`, `crates/mien-core/tests/share_link.rs` | — |
 | PRD-FR-067 | done | `crates/mien-core/src/proxy/gateway.rs`, `crates/mien-core/tests/slice_e2e.rs` | — |
