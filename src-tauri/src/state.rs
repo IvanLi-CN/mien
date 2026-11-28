@@ -1439,15 +1439,43 @@ impl AppState {
         let proxy_id = ProxyId(id.to_owned());
         let view = repository.get(&proxy_id).await?;
         let secret = repository.load_secret(&proxy_id).await?;
-        let target =
-            ProbeTarget::parse(&echo_endpoint(self.check_url.as_deref())?).ok_or_else(|| {
-                CoreError::validation(
-                    ErrorCode::ProxyEngineNotReady,
-                    "the proxy check echo endpoint is not a valid http:// URL",
-                )
-            })?;
         let spec = outbound_spec(&self.data_root, &view, &secret)?;
-        self.run_check(&view, &spec, &target).await
+        // 端点解析放在节点预检之后：节点不可达时根本用不到回显端点，先要它
+        // 只会把"节点连不上"误报成"控制面未配置"。
+        let check = match self.probe_echo_target() {
+            Ok(target) => self.run_check(&view, &spec, &target).await?,
+            Err(error) => {
+                // 端点缺失是控制面问题；只有节点可达时才该报它。
+                let reachable = resolve_node(&view.server, view.port)
+                    .map_err(ProxyCheck::failure)
+                    .and_then(|addresses| {
+                        reach_node(&addresses, self.check_timeout).map_err(ProxyCheck::failure)
+                    });
+                match reachable {
+                    Ok(()) => return Err(error),
+                    Err(failure) => failure,
+                }
+            }
+        };
+        // 检查结果要落库：否则 UI 只能显示"从未检查"，失败结果也丢了。
+        let encoded = serde_json::to_value(&check).map_err(|_| CoreError::Storage)?;
+        mien_core::storage::proxy::record_check(self.repository.pool(), &proxy_id, &encoded)
+            .await?;
+        Ok(check)
+    }
+
+    /// 解析回显端点；配置缺失或非法时返回控制面错误。
+    ///
+    /// # Errors
+    ///
+    /// 未配置端点或不是合法 `http://` URL。
+    fn probe_echo_target(&self) -> Result<ProbeTarget, CoreError> {
+        ProbeTarget::parse(&echo_endpoint(self.check_url.as_deref())?).ok_or_else(|| {
+            CoreError::validation(
+                ErrorCode::ProxyEngineNotReady,
+                "the proxy check echo endpoint is not a valid http:// URL",
+            )
+        })
     }
 
     /// 一次检查的临时资源 + 两段式探测；控制面错误与节点失败在此分离。

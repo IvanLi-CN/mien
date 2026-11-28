@@ -1719,3 +1719,67 @@ fn tunnel(client: &mut std::net::TcpStream, target: &str, first: &[u8]) -> std::
     let _ = client.shutdown(std::net::Shutdown::Both);
     Ok(())
 }
+
+/// PRD-FR-022：检查结果必须写入 `proxies.last_check_json`，失败结果也不例外。
+///
+/// 只返回结果而不落库时，UI 刷新后只能显示"从未检查"，用户看不到上一次失败
+/// 的原因。
+#[test]
+fn proxy_check_result_is_persisted_even_when_it_fails() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let state = state::AppState::open_at_with_kernel(directory.path().join("data"), None)
+        .expect("host state");
+    write_master_key(&state);
+    let app = mock_builder()
+        .manage(state)
+        .build(mock_context(noop_assets()))
+        .expect("mock app");
+    let host = app.state::<state::AppState>();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+
+    runtime.block_on(async {
+        // 一个必然连不上的端口：检查会失败，失败结果同样要落库。
+        let created = json(
+            &commands::proxies_create(
+                host.clone(),
+                mien_core::ports::proxy::ProxyInput {
+                    name: "unreachable".into(),
+                    kind: mien_core::ports::proxy::ProxyKind::Http,
+                    server: "127.0.0.1".into(),
+                    port: 1,
+                    options: Default::default(),
+                    credentials: Default::default(),
+                },
+            )
+            .await
+            .expect("create"),
+        );
+        let id = created["id"].as_str().expect("id").to_owned();
+
+        let check = json(
+            &commands::proxies_check(host.clone(), id.clone())
+                .await
+                .expect("check"),
+        );
+        assert_eq!(check["ok"], false, "port 1 cannot accept: {check:?}");
+
+        let stored: Option<Option<String>> =
+            sqlx::query_scalar("SELECT last_check_json FROM proxies WHERE id=?1")
+                .bind(&id)
+                .fetch_optional(host.pool())
+                .await
+                .expect("read last_check");
+        let stored = stored.flatten().expect("a check result must be persisted");
+        assert!(
+            stored.contains("\"ok\":false"),
+            "the persisted result must record the failure: {stored}"
+        );
+
+        // 通过代理视图也能看到。
+        let fetched = json(&commands::proxies_get(host.clone(), id).await.expect("get"));
+        assert!(
+            fetched["last_check"].is_object(),
+            "ProxyView.last_check must reflect the stored result: {fetched:?}"
+        );
+    });
+}

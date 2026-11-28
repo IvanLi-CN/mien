@@ -514,3 +514,34 @@ fn map_delete_error(error: sqlx::Error) -> CoreError {
     }
     map_sqlx_error(error)
 }
+
+/// 记录一次连通性检查的结果。
+///
+/// 检查本身可能失败；失败结果同样要落库，否则 UI 只能显示"从未检查"而不是
+/// "上次检查失败及其原因"。
+///
+/// # Errors
+///
+/// 代理不存在或写库失败。
+pub async fn record_check(
+    pool: &SqlitePool,
+    id: &ProxyId,
+    result: &serde_json::Value,
+) -> Result<(), CoreError> {
+    let encoded = serde_json::to_string(result).map_err(|_| CoreError::Storage)?;
+    let affected = sqlx::query("UPDATE proxies SET last_check_json=?1, updated_at=?2 WHERE id=?3")
+        .bind(&encoded)
+        .bind(crate::storage::now_utc())
+        .bind(&id.0)
+        .execute(pool)
+        .await
+        .map_err(|_| CoreError::Storage)?
+        .rows_affected();
+    if affected == 0 {
+        return Err(CoreError::validation(
+            crate::error::ErrorCode::ProxyNotFound,
+            "proxy not found",
+        ));
+    }
+    Ok(())
+}

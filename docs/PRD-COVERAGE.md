@@ -46,7 +46,7 @@
 | PRD-FR-019 | partial | `crates/mien-core/src/proxy/gateway.rs` | 远程 DNS 经由 Xray 出站；没有测试证明目标域名未本地泄漏 |
 | PRD-FR-020 | partial | `crates/mien-core/src/fingerprint/spec.rs` | `disable_non_proxied_udp` 标 unverified 并披露；没有 WebRTC 候选的实际检测 |
 | PRD-FR-021 | done | `crates/mien-core/src/proxy/gateway.rs` | — |
-| PRD-FR-022 | partial | `crates/mien-server/src/proxies/routes.rs` | 服务端有 `check`；桌面端无代理连通性检查 |
+| PRD-FR-022 | done | `src-tauri/src/state.rs`, `src-tauri/tests/command_acceptance.rs` | — |
 | PRD-FR-023 | partial | `crates/mien-core/src/fingerprint/spec.rs` | `doh_mode`/`ipv6_mode` 写入 argv 并标 unverified；无 DNS canary |
 | PRD-FR-065 | done | `crates/mien-core/src/proxy/gateway.rs` | — |
 | PRD-FR-066 | done | `crates/mien-core/src/proxy/keys.rs`, `crates/mien-core/tests/share_link.rs` | — |

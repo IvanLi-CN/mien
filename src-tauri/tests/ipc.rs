@@ -367,23 +367,19 @@ fn proxy_commands_traverse_the_real_ipc_acl() {
     );
     assert_eq!(updated["name"], "ipc-renamed");
 
-    // 未配置回显端点时检查是控制面错误，而不是伪造的节点结果。
-    let check_error = tauri::test::get_ipc_response(
-        &webview,
-        InvokeRequest {
-            cmd: "proxies_check".into(),
-            callback: tauri::ipc::CallbackFn(0),
-            error: tauri::ipc::CallbackFn(1),
-            url: "tauri://localhost".parse().expect("invoke url"),
-            body: tauri::ipc::InvokeBody::Json(json!({ "id": id })),
-            headers: Default::default(),
-            invoke_key: INVOKE_KEY.to_string(),
-        },
+    // 节点不可达是节点问题，不是控制面问题：必须报连接失败而不是
+    // PROXY_ENGINE_NOT_READY。只有节点可达而回显端点缺失时才是控制面错误。
+    let check = invoke(&webview, "proxies_check", json!({ "id": id }));
+    assert_eq!(
+        check["ok"], false,
+        "an unreachable node must report ok=false: {check:?}"
     );
-    let error = check_error.expect_err("unconfigured check endpoint must fail");
     assert!(
-        format!("{error:?}").contains("PROXY_ENGINE_NOT_READY"),
-        "the check must report a stable control-plane code: {error:?}"
+        matches!(
+            check["error_code"].as_str(),
+            Some("PROXY_CONNECTION_REFUSED" | "PROXY_CONNECTION_FAILED" | "PROXY_TIMEOUT")
+        ),
+        "the failure must name the node, not the control plane: {check:?}"
     );
 
     invoke(&webview, "proxies_delete", json!({ "id": id }));
