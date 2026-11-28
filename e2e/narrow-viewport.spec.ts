@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
 // PRD-FR-058：核心管理动作在 390px 宽度下仍可完成。
 //
@@ -13,7 +13,9 @@ const CAPABILITIES = {
   platform: "macos-arm64",
   sandboxKind: "seatbelt",
   headlessChromeUaPatch: true,
-  limitations: ["Host-bound screen size, devicePixelRatio, color depth and font enumeration remain observable."],
+  limitations: [
+    "Host-bound screen size, devicePixelRatio, color depth and font enumeration remain observable.",
+  ],
   knownIssues: ["#98"],
   seedDerived: ["canvas"],
   networkControls: { dohMode: "disabled", ipv6Mode: "block" },
@@ -91,14 +93,23 @@ async function stubIpc(page: Page) {
     }
   });
   await page.addInitScript(() => {
-    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
-      transformCallback: (callback: unknown) => callback,
-      invoke: async (name: string, args: unknown) =>
-        (window as unknown as { __mienCall: (n: string, a: unknown) => Promise<unknown> }).__mienCall(
-          name,
-          args,
-        ),
+    // 页面内的桩：`isTauri()` 只看 `__TAURI_INTERNALS__` 是否存在，注入时
+    // 需要给 `window` 一个新全局属性，运行时形状由下面的运行时检查保证。
+    const globals = window as Window & {
+      __mienCall?: (name: string, args: unknown) => Promise<unknown>;
     };
+    Object.defineProperty(globals, "__TAURI_INTERNALS__", {
+      value: {
+        transformCallback: (callback: unknown) => callback,
+        invoke: async (name: string, args: unknown) => {
+          if (typeof globals.__mienCall !== "function") {
+            throw new Error("__mienCall is not installed");
+          }
+          return globals.__mienCall(name, args);
+        },
+      },
+      configurable: true,
+    });
   });
 }
 
@@ -120,8 +131,9 @@ test("核心管理动作在 390px 下可完成且不横向滚动", async ({ page
   expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth);
 
   // 筛选控件在窄屏上单列铺满，仍然可操作。
-  await page.getByRole("search").getByLabel("名称").fill("Growth");
-  await expect(page.getByRole("search").getByLabel("名称")).toHaveValue("Growth");
+  const filterBar = page.locator(".filter-bar");
+  await filterBar.getByLabel("名称").fill("Growth");
+  await expect(filterBar.getByLabel("名称")).toHaveValue("Growth");
 
   // 删除是危险动作：确认对话框必须可读、可取消、可确认。
   await page.getByRole("button", { name: "删除" }).first().click();

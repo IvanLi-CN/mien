@@ -197,7 +197,10 @@ export function ProfilesPage() {
                   <span className="live-item__meta mono">
                     {profile.runtime?.isolation === "enforced" ? "IS ENFORCED" : "IS UNKNOWN"}
                   </span>
-                  <Link className="button button--ghost live-item__open" to={`/profiles/${profile.id}`}>
+                  <Link
+                    className="button button--ghost live-item__open"
+                    to={`/profiles/${profile.id}`}
+                  >
                     {t("action.open")}
                   </Link>
                 </li>

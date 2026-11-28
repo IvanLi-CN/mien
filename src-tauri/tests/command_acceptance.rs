@@ -1593,7 +1593,11 @@ fn check_succeeds_through_the_shared_engine() {
         );
         let id = created["id"].as_str().expect("proxy id").to_owned();
 
-        let check = json(&commands::proxies_check(host.clone(), id).await.expect("check"));
+        let check = json(
+            &commands::proxies_check(host.clone(), id)
+                .await
+                .expect("check"),
+        );
         println!("check: {check}");
         assert_eq!(check["ok"], true, "the proxy chain must answer: {check:?}");
         assert_eq!(check["exit_ip"], "203.0.113.7", "{check:?}");
@@ -1693,11 +1697,7 @@ fn forward(request: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// `CONNECT host:port` 隧道：回 200 后双向转发，直到任一侧关闭。
-fn tunnel(
-    client: &mut std::net::TcpStream,
-    target: &str,
-    first: &[u8],
-) -> std::io::Result<()> {
+fn tunnel(client: &mut std::net::TcpStream, target: &str, first: &[u8]) -> std::io::Result<()> {
     let mut upstream = std::net::TcpStream::connect(target)?;
     upstream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     client.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
@@ -1721,4 +1721,3 @@ fn tunnel(
     let _ = up.join();
     Ok(())
 }
-

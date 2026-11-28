@@ -34,22 +34,35 @@ function ProfileDetail({ id }: { id?: string }) {
   const [pending, setPending] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const load = () => {
+  const [reloadKey, setReloadKey] = useState(0);
+  /** 重试入口：递增计数即重新触发下面的查询 effect。 */
+  const load = () => setReloadKey((value) => value + 1);
+
+  useEffect(() => {
+    // `reloadKey` 只用来重放这次读取；把它写进 effect 体，避免被当成多余依赖。
+    void reloadKey;
     if (!id || !transport) {
       setLoading(false);
       return;
     }
     setLoading(true);
     setError(null);
+    let active = true;
     transport
       .command<Profile>("profiles_get", { id })
-      .then((result) => setProfile(result))
-      .catch((failure) => setError(commandErrorText(failure, t("error.loadFailed"))))
-      .finally(() => setLoading(false));
-  };
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `load` is recreated per render but only `id`/`transport` change the request.
-  useEffect(load, [id, transport, t]);
+      .then((result) => {
+        if (active) setProfile(result);
+      })
+      .catch((failure) => {
+        if (active) setError(commandErrorText(failure, t("error.loadFailed")));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [id, transport, t, reloadKey]);
 
   useEffect(() => {
     if (!transport) return;
