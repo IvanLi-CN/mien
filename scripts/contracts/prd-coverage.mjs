@@ -45,6 +45,17 @@ export function evidencePaths(cell) {
   return [...cell.matchAll(/`([^`]+)`/g)].map((match) => match[1].trim());
 }
 
+/**
+ * 可执行证据：测试、脚本、配置断言。
+ *
+ * 只有 Markdown 的证据不算——文档能描述"应该怎样"，不能证明"确实这样"。
+ * 这条规则是对一次真实事故的回应：`PRD-FR-049` 曾以一份从没执行过的备份文档
+ * 标成 done。
+ */
+export function isExecutableEvidence(relative) {
+  return /\.(rs|mjs|cjs|js|ts|tsx|py|sh|json|ya?ml)$/.test(relative) && !relative.endsWith(".md");
+}
+
 /** 校验台账；返回 `{ errors, counts }`。 */
 export function audit(
   prd,
@@ -76,6 +87,15 @@ export function audit(
         if (!fileExists(relative)) {
           errors.push(`${row.id}: evidence path does not exist: ${relative}`);
         }
+      }
+    }
+    // `done` 必须至少有一处可执行证据；只有文档的 done 无法验证。
+    if (row.status === "done") {
+      const paths = evidencePaths(row.evidence);
+      if (paths.length > 0 && !paths.some(isExecutableEvidence)) {
+        errors.push(
+          `${row.id}: status done needs at least one executable evidence (test or script); ${paths.join(", ")} are all documentation`,
+        );
       }
     }
     if (

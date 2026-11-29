@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   auditCoverage,
+  forbiddenClaims,
   normalizeTitle,
   REQUIRED_CATEGORIES,
   referencesSource,
@@ -113,4 +114,24 @@ test("切分保留章节顺序与标题深度", () => {
       ["8. 缺口", 2],
     ],
   );
+});
+
+test("禁用表述被识别（PRD-FR-037 / 059）", () => {
+  for (const claim of [
+    "本产品 100% 防关联",
+    "100% undetectable",
+    "完全不可检测",
+    "彻底隐身",
+    "无法被检测",
+  ]) {
+    assert.ok(forbiddenClaims(claim).length > 0, `should reject: ${claim}`);
+  }
+  assert.deepEqual(forbiddenClaims("有已知内核缺陷，伪有头不是有头等价"), []);
+});
+
+test("仓库里的发布文档不含禁用表述", () => {
+  for (const relative of ["docs/KNOWN-LIMITATIONS.md", "docs/RELEASE.md"]) {
+    const markdown = readFileSync(join(ROOT, relative), "utf8");
+    assert.deepEqual(forbiddenClaims(markdown), [], `${relative} contains a forbidden claim`);
+  }
 });

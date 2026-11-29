@@ -90,6 +90,32 @@ export function auditCoverage(markdown) {
   return { missing, empty, ok: missing.length === 0 && empty.length === 0 };
 }
 
+/**
+ * 禁用表述（PRD-FR-037 / PRD-FR-059）：不得把产品宣传成不可检测或 100% 防关联。
+ *
+ * 内核有已知缺陷、伪有头不是有头等价、共享引擎是故障域——这些都已写在
+ * `docs/KNOWN-LIMITATIONS.md` 里。对外文案出现下列词句时，说明它绕过了那些
+ * 限制，读者会得到与实际能力不符的预期。
+ */
+const FORBIDDEN_CLAIMS = [
+  /100\s*%\s*防关联/,
+  /100\s*%\s*undetectable/i,
+  /完全不可检测/,
+  /彻底隐身/,
+  /无法被检测/,
+];
+
+/** 返回命中禁用表述的行；空数组表示干净。 */
+export function forbiddenClaims(markdown) {
+  const hits = [];
+  for (const line of markdown.split("\n")) {
+    for (const pattern of FORBIDDEN_CLAIMS) {
+      if (pattern.test(line)) hits.push(line.trim());
+    }
+  }
+  return hits;
+}
+
 /** 发布说明是否真的引用了事实源；避免发布说明与本文各写一份互相漂移。 */
 export function referencesSource(markdown) {
   return /KNOWN-LIMITATIONS\.md/.test(markdown);
@@ -115,6 +141,14 @@ function main(argv) {
 
   const target = mode === "coverage" ? join(ROOT, "docs", "KNOWN-LIMITATIONS.md") : notesPath;
   const markdown = readFileSync(target, "utf8");
+  const claims = forbiddenClaims(markdown);
+  if (claims.length > 0) {
+    for (const hit of claims) {
+      console.error(`release-notes: forbidden claim: ${hit}`);
+    }
+    return 1;
+  }
+
   const result = auditCoverage(markdown);
 
   if (result.ok) {

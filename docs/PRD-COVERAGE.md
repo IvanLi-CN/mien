@@ -74,7 +74,7 @@
 | PRD-FR-034 | done | `docs/acceptance/docker.md`, `deploy/docker/entrypoint.sh` | — |
 | PRD-FR-035 | done | `crates/mien-server/src/profiles/viewer.rs`, `crates/mien-server/tests/viewer.rs` | — |
 | PRD-FR-036 | done | `crates/mien-core/src/fingerprint/spec.rs`, `crates/mien-core/tests/runtime_integration.rs` | — |
-| PRD-FR-037 | done | `docs/KNOWN-LIMITATIONS.md` | — |
+| PRD-FR-037 | done | `scripts/release/release-notes.mjs`, `scripts/release/release-notes.test.mjs` | — |
 | PRD-FR-068 | done | `crates/mien-core/src/fingerprint/capability.rs` | — |
 
 ## 控制面与自动化
@@ -98,7 +98,7 @@
 | PRD-FR-046 | done | `crates/mien-core/src/storage/profile.rs`, `src-tauri/tests/command_acceptance.rs` | — |
 | PRD-FR-047 | done | `crates/mien-core/src/storage/profile.rs`, `crates/mien-server/tests/export_import.rs` | — |
 | PRD-FR-048 | done | `crates/mien-core/src/storage/profile.rs`, `crates/mien-server/tests/export_import.rs` | — |
-| PRD-FR-049 | done | `docs/BACKUP-RESTORE.md`, `docs/acceptance/docker.md` | — |
+| PRD-FR-049 | done | `crates/mien-core/tests/backup_restore.rs`, `docs/BACKUP-RESTORE.md` | — |
 
 ## 分享链接与代理配置
 
@@ -127,7 +127,7 @@
 | PRD-FR-056 | done | `src/ui/pages/profiles.tsx`, `src/ui/pages/profiles/profile-card.tsx` | — |
 | PRD-FR-057 | done | `src/ui/pages/profiles/profile-card.tsx` | — |
 | PRD-FR-058 | done | `src/ui/pages/profiles.tsx`, `src/ui/layout/app-layout.tsx` | — |
-| PRD-FR-059 | done | `docs/KNOWN-LIMITATIONS.md` | — |
+| PRD-FR-059 | done | `scripts/release/release-notes.mjs`, `scripts/release/release-notes.test.mjs` | — |
 
 ## 统计
 
