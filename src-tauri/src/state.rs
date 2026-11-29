@@ -634,6 +634,11 @@ impl AppState {
         self.manifest.sha256.clone()
     }
 
+    /// 清单声明的平台标识（`macos-arm64` 等），与 `kernel_installs.platform` 同域。
+    pub fn manifest_platform(&self) -> String {
+        self.manifest.platform.clone()
+    }
+
     /// 档案库连接池；命令层与集成测试读关系表时用它，不必暴露整个仓储。
     /// 集成测试作为独立 crate 编译，因此 `cfg(test)` 覆盖不到这里。
     #[allow(dead_code)]

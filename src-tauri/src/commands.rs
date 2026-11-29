@@ -174,6 +174,32 @@ impl From<mien_core::kernel::installs::KernelInstallRecord> for KernelInstallVie
     }
 }
 
+/// 清单要求的内核版本、平台与资产摘要；UI 用它说明"该装什么"。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KernelExpectationView {
+    pub version: String,
+    pub platform: String,
+    pub asset_sha256: String,
+}
+
+/// 返回清单声明的内核期望值。
+#[tauri::command]
+pub fn kernels_expectation(state: State<'_, AppState>) -> KernelExpectationView {
+    KernelExpectationView {
+        version: state.manifest_kernel_version(),
+        platform: state.manifest_platform(),
+        asset_sha256: state.manifest_asset_sha256(),
+    }
+}
+
+/// 已登记的内核安装，活跃版本在前。
+#[tauri::command]
+pub async fn kernels_list(state: State<'_, AppState>) -> CommandResult<Vec<KernelInstallView>> {
+    let installs = mien_core::kernel::installs::list(state.pool()).await?;
+    Ok(installs.into_iter().map(Into::into).collect())
+}
+
 /// 登记一次内核安装：资产摘要必须与清单一致。
 ///
 /// 解包后的可执行文件摘要另由 `kernel_record_executable` 写入。

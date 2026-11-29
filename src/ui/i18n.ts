@@ -6,7 +6,7 @@ import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 
 /** 命名空间按域拆分；骨架只有 `common`，文案随后续 surface 迁入 `locales/`。 */
-export const namespaces = ["common", "profiles"] as const;
+export const namespaces = ["common", "profiles", "kernels"] as const;
 
 /** 中英双语基准文案。 */
 export const resources = {
@@ -207,6 +207,40 @@ export const resources = {
         unsavedLeave: "有未保存的更改，确定离开吗？",
         loadFailed: "读取失败",
         retry: "重试",
+      },
+    },
+    kernels: {
+      title: "内核",
+      hint: "启动前校验可执行文件摘要；未登记的内核会被拒绝。",
+      expected: {
+        label: "清单要求",
+        version: "版本",
+        platform: "平台",
+        asset: "发布资产 SHA-256",
+      },
+      form: {
+        executable: "可执行文件路径",
+        executablePlaceholder: "/path/to/Chromium.app/Contents/MacOS/Chromium",
+        asset: "发布资产 SHA-256",
+        assetHint: "必须与清单一致；不一致会被拒绝。",
+        install: "登记安装",
+        working: "处理中…",
+      },
+      list: {
+        title: "已登记",
+        loading: "读取中…",
+        empty: "还没有登记任何内核。",
+        active: "生效",
+        ready: "摘要已记录",
+        unsigned: "未记录可执行文件摘要",
+        recordDigest: "记录可执行文件摘要",
+      },
+      install: { success: "已登记 {{version}}。" },
+      record: { success: "已记录 {{version}} 的可执行文件摘要。" },
+      error: {
+        load: "读取内核列表失败",
+        install: "登记安装失败",
+        record: "记录摘要失败",
       },
     },
   },
@@ -433,6 +467,40 @@ export const resources = {
         unsavedLeave: "There are unsaved changes. Leave anyway?",
         loadFailed: "Loading failed",
         retry: "Retry",
+      },
+    },
+    kernels: {
+      title: "Kernels",
+      hint: "The executable digest is verified before launch; unregistered kernels are refused.",
+      expected: {
+        label: "Required by the manifest",
+        version: "Version",
+        platform: "Platform",
+        asset: "Release asset SHA-256",
+      },
+      form: {
+        executable: "Executable path",
+        executablePlaceholder: "/path/to/Chromium.app/Contents/MacOS/Chromium",
+        asset: "Release asset SHA-256",
+        assetHint: "Must match the manifest; a mismatch is refused.",
+        install: "Register install",
+        working: "Working…",
+      },
+      list: {
+        title: "Registered",
+        loading: "Loading…",
+        empty: "No kernel has been registered yet.",
+        active: "Active",
+        ready: "Digest recorded",
+        unsigned: "Executable digest not recorded",
+        recordDigest: "Record executable digest",
+      },
+      install: { success: "Registered {{version}}." },
+      record: { success: "Recorded the executable digest for {{version}}." },
+      error: {
+        load: "Loading the kernel list failed",
+        install: "Registering the install failed",
+        record: "Recording the digest failed",
       },
     },
   },

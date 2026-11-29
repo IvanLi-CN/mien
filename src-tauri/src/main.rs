@@ -55,6 +55,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
+            commands::kernels_expectation,
+            commands::kernels_list,
             commands::kernel_install,
             commands::kernel_capabilities,
             commands::kernel_record_executable,

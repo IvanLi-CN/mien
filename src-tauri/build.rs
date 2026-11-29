@@ -27,6 +27,8 @@ fn main() {
             "profiles_import",
             "proxies_import_link",
             "proxies_check",
+            "kernels_expectation",
+            "kernels_list",
             "kernel_install",
             "kernel_capabilities",
             "kernel_record_executable",

@@ -6,7 +6,7 @@
 //!
 //! 没有这张表时，启动校验拿刚算出的摘要跟它自己比，恒真——校验存在但不证明
 //! 任何事。有记录后，一边是安装时的字节，另一边是现在的字节。
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
 
 use crate::error::{CoreError, ErrorCode};
 
@@ -144,7 +144,27 @@ pub async fn lookup(
     .fetch_optional(pool)
     .await
     .map_err(|_| storage())?;
-    Ok(row.map(|row| KernelInstallRecord {
+    Ok(row.map(from_row))
+}
+
+/// 全部安装记录，活跃版本在前。
+///
+/// # Errors
+///
+/// 读库失败。
+pub async fn list(pool: &SqlitePool) -> Result<Vec<KernelInstallRecord>, CoreError> {
+    let rows = sqlx::query(
+        "SELECT version,platform,path,asset_sha256,binary_sha256,manifest_json,active,installed_at \
+         FROM kernel_installs ORDER BY active DESC, installed_at DESC",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|_| storage())?;
+    Ok(rows.into_iter().map(from_row).collect())
+}
+
+fn from_row(row: SqliteRow) -> KernelInstallRecord {
+    KernelInstallRecord {
         version: row.get("version"),
         platform: row.get("platform"),
         path: row.get("path"),
@@ -153,7 +173,7 @@ pub async fn lookup(
         manifest_json: row.get("manifest_json"),
         active: row.get::<i64, _>("active") == 1,
         installed_at: row.get("installed_at"),
-    }))
+    }
 }
 
 /// 某平台当前生效的安装。
@@ -173,16 +193,7 @@ pub async fn active(
     .fetch_optional(pool)
     .await
     .map_err(|_| storage())?;
-    Ok(row.map(|row| KernelInstallRecord {
-        version: row.get("version"),
-        platform: row.get("platform"),
-        path: row.get("path"),
-        asset_sha256: row.get("asset_sha256"),
-        binary_sha256: row.get("binary_sha256"),
-        manifest_json: row.get("manifest_json"),
-        active: true,
-        installed_at: row.get("installed_at"),
-    }))
+    Ok(row.map(from_row))
 }
 
 /// 校验磁盘上的可执行文件与安装记录一致。
