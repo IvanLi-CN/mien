@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import * as AlertDialog from "@radix-ui/react-alert-dialog";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { useTransport } from "../../transport/context";
@@ -349,57 +350,54 @@ export function DeleteDialog({
   onConfirm: () => void | Promise<void>;
 }) {
   const { t } = useTranslation("profiles");
-  const cancelRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    cancelRef.current?.focus();
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCancel();
-    };
-    window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [onCancel]);
+  // Radix 负责焦点陷阱、aria-modal、滚动锁定与 Esc；这里只决定打开与否。
+  // 手写版本漏掉焦点陷阱：按两次 Tab 就能把焦点送到背景导航（WCAG 2.4.3）。
   return (
-    <div className="dialog-backdrop" role="presentation">
-      <div
-        className="dialog"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="delete-dialog-title"
-        aria-describedby="delete-dialog-footprint"
-      >
-        <h3 id="delete-dialog-title">{t("delete.title", { name })}</h3>
-        <ul id="delete-dialog-footprint" className="dialog__consequences">
-          <li>{t("delete.consequence")}</li>
-          <li>{t("delete.surviving")}</li>
-          <li>{t("delete.recoverable")}</li>
-          {running && <li className="dialog__blocker">{t("delete.irreversibleHint")}</li>}
-        </ul>
-        {error && (
-          <p className="form-error" role="alert">
-            {t("delete.failed", { error })}
-          </p>
-        )}
-        <div className="dialog__actions">
-          <button
-            ref={cancelRef}
-            className="button button--quiet"
-            type="button"
-            onClick={onCancel}
-            disabled={deleting}
-          >
-            {t("delete.cancel")}
-          </button>
-          <button
-            className="button button--danger"
-            type="button"
-            onClick={() => void onConfirm()}
-            disabled={deleting}
-          >
-            {deleting ? t("delete.working") : t("delete.confirm")}
-          </button>
-        </div>
-      </div>
-    </div>
+    <AlertDialog.Root onOpenChange={(open) => !open && onCancel()} open>
+      <AlertDialog.Portal>
+        <AlertDialog.Overlay className="dialog-backdrop" />
+        <AlertDialog.Content className="dialog">
+          <AlertDialog.Title className="dialog__title">
+            {t("delete.title", { name })}
+          </AlertDialog.Title>
+          <AlertDialog.Description asChild>
+            <ul className="dialog__consequences">
+              <li>{t("delete.consequence")}</li>
+              <li>{t("delete.surviving")}</li>
+              <li>{t("delete.recoverable")}</li>
+              {running && <li className="dialog__blocker">{t("delete.irreversibleHint")}</li>}
+            </ul>
+          </AlertDialog.Description>
+          {error && (
+            <p className="form-error" role="alert">
+              {t("delete.failed", { error })}
+            </p>
+          )}
+          <div className="dialog__actions">
+            <AlertDialog.Cancel asChild>
+              <button className="button button--quiet" type="button" disabled={deleting}>
+                {t("delete.cancel")}
+              </button>
+            </AlertDialog.Cancel>
+            {/* Action 会在点击后立即关闭；失败时用 preventDefault 留住对话框，
+                否则用户看不到错误原因。 */}
+            <AlertDialog.Action asChild>
+              <button
+                className="button button--danger"
+                type="button"
+                disabled={deleting}
+                onClick={(event) => {
+                  event.preventDefault();
+                  void onConfirm();
+                }}
+              >
+                {deleting ? t("delete.working") : t("delete.confirm")}
+              </button>
+            </AlertDialog.Action>
+          </div>
+        </AlertDialog.Content>
+      </AlertDialog.Portal>
+    </AlertDialog.Root>
   );
 }
 

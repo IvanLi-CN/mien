@@ -1,0 +1,60 @@
+import * as RadixSelect from "@radix-ui/react-select";
+import { Check, ChevronDown } from "./icons";
+
+/** 一个可选值；`label` 是展示文案，`value` 是提交值。 */
+export type SelectOption = { value: string; label: string };
+
+/**
+ * 下拉选择器。
+ *
+ * 用 Radix 而非原生 `<select>`：原生下拉在 macOS 上是系统外观，与这套深色
+ * 设计系统割裂，且不支持键盘搜索与分组。Radix 版本保留完整键盘语义
+ * （方向键、Home/End、字母跳转）与 `aria-*` 关联。
+ */
+export function Select({
+  value,
+  options,
+  onChange,
+  ariaLabel,
+  placeholder,
+  className,
+}: {
+  value: string;
+  options: SelectOption[];
+  onChange: (value: string) => void;
+  ariaLabel?: string;
+  placeholder?: string;
+  className?: string;
+}) {
+  return (
+    <RadixSelect.Root onValueChange={onChange} value={value}>
+      <RadixSelect.Trigger
+        aria-label={ariaLabel}
+        className={className === undefined ? "select" : `select ${className}`}
+      >
+        {/* 空字符串是一个真实取值（"全部"）。Radix 把 `""` 当作"无值"，
+            只会渲染 placeholder，所以这里直接把当前选项的文案作为内容。 */}
+        <span className="select__value">
+          {options.find((option) => option.value === value)?.label ?? placeholder ?? value}
+        </span>
+        <RadixSelect.Icon className="select__icon">
+          <ChevronDown />
+        </RadixSelect.Icon>
+      </RadixSelect.Trigger>
+      <RadixSelect.Portal>
+        <RadixSelect.Content className="select__content" position="popper" sideOffset={4}>
+          <RadixSelect.Viewport className="select__viewport">
+            {options.map((option) => (
+              <RadixSelect.Item className="select__item" key={option.value} value={option.value}>
+                <RadixSelect.ItemText>{option.label}</RadixSelect.ItemText>
+                <RadixSelect.ItemIndicator className="select__indicator">
+                  <Check />
+                </RadixSelect.ItemIndicator>
+              </RadixSelect.Item>
+            ))}
+          </RadixSelect.Viewport>
+        </RadixSelect.Content>
+      </RadixSelect.Portal>
+    </RadixSelect.Root>
+  );
+}

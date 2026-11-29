@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
+import { Select } from "../components/select";
 import { useTransport } from "../transport/context";
 import type { LifecycleFilter, ProfileFilters, RuntimeFilter } from "./profiles/capabilities";
 import { emptyFilters, filterArgs, filtersActive } from "./profiles/capabilities";
@@ -265,37 +266,33 @@ export function ProfilesPage() {
                 onChange={(event) => patchFilters("tag", event.target.value)}
               />
             </label>
-            <label className="field filter-bar__field">
+            <div className="field filter-bar__field">
               <span>{t("list.filter.status")}</span>
-              <select
+              <Select
+                ariaLabel={t("list.filter.status")}
+                onChange={(value) => patchFilters("status", (value || null) as LifecycleFilter)}
+                options={STATUS_OPTIONS.map((status) => ({
+                  value: status ?? "",
+                  label: t(`status.${status}`),
+                }))}
                 value={filters.status ?? ""}
-                onChange={(event) =>
-                  patchFilters("status", (event.target.value || null) as LifecycleFilter)
-                }
-              >
-                {STATUS_OPTIONS.map((status) => (
-                  <option key={status} value={status ?? ""}>
-                    {t(`status.${status}`)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field filter-bar__field">
+              />
+            </div>
+            <div className="field filter-bar__field">
               <span>{t("list.filter.runtime")}</span>
-              <select
+              <Select
+                ariaLabel={t("list.filter.runtime")}
+                onChange={(value) => patchFilters("runtimeState", (value || null) as RuntimeFilter)}
+                options={[
+                  { value: "", label: t("list.filter.any") },
+                  ...RUNTIME_OPTIONS.map((state) => ({
+                    value: state,
+                    label: t(`runtime.state.${state}`),
+                  })),
+                ]}
                 value={filters.runtimeState ?? ""}
-                onChange={(event) =>
-                  patchFilters("runtimeState", (event.target.value || null) as RuntimeFilter)
-                }
-              >
-                <option value="">{t("list.filter.any")}</option>
-                {RUNTIME_OPTIONS.map((state) => (
-                  <option key={state} value={state}>
-                    {t(`runtime.state.${state}`)}
-                  </option>
-                ))}
-              </select>
-            </label>
+              />
+            </div>
             <button
               className="button button--ghost filter-bar__clear"
               type="button"

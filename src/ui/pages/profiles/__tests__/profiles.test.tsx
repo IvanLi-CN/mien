@@ -266,9 +266,14 @@ describe("capability-driven form (PRD-FR-012 / 015)", () => {
     // 清单没声明 font/clientrects；内核接受参数但没有目标效果，不得出现在表单里。
     expect(screen.queryByRole("checkbox", { name: "字体" })).not.toBeInTheDocument();
     expect(screen.queryByRole("checkbox", { name: "元素尺寸" })).not.toBeInTheDocument();
+    // 选择器换成 Radix 后不再是原生 <select>：断言展示值，并展开确认候选
+    // 只有清单声明的两项（当前值与另一尺寸）。
     const windowSelect = screen.getByLabelText(/窗口尺寸/);
-    expect(windowSelect).toHaveDisplayValue("1440×900");
-    expect(windowSelect.querySelectorAll("option")).toHaveLength(2);
+    expect(windowSelect).toHaveTextContent("1440×900");
+    fireEvent.pointerDown(windowSelect, { button: 0, ctrlKey: false });
+    fireEvent.click(windowSelect);
+    const options = await screen.findAllByRole("option");
+    expect(options).toHaveLength(2);
   });
 
   it("explains host-bound screen, font and cross-system limits in place", async () => {
@@ -486,8 +491,8 @@ describe("删除档案（PRD-FR-004 / 057）", () => {
     const confirm = Array.from(dialog.querySelectorAll("button")).find((button) =>
       /删除/.test(button.textContent ?? ""),
     );
-    expect(confirm).toBeDefined();
-    fireEvent.click(confirm!);
+    if (!confirm) throw new Error("the confirm button is missing from the dialog");
+    fireEvent.click(confirm);
 
     await waitFor(() => expect(callsTo(mock, "profiles_delete")).toBe(1));
   });

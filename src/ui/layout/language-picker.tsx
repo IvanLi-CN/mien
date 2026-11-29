@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { Select } from "../components/select";
 
 /** 支持的语言；顺序即选择器里的顺序。 */
 export const LANGUAGES = ["zh-CN", "en"] as const;
@@ -27,23 +28,22 @@ export function LanguagePicker() {
   const current = i18n.language;
 
   return (
-    <label className="flex items-center gap-2 text-xs sm:ml-auto">
+    <div className="flex items-center gap-2 text-xs sm:ml-auto">
       <span className="text-muted-foreground">{t("language.label")}</span>
-      <select
-        className="max-w-[8rem] rounded border border-border bg-transparent px-2 py-1 text-xs"
-        value={current}
-        onChange={(event) => {
-          const next = event.target.value as Language;
+      <Select
+        ariaLabel={t("language.label")}
+        className="select--compact"
+        onChange={(value) => {
+          const next = value as Language;
           void i18n.changeLanguage(next);
           rememberLanguage(window.localStorage, next);
         }}
-      >
-        {LANGUAGES.map((language) => (
-          <option key={language} value={language}>
-            {t(`language.${language}`)}
-          </option>
-        ))}
-      </select>
-    </label>
+        options={LANGUAGES.map((language) => ({
+          value: language,
+          label: t(`language.${language}`),
+        }))}
+        value={current}
+      />
+    </div>
   );
 }

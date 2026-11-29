@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
+import { Select } from "../../components/select";
 import { useTransport } from "../../transport/context";
 import type { Capabilities } from "../profiles/capabilities";
 import { platformCapabilities, platformsFor, windowSizesFor } from "../profiles/capabilities";
@@ -237,25 +238,21 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
           </p>
         )}
         <div className="form-grid form-grid--three">
-          <label className="field">
+          <div className="field">
             <span>{t("label.platform")}</span>
-            <select
-              value={platform}
-              onChange={(event) =>
-                updateFingerprint(
-                  "platform",
-                  event.target.value as ProfileInput["fingerprint"]["platform"],
-                )
+            <Select
+              ariaLabel={t("label.platform")}
+              onChange={(value) =>
+                updateFingerprint("platform", value as ProfileInput["fingerprint"]["platform"])
               }
-            >
-              {platforms.map((entry) => (
-                <option key={entry} value={entry}>
-                  {t(`platform.${entry}`)}
-                </option>
-              ))}
-            </select>
+              options={platforms.map((entry) => ({
+                value: entry,
+                label: t(`platform.${entry}`),
+              }))}
+              value={platform}
+            />
             <small>{t("limitNote.crossSystem")}</small>
-          </label>
+          </div>
           <label className="field">
             <span>{t("label.platformVersion")}</span>
             <input
@@ -266,22 +263,17 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
           {/* 品牌只在清单声明了候选值时才是选择器；否则内核接受参数但没有
               验证过的取值，展示成下拉框等于暗示支持。 */}
           {capability && capability.brands.length > 0 && (
-            <label className="field">
+            <div className="field">
               <span>{t("label.brand")}</span>
-              <select
-                value={values.fingerprint.brand}
-                onChange={(event) =>
-                  updateFingerprint(
-                    "brand",
-                    event.target.value as ProfileInput["fingerprint"]["brand"],
-                  )
+              <Select
+                ariaLabel={t("label.brand")}
+                onChange={(value) =>
+                  updateFingerprint("brand", value as ProfileInput["fingerprint"]["brand"])
                 }
-              >
-                {capability.brands.map((brand) => (
-                  <option key={brand}>{brand}</option>
-                ))}
-              </select>
-            </label>
+                options={capability.brands.map((brand) => ({ value: brand, label: brand }))}
+                value={values.fingerprint.brand}
+              />
+            </div>
           )}
           <label className="field">
             <span>{t("label.brandVersion")}</span>
@@ -291,22 +283,19 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
             />
           </label>
           {capability && capability.hardwareConcurrency.length > 0 && (
-            <label className="field">
+            <div className="field">
               <span>{t("label.cores")}</span>
-              <select
+              <Select
+                ariaLabel={t("label.cores")}
+                onChange={(value) => updateFingerprint("hardware_concurrency", Number(value))}
+                options={capability.hardwareConcurrency.map((cores) => ({
+                  value: String(cores),
+                  label: String(cores),
+                }))}
                 value={String(values.fingerprint.hardware_concurrency)}
-                onChange={(event) =>
-                  updateFingerprint("hardware_concurrency", Number(event.target.value))
-                }
-              >
-                {capability.hardwareConcurrency.map((cores) => (
-                  <option key={cores} value={cores}>
-                    {cores}
-                  </option>
-                ))}
-              </select>
+              />
               <small>{t("hint.capabilitySource")}</small>
-            </label>
+            </div>
           )}
           <label className="field">
             <span>{t("label.languages")}</span>
@@ -332,36 +321,37 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
             <small>{t("limitNote.timezone")}</small>
           </label>
           {windowSizes.length > 0 ? (
-            <label className="field">
+            <div className="field">
               <span>{t("label.window")}</span>
-              <select
+              <Select
+                ariaLabel={t("label.window")}
+                onChange={(value) => {
+                  const [width, height] = value.split(",").map(Number);
+                  updateWindow("width", width ?? 0);
+                  updateWindow("height", height ?? 0);
+                }}
+                options={[
+                  ...(windowDeclared
+                    ? []
+                    : [
+                        {
+                          value: "",
+                          label: `${values.fingerprint.window.width}×${values.fingerprint.window.height}`,
+                        },
+                      ]),
+                  ...windowSizes.map((size) => ({
+                    value: `${size.width},${size.height}`,
+                    label: `${size.width}×${size.height}`,
+                  })),
+                ]}
                 value={
                   windowDeclared
                     ? `${values.fingerprint.window.width},${values.fingerprint.window.height}`
                     : ""
                 }
-                onChange={(event) => {
-                  const [width, height] = event.target.value.split(",").map(Number);
-                  updateWindow("width", width ?? 0);
-                  updateWindow("height", height ?? 0);
-                }}
-              >
-                {!windowDeclared && (
-                  <option value="">
-                    {values.fingerprint.window.width}×{values.fingerprint.window.height}
-                  </option>
-                )}
-                {windowSizes.map((size) => (
-                  <option
-                    key={`${size.width}x${size.height}`}
-                    value={`${size.width},${size.height}`}
-                  >
-                    {size.width}×{size.height}
-                  </option>
-                ))}
-              </select>
+              />
               <small>{t("limitNote.screen")}</small>
-            </label>
+            </div>
           ) : (
             <div className="field-note">
               <strong>{t("label.window")}</strong>
