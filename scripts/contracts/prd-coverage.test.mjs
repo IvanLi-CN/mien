@@ -9,7 +9,14 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { audit, evidencePaths, ledgerRows, prdIds } from "./prd-coverage.mjs";
+import {
+  audit,
+  evidencePaths,
+  isExecutableEvidence,
+  isTestEvidence,
+  ledgerRows,
+  prdIds,
+} from "./prd-coverage.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
@@ -97,4 +104,50 @@ test("表格行解析只接受四列布局", () => {
 
 test("证据里的反引号路径被逐个抽出", () => {
   assert.deepEqual(evidencePaths("`a`, `b`, none"), ["a", "b"]);
+});
+
+test("只有文档的 done 被拒绝", () => {
+  const docOnly = `${ledger}
+| PRD-FR-002 | done | \`docs/RELEASE.md\` | — |
+`;
+  const { errors } = audit(prd, docOnly, allExist);
+  assert.ok(
+    errors.some((error) => error.includes("are all documentation")),
+    errors.join("; "),
+  );
+});
+
+test("只有源码、没有测试的 done 被拒绝", () => {
+  const sourceOnly = `${ledger}
+| PRD-FR-002 | done | \`crates/mien-core/src/fingerprint/spec.rs\` | — |
+`;
+  const { errors } = audit(prd, sourceOnly, allExist, () => "");
+  assert.ok(
+    errors.some((error) => error.includes("needs a test that runs it")),
+    errors.join("; "),
+  );
+});
+
+test("指向 tests/ 目录算测试证据", () => {
+  assert.equal(isTestEvidence("crates/mien-core/tests/slice_e2e.rs"), true);
+  assert.equal(isTestEvidence("src/ui/pages/x/__tests__/a.tsx"), true);
+  assert.equal(isTestEvidence("src/ui/i18n.test.mjs"), true);
+});
+
+test("源文件只有在含内联测试时才算测试证据", () => {
+  const withTests = "#[cfg(test)]\nmod tests {\n  #[test]\n  fn a() {}\n}";
+  const without = "pub fn a() {}";
+  assert.equal(
+    isTestEvidence("crates/x/src/lib.rs", () => withTests),
+    true,
+  );
+  assert.equal(
+    isTestEvidence("crates/x/src/lib.rs", () => without),
+    false,
+  );
+});
+
+test("Markdown 永远不算可执行证据", () => {
+  assert.equal(isExecutableEvidence("docs/BACKUP-RESTORE.md"), false);
+  assert.equal(isExecutableEvidence("crates/x/tests/a.rs"), true);
 });

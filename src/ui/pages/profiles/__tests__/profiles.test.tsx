@@ -390,3 +390,79 @@ describe("profile card delete re-entrancy", () => {
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   });
 });
+
+describe("删除档案（PRD-FR-004 / 057）", () => {
+  const profile = (overrides: Partial<Profile> = {}): Profile =>
+    ({
+      id: "01M8JTESTPROFILE0000000000",
+      name: "deletable",
+      status: "active",
+      mode: "headful",
+      isolation: "unknown",
+      direct: true,
+      proxy_id: null,
+      group_id: null,
+      tags: [],
+      automation_api: false,
+      kernel_version: "148.0.7778.215",
+      fingerprint: {
+        schema_version: 1,
+        seed: 42,
+        platform: "macos",
+        platform_version: "14.5",
+        brand: "Edge",
+        brand_version: "148.0.0.0",
+        hardware_concurrency: 12,
+        languages: ["en-US"],
+        timezone: "America/Los_Angeles",
+        window: { width: 1280, height: 720 },
+        webrtc: { disable_non_proxied_udp: true },
+        network: { doh_mode: "disabled", ipv6_mode: "block" },
+      },
+      limitations: [],
+      runtime: null,
+      ...overrides,
+    }) as Profile;
+
+  it("要求二次确认，并说明数据目录会进回收站", async () => {
+    const { mock, command } = createCommandMock(async () => profile());
+    render(
+      <MemoryRouter>
+        <TransportProvider value={createTransport(command)}>
+          <ProfileCard profile={profile()} />
+        </TransportProvider>
+      </MemoryRouter>,
+    );
+
+    // 第一次点击只打开对话框，不调用命令。
+    fireEvent.click(screen.getByRole("button", { name: /删除/ }));
+    expect(callsTo(mock, "profiles_delete")).toBe(0);
+
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toBeInTheDocument();
+    // 确认文案必须说清后果，而不只是"确定吗"。
+    expect(dialog.textContent).toContain("回收站");
+    expect(dialog.textContent).toMatch(/恢复/);
+  });
+
+  it("确认后才调用 profiles_delete", async () => {
+    const { mock, command } = createCommandMock(async () => profile({ status: "deleted" }));
+    render(
+      <MemoryRouter>
+        <TransportProvider value={createTransport(command)}>
+          <ProfileCard profile={profile()} />
+        </TransportProvider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /删除/ }));
+    const dialog = screen.getByRole("alertdialog");
+    const confirm = Array.from(dialog.querySelectorAll("button")).find((button) =>
+      /删除/.test(button.textContent ?? ""),
+    );
+    expect(confirm).toBeDefined();
+    fireEvent.click(confirm!);
+
+    await waitFor(() => expect(callsTo(mock, "profiles_delete")).toBe(1));
+  });
+});

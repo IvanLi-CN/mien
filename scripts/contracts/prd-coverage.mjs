@@ -56,11 +56,41 @@ export function isExecutableEvidence(relative) {
   return /\.(rs|mjs|cjs|js|ts|tsx|py|sh|json|ya?ml)$/.test(relative) && !relative.endsWith(".md");
 }
 
+/**
+ * 测试证据：一个会被测试运行器执行的文件。
+ *
+ * 源码不算。`spec.rs` 里有一段逻辑，只说明代码存在，不说明它按预期工作。
+ * 这条规则把"证据指向实现"和"证据指向验证"区分开——前者是最初的一批台账
+ * 条目的写法，检查器全数放过了。
+ */
+export function isTestEvidence(relative, readFile = null) {
+  if (
+    /(^|\/)tests?\//.test(relative) ||
+    /(^|\/)__tests__\//.test(relative) ||
+    /\.(test|spec)\.(mjs|cjs|js|ts|tsx)$/.test(relative) ||
+    /_test\.(rs|py)$/.test(relative) ||
+    /(^|\/)test_[^/]+\.(rs|py)$/.test(relative)
+  ) {
+    return true;
+  }
+  // Rust 的单元测试常写在被测文件底部的 `mod tests` 里。只按路径判断会把
+  // "有内联测试的实现文件"误报成"没有测试"。
+  if (readFile && /\.rs$/.test(relative)) {
+    try {
+      return /#\[(test|tokio::test)\]/.test(readFile(relative));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 /** 校验台账；返回 `{ errors, counts }`。 */
 export function audit(
   prd,
   ledger,
   fileExists = (relative) => existsSync(path.join(ROOT, relative)),
+  readEvidence = (relative) => readFileSync(path.join(ROOT, relative), "utf8"),
 ) {
   const errors = [];
   const expected = prdIds(prd);
@@ -95,6 +125,11 @@ export function audit(
       if (paths.length > 0 && !paths.some(isExecutableEvidence)) {
         errors.push(
           `${row.id}: status done needs at least one executable evidence (test or script); ${paths.join(", ")} are all documentation`,
+        );
+      }
+      if (paths.length > 0 && !paths.some((p) => isTestEvidence(p, readEvidence))) {
+        errors.push(
+          `${row.id}: status done needs a test that runs it, not only ${paths.join(", ")}`,
         );
       }
     }

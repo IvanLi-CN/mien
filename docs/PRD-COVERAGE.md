@@ -26,15 +26,15 @@
 
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
-| PRD-FR-007 | done | `src/ui/pages/profile-edit/profile-form.tsx`, `crates/mien-core/src/fingerprint/spec.rs` | — |
-| PRD-FR-008 | done | `crates/mien-core/src/fingerprint/spec.rs` | — |
-| PRD-FR-009 | done | `crates/mien-core/src/fingerprint/spec.rs` | — |
-| PRD-FR-010 | done | `crates/mien-core/src/fingerprint/spec.rs` | — |
-| PRD-FR-011 | done | `crates/mien-core/src/fingerprint/spec.rs`, `crates/mien-core/tests/fingerprint_consistency.rs` | — |
+| PRD-FR-007 | done | `src/ui/pages/profiles/__tests__/profiles.test.tsx`, `src/ui/pages/profile-edit/profile-form.tsx` | — |
+| PRD-FR-008 | done | `crates/mien-core/tests/fingerprint_consistency.rs`, `crates/mien-core/src/fingerprint/spec.rs` | — |
+| PRD-FR-009 | done | `crates/mien-core/tests/fingerprint_consistency.rs`, `crates/mien-core/src/fingerprint/spec.rs` | — |
+| PRD-FR-010 | done | `crates/mien-core/tests/fingerprint_consistency.rs`, `crates/mien-core/src/fingerprint/spec.rs` | — |
+| PRD-FR-011 | done | `crates/mien-core/tests/fingerprint_consistency.rs` | — |
 | PRD-FR-012 | done | `src-tauri/src/commands.rs`, `src/ui/pages/profile-edit/profile-form.tsx` | — |
-| PRD-FR-013 | done | `crates/mien-core/src/fingerprint/spec.rs` | — |
-| PRD-FR-014 | done | `crates/mien-core/src/fingerprint/spec.rs` | — |
-| PRD-FR-015 | done | `src/ui/pages/profile-edit/profile-form.tsx`, `docs/KNOWN-LIMITATIONS.md` | — |
+| PRD-FR-013 | done | `crates/mien-core/tests/fingerprint_consistency.rs`, `crates/mien-core/src/fingerprint/spec.rs` | — |
+| PRD-FR-014 | done | `crates/mien-core/tests/fingerprint_consistency.rs`, `crates/mien-core/src/fingerprint/spec.rs` | — |
+| PRD-FR-015 | done | `src/ui/pages/profiles/__tests__/profiles.test.tsx`, `docs/KNOWN-LIMITATIONS.md` | — |
 
 ## 代理与网络
 
@@ -57,7 +57,7 @@
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
 | PRD-FR-024 | done | `crates/mien-core/src/runtime/supervisor.rs`, `src-tauri/tests/command_acceptance.rs` | — |
-| PRD-FR-025 | done | `crates/mien-core/src/runtime/state.rs` | — |
+| PRD-FR-025 | done | `crates/mien-core/tests/mode_matrix.rs`, `crates/mien-core/src/runtime/state.rs` | — |
 | PRD-FR-026 | done | `crates/mien-core/src/runtime/supervisor.rs`, `crates/mien-core/tests/reconcile.rs` | — |
 | PRD-FR-027 | done | `crates/mien-core/src/runtime/supervisor.rs` | — |
 | PRD-FR-028 | done | `crates/mien-core/src/runtime/supervisor.rs`, `crates/mien-core/tests/reconcile.rs` | — |
@@ -70,24 +70,24 @@
 
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
-| PRD-FR-033 | done | `docs/acceptance/docker.md`, `deploy/docker/build.sh` | — |
-| PRD-FR-034 | done | `docs/acceptance/docker.md`, `deploy/docker/entrypoint.sh` | — |
+| PRD-FR-033 | done | `crates/mien-core/tests/container_contract.rs`, `docs/acceptance/docker.md` | — |
+| PRD-FR-034 | done | `crates/mien-core/tests/container_contract.rs`, `docs/acceptance/docker.md` | — |
 | PRD-FR-035 | done | `crates/mien-server/src/profiles/viewer.rs`, `crates/mien-server/tests/viewer.rs` | — |
 | PRD-FR-036 | done | `crates/mien-core/src/fingerprint/spec.rs`, `crates/mien-core/tests/runtime_integration.rs` | — |
-| PRD-FR-037 | done | `scripts/release/release-notes.mjs`, `scripts/release/release-notes.test.mjs` | — |
-| PRD-FR-068 | done | `crates/mien-core/src/fingerprint/capability.rs` | — |
+| PRD-FR-037 | done | `scripts/release/release-notes.test.mjs` | — |
+| PRD-FR-068 | done | `crates/mien-core/tests/mode_matrix.rs`, `crates/mien-core/src/fingerprint/capability.rs` | — |
 
 ## 控制面与自动化
 
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
 | PRD-FR-038 | done | `crates/mien-server/src/auth/mod.rs`, `crates/mien-server/src/tokens/mod.rs` | — |
-| PRD-FR-039 | done | `crates/mien-server/src/routes.rs`, `docs/contracts/openapi.yaml` | — |
-| PRD-FR-040 | done | `src-tauri/src/state.rs` | — |
-| PRD-FR-041 | done | `crates/mien-server/src/lib.rs` | — |
-| PRD-FR-042 | done | `crates/mien-server/src/lib.rs` | — |
+| PRD-FR-039 | done | `crates/mien-server/tests/http.rs`, `docs/contracts/openapi.yaml` | — |
+| PRD-FR-040 | done | `src-tauri/tests/command_acceptance.rs`, `src-tauri/src/state.rs` | — |
+| PRD-FR-041 | done | `crates/mien-server/tests/http.rs` | — |
+| PRD-FR-042 | done | `crates/mien-server/tests/http.rs` | — |
 | PRD-FR-043 | done | `crates/mien-core/src/error.rs`, `docs/ERROR-CODES.md` | — |
-| PRD-FR-044 | done | `crates/mien-server/src/audit.rs` | — |
+| PRD-FR-044 | done | `crates/mien-server/tests/audit_api.rs` | — |
 | PRD-FR-064 | done | `src/ui/transport/tauri-transport.ts`, `src-tauri/tests/ipc.rs` | — |
 
 ## 导入导出与备份
@@ -105,18 +105,18 @@
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
 | PRD-FR-060 | done | `src-tauri/src/commands.rs`, `crates/mien-core/tests/share_link.rs` | — |
-| PRD-FR-061 | done | `crates/mien-core/src/storage/proxy.rs`, `docs/contracts/proxy-engine-manifest.schema.json` | — |
-| PRD-FR-062 | done | `crates/mien-core/src/proxy/gateway.rs`, `docs/contracts/manifests` | — |
+| PRD-FR-061 | done | `crates/mien-core/tests/proxy_storage.rs`, `crates/mien-core/src/storage/proxy.rs` | — |
+| PRD-FR-062 | done | `crates/mien-core/tests/slice_e2e.rs` | — |
 | PRD-FR-063 | done | `crates/mien-core/src/proxy/gateway.rs`, `crates/mien-core/tests/proxy_e2e.rs` | — |
 
 ## 内核与协议引擎管理
 
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
-| PRD-FR-050 | done | `crates/mien-core/src/kernel/installs.rs`, `src-tauri/src/state.rs` | — |
-| PRD-FR-051 | done | `crates/mien-core/src/fingerprint/capability.rs`, `docs/contracts/manifests` | — |
+| PRD-FR-050 | done | `crates/mien-core/src/kernel/installs.rs`, `src-tauri/tests/command_acceptance.rs` | — |
+| PRD-FR-051 | done | `crates/mien-core/tests/fingerprint_consistency.rs`, `crates/mien-core/src/fingerprint/capability.rs` | — |
 | PRD-FR-052 | done | `src-tauri/src/state.rs`, `src-tauri/tests/command_acceptance.rs` | — |
-| PRD-FR-053 | done | `crates/mien-core/src/kernel/admission.rs`, `src-tauri/src/commands.rs` | — |
+| PRD-FR-053 | done | `crates/mien-core/src/kernel/admission.rs`, `src-tauri/tests/command_acceptance.rs` | — |
 | PRD-FR-054 | done | `crates/mien-core/src/kernel/installs.rs` | — |
 
 ## 体验与可访问性
@@ -124,10 +124,10 @@
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
 | PRD-FR-055 | done | `src/ui/i18n.ts`, `src/ui/layout/language-picker.tsx`, `src/ui/i18n.test.mjs` | — |
-| PRD-FR-056 | done | `src/ui/pages/profiles.tsx`, `src/ui/pages/profiles/profile-card.tsx` | — |
-| PRD-FR-057 | done | `src/ui/pages/profiles/profile-card.tsx` | — |
-| PRD-FR-058 | done | `src/ui/pages/profiles.tsx`, `src/ui/layout/app-layout.tsx` | — |
-| PRD-FR-059 | done | `scripts/release/release-notes.mjs`, `scripts/release/release-notes.test.mjs` | — |
+| PRD-FR-056 | done | `src/ui/pages/profiles/__tests__/profiles.test.tsx`, `src/ui/pages/profiles.tsx` | — |
+| PRD-FR-057 | done | `src/ui/pages/profiles/__tests__/profiles.test.tsx`, `src/ui/pages/profiles/profile-card.tsx` | — |
+| PRD-FR-058 | done | `src/ui/routes.test.tsx`, `src/ui/pages/profiles.tsx` | — |
+| PRD-FR-059 | done | `scripts/release/release-notes.test.mjs` | — |
 
 ## 统计
 
