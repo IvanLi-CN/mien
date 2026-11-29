@@ -13,7 +13,9 @@ tauri-build = { version = "2", features = [] }
 mien-core = { path = "../crates/mien-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = [] }
+# `custom-protocol` 让非 dev 构建嵌入 `frontendDist`，用 `tauri://` 提供页面。
+# 缺失时 release 二进制仍请求 `devUrl`，没有 dev server 就是白屏。
+tauri = { version = "2", features = ["custom-protocol"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

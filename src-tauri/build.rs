@@ -4,6 +4,9 @@
 //! `capabilities/default.json` 引用；未登记的命令在 IPC 层被拒绝。
 
 fn main() {
+    // `generate_context!` 在编译期读取 `frontendDist`；不登记为依赖时，改了前端
+    // 再 `cargo build` 会得到“无变化”，运行的应用仍加载旧页面。
+    println!("cargo:rerun-if-changed=../dist");
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "app_info",
