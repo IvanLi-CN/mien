@@ -33,6 +33,11 @@ enum Command {
         #[arg(long)]
         skip_host: bool,
     },
+    /// 构建可分发的桌面宿主：先产出前端 `dist/`，再带 `bundle` 编译。
+    ///
+    /// `bundle` 让 tauri 嵌入 `frontendDist`；开发构建（`cargo run`）不带它，
+    /// 因此仍从 `devUrl` 加载并支持热更新。
+    DesktopBuild,
     /// 对临时库执行全部迁移。
     Migrate {
         /// 目标库；省略则新建临时库并在结束后删除。
@@ -77,6 +82,7 @@ fn main() -> anyhow::Result<()> {
         .map(Ok)
         .unwrap_or_else(repo_root)?;
     match Cli::parse().command {
+        Command::DesktopBuild => check::desktop_build(&root),
         Command::Check { skip_host } => check::run(&root, skip_host),
         Command::Migrate { database } => migrate::run(&root, database.as_deref()),
         Command::Contracts => contracts::run(&root),

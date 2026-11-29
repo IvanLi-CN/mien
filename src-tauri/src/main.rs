@@ -7,6 +7,13 @@
 // 发布构建后不弹出 Windows 控制台窗口。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// 优化构建必须带 `bundle`，否则 Tauri 仍去请求 `devUrl`，产物在无 dev server 的
+// 机器上是白屏。开发构建不带该 feature，从 Vite 加载并保留热更新。
+#[cfg(all(not(debug_assertions), not(feature = "bundle")))]
+compile_error!(
+    "release builds require --features bundle (embeds frontendDist); without it the window is blank"
+);
+
 mod commands;
 mod state;
 

@@ -123,3 +123,28 @@ fn web(root: &Path) -> anyhow::Result<()> {
     run_step(root, "bun", &["run", "test"])?;
     run_step(root, "bun", &["run", "build"])
 }
+
+/// 构建可分发的桌面宿主。
+///
+/// 先产出 `dist/`（`bundle` 会让 tauri 把它嵌进二进制），再带 `bundle` 编译。
+/// 开发构建不带该 feature，从 `devUrl` 加载，因此热更新仍然可用；漏掉 `bundle`
+/// 的发布构建在 `src-tauri/src/main.rs` 里有编译期守卫，会直接编不过。
+pub fn desktop_build(root: &Path) -> anyhow::Result<()> {
+    if !root.join("node_modules").is_dir() {
+        anyhow::bail!("缺少 node_modules，先执行 bun install");
+    }
+    run_step(root, "bun", &["run", "build"])?;
+    run_step(
+        root,
+        "cargo",
+        &[
+            "build",
+            "--release",
+            "--manifest-path",
+            "src-tauri/Cargo.toml",
+            "--locked",
+            "--features",
+            "bundle",
+        ],
+    )
+}

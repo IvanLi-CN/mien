@@ -13,14 +13,18 @@ tauri-build = { version = "2", features = [] }
 mien-core = { path = "../crates/mien-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# 嵌入 `frontendDist` 并通过 `tauri://` 提供页面。tauri 的 build script 用
-# `dev = !custom-protocol` 决定加载哪一侧，所以这里默认启用就等于让每次
-# `cargo build` 都跑嵌入资源；缺失时二进制仍请求 `devUrl`，没有 dev server
-# 就是白屏。本仓库没有 `tauri dev` 工作流（不依赖热更新），故不设
-# debug/release 分流。
-tauri = { version = "2", features = ["custom-protocol"] }
+# tauri 的 build script 用 `dev = !custom-protocol` 选择页面来源：启用时嵌入
+# `frontendDist` 走 `tauri://`，否则请求 `devUrl`（Vite，热更新）。因此该 feature
+# 不能默认开启，否则 debug 构建也失去热更新。默认关闭 -> `cargo run` 连 Vite；
+# 发布构建必须显式 `--features bundle`（`src/main.rs` 有编译期守卫，漏掉即编不过）。
+tauri = { version = "2", features = [] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[features]
+# 发布构建开关：把 `frontendDist` 嵌入二进制，经 `tauri://` 提供页面。
+# 开发构建保持关闭，这样 `cargo run` 仍从 `devUrl`(Vite) 加载并支持热更新。
+bundle = ["tauri/custom-protocol"]
 
 [dev-dependencies]
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate"] }
