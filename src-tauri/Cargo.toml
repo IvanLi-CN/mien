@@ -13,8 +13,11 @@ tauri-build = { version = "2", features = [] }
 mien-core = { path = "../crates/mien-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# `custom-protocol` 让非 dev 构建嵌入 `frontendDist`，用 `tauri://` 提供页面。
-# 缺失时 release 二进制仍请求 `devUrl`，没有 dev server 就是白屏。
+# 嵌入 `frontendDist` 并通过 `tauri://` 提供页面。tauri 的 build script 用
+# `dev = !custom-protocol` 决定加载哪一侧，所以这里默认启用就等于让每次
+# `cargo build` 都跑嵌入资源；缺失时二进制仍请求 `devUrl`，没有 dev server
+# 就是白屏。本仓库没有 `tauri dev` 工作流（不依赖热更新），故不设
+# debug/release 分流。
 tauri = { version = "2", features = ["custom-protocol"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
