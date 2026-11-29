@@ -70,6 +70,34 @@ export function ProfilesPage() {
     };
   }, [transport, filters, t]);
 
+  // 运行状态可能在 Mien 之外改变（用户 Cmd+Q 关掉浏览器、内核崩溃）。列表与
+  // Live sessions 都读 `profiles_list` 的快照，所以有活动运行时就要重新拉取；
+  // 全部落到终态后停止轮询。`loadedAt` 不变，避免重建卡片、丢掉局部状态。
+  const anyActive = profiles.some(
+    (profile) =>
+      profile.runtime !== undefined &&
+      profile.runtime !== null &&
+      !["stopped", "crashed", "failed"].includes(profile.runtime.state),
+  );
+  useEffect(() => {
+    if (!transport || !anyActive) return;
+    const timer = window.setInterval(() => {
+      transport
+        .command<{ items: Profile[]; nextCursor?: string | null }>(
+          "profiles_list",
+          filterArgs(filters, PAGE_LIMIT),
+        )
+        .then((result) => {
+          setProfiles(result.items);
+          setNextCursor(result.nextCursor ?? null);
+        })
+        .catch(() => {
+          // 轮询失败不覆盖已有列表；下一次 tick 继续尝试。
+        });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [transport, filters, anyActive]);
+
   const loadMore = async () => {
     if (!transport || !nextCursor || loadingMore) return;
     setLoadingMore(true);

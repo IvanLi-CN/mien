@@ -130,6 +130,20 @@ export function ProfileCard({
     };
   }, [refresh]);
 
+  // 浏览器可能在 Mien 之外被关掉（Cmd+Q、崩溃）。后端不推送运行时事件，
+  // 只有启动/停止由本卡片发起时才会主动刷新；其余情况靠这个轮询发现变化，
+  // 一旦落到终态就停，避免空转。
+  useEffect(() => {
+    const observed = status?.state ?? profileState(profile);
+    if (observed === "stopped" || observed === "crashed" || observed === "failed") {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void refresh();
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [refresh, status?.state, profile]);
+
   const state = status?.state ?? profileState(profile);
   const isolation = status?.isolation ?? profile.isolation;
   const running = state === "running";
