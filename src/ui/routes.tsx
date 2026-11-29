@@ -1,4 +1,4 @@
-import { createHashRouter, Navigate } from "react-router";
+import { createBrowserRouter, Navigate } from "react-router";
 import { AppLayout } from "./layout/app-layout";
 import { ActivityPage } from "./pages/activity";
 import { KernelsPage } from "./pages/kernels";
@@ -36,10 +36,7 @@ export const UI_SURFACE_API_PREFIXES = {
   "/settings": "/api/v1/auth",
 } as const;
 
-// Tauri 用 `tauri://localhost` 加载页面，没有真实的 URL 路径。`browser` 路由在
-// 这种自定义协议下匹配不到任何位置，整页空白；hash 路由把位置放在 `#` 后面，
-// 与协议无关。
-export const routes = createHashRouter([
+export const routes = createBrowserRouter([
   {
     path: "/",
     element: <AppLayout />,
