@@ -149,9 +149,9 @@
 
 ### REQ-RUNTIME-021
 
-- The system MUST treat a kernel process that exited with status 0 as the user closing the window, and MUST NOT restart it; only non-zero exits and signal terminations may enter the bounded restart ladder.
-- Inputs: 内核退出状态（`ExitStatus::code()`）、`stop_requested` 标记、重启策略。
-- Outputs: `Some(0)` 且未请求停止时，运行时经 `stopping` 落到 `stopped`，释放准入配额，不再安排重启，事件流不出现额外 `runtime.starting`；`None`（信号）或非零码在策略允许时按 `1s/2s/4s/8s` 阶梯重启，耗尽后写 `failed`。判定必须同时覆盖监视循环的 `running` 与 `stopping` 两个分支，二者结论一致。
+- The system MUST treat a kernel that the user closed as stopped, both when the process exits with status 0 and when it survives with no window left, and MUST NOT restart it; only non-zero exits and signal terminations may enter the bounded restart ladder.
+- Inputs: 内核退出状态（`ExitStatus::code()`）、`stop_requested` 标记、重启策略、进程组内的渲染进程数量。
+- Outputs: `Some(0)` 且未请求停止时，运行时经 `stopping` 落到 `stopped`，释放准入配额，不再安排重启，事件流不出现额外 `runtime.starting`。macOS 上关闭最后一个窗口不会结束 Chromium 主进程，因此系统还必须观察进程组：只有在**曾经观察到渲染进程**之后又归零，才判定为用户关窗并主动结束运行时；从未出现过渲染进程的内核（脚本替身、启动失败）不得被这一判据误判。`None`（信号）或非零码在策略允许时按 `1s/2s/4s/8s` 阶梯重启，耗尽后写 `failed`。退出判定必须同时覆盖监视循环的 `running` 与 `stopping` 两个分支，二者结论一致。
 
 ## Verification
 
@@ -277,9 +277,9 @@
 
 ### VER-RUNTIME-021
 
-- Method: 以立即 `exit 0` 的脚本内核与真实 Chromium（经 CDP `Browser.close`）各运行一次，观察终态与 `runtime.starting` 事件总数；再以 `exit 3` 与非零退出验证崩溃阶梯仍生效。
+- Method: 以立即 `exit 0` 的脚本内核、真实 Chromium 的 `Browser.close`（退出应用）与 `Target.closeTarget`（只关窗口、主进程留下）各运行一次，观察终态、`runtime.starting` 事件总数与残留进程；再以 `exit 3` 验证崩溃阶梯仍生效。
 - covers: `REQ-RUNTIME-021`
-- Pass condition: 干净退出后状态为 `stopped`、`exit_code=Some(0)`、只出现一次 `runtime.starting`、无新进程；非零退出进入 `crashed` 并按策略重启；移除该判定后干净退出被误判为 `crashed` 且发生重启（测试必须能捕获此回归）。
+- Pass condition: 干净退出后状态为 `stopped`、`exit_code=Some(0)`、只出现一次 `runtime.starting`、无新进程；关闭最后一个窗口后同样落到 `stopped`，主进程被回收；非零退出进入 `crashed` 并按策略重启；移除退出判定后干净退出被误判为 `crashed` 并重启，移除窗口判定后关窗仍停在 `running`（两个测试都必须能捕获各自的回归）。
 
 ## Related ADRs
 

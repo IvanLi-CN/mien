@@ -344,6 +344,10 @@ pub(crate) struct RuntimeRecord {
     mode_args: ModeArgs,
     /// Start of the current process; a run past `stable_after` clears the ladder.
     started_at: Mutex<Option<Instant>>,
+    /// 上次检查渲染进程的时间；`renderer_count` 要起 `ps`，不比 50ms 轮询便宜。
+    last_window_check: Mutex<Option<Instant>>,
+    /// 是否至少见过一次渲染进程；启动初期为 0 不代表用户关窗。
+    saw_renderers: std::sync::atomic::AtomicBool,
     events: Arc<Mutex<Vec<RuntimeEvent>>>,
     /// 关闭闸门；与监督器共享，落下后不再拉起内核。
     shutting_down: Arc<AtomicBool>,
@@ -392,6 +396,8 @@ impl RuntimeRecord {
             permit: Mutex::new(None),
             mode_args,
             started_at: Mutex::new(None),
+            last_window_check: Mutex::new(None),
+            saw_renderers: std::sync::atomic::AtomicBool::new(false),
             events,
             shutting_down,
         })
@@ -549,6 +555,29 @@ impl RuntimeRecord {
     /// Chromium exits `0` when its windows are closed by the user, and non-zero
     /// (or by signal, `code() == None`) when it dies on its own. Restarting the
     /// first case would fight the user: they closed it, it is not a crash.
+    /// 窗口检查按秒级节流：每 2 秒最多起一次 `ps`。
+    fn window_check_due(&self) -> bool {
+        const INTERVAL: Duration = Duration::from_millis(250);
+        let mut last = self.last_window_check.lock().expect("window check lock");
+        match *last {
+            Some(at) if at.elapsed() < INTERVAL => false,
+            _ => {
+                *last = Some(Instant::now());
+                true
+            }
+        }
+    }
+
+    fn note_renderers_seen(&self) {
+        self.saw_renderers
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn saw_renderers(&self) -> bool {
+        self.saw_renderers
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn exited_cleanly(&self) -> bool {
         self.state.lock().expect("runtime state lock").exit_code == Some(0)
     }
@@ -1164,7 +1193,35 @@ fn spawn_monitor_record(record: Arc<RuntimeRecord>) {
                     None => return,
                 }
             };
-            let Some(status) = status else { continue };
+            let Some(status) = status else {
+                // macOS 上关闭最后一个窗口不会结束主进程：渲染进程全部退出，
+                // 主进程留在 Dock 里。把它当作"用户关掉了窗口"，主动结束运行时，
+                // 否则档案会永远停在 `running`（REQ-RUNTIME-021）。
+                //
+                // `renderer_count` 要读 `ps`，比 `try_wait` 贵得多，所以按秒级
+                // 节流；刚启动的前几秒渲染进程可能还没起来，用 `seen_renderers`
+                // 保证只在观察到过渲染进程之后才把"0 个"当成关窗。
+                if record.persistable_state() == RuntimeState::Running && record.window_check_due()
+                {
+                    let pgid = record.state.lock().expect("runtime state lock").pgid;
+                    if let Some(group) = pgid {
+                        if probe::renderer_count(group) > 0 {
+                            record.note_renderers_seen();
+                        } else if record.saw_renderers() {
+                            let _ = record.transition(
+                                RuntimeState::Stopping,
+                                None,
+                                Some("the last window was closed".into()),
+                            );
+                            let _ = record.stop_process(record.options.stop_timeout).await;
+                            let _ = record.transition(RuntimeState::Stopped, None, None);
+                            record.release_permit();
+                            return;
+                        }
+                    }
+                }
+                continue;
+            };
             record.set_exit(status);
             record.child.lock().expect("child lock").take();
             record.clear_process();

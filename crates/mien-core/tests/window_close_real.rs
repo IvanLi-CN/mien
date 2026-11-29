@@ -105,6 +105,57 @@ async fn http_get(url: &str) -> Option<String> {
     }
 }
 
+/// 关闭唯一窗口（`Target.closeTarget`）：macOS 上主进程会留下，渲染进程退出。
+/// 这与点红色按钮等价，区别于 `Browser.close`（退出整个应用）。
+async fn close_last_window_through_cdp(port: u16) -> bool {
+    let Some(body) = http_get(&format!("http://127.0.0.1:{port}/json")).await else {
+        return false;
+    };
+    let Ok(targets) = serde_json::from_str::<serde_json::Value>(&body) else {
+        return false;
+    };
+    let Some(page_id) = targets.as_array().and_then(|list| {
+        list.iter().find_map(|target| {
+            (target.get("type").and_then(serde_json::Value::as_str) == Some("page"))
+                .then(|| target.get("id")?.as_str())
+                .flatten()
+        })
+    }) else {
+        return false;
+    };
+
+    let Some(version_body) = http_get(&format!("http://127.0.0.1:{port}/json/version")).await
+    else {
+        return false;
+    };
+    let Ok(version) = serde_json::from_str::<serde_json::Value>(&version_body) else {
+        return false;
+    };
+    let Some(url) = version
+        .get("webSocketDebuggerUrl")
+        .and_then(serde_json::Value::as_str)
+    else {
+        return false;
+    };
+    let Ok((mut stream, _)) = tokio_tungstenite::connect_async(url.to_owned()).await else {
+        return false;
+    };
+    let request = serde_json::json!({
+        "id": 1,
+        "method": "Target.closeTarget",
+        "params": { "targetId": page_id },
+    });
+    if stream
+        .send(Message::Text(request.to_string().into()))
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    let _ = stream.next().await;
+    true
+}
+
 /// 用 `Browser.close` 关闭浏览器：这正是用户关窗走的路径。
 async fn close_through_cdp(port: u16) -> bool {
     let Some(body) = http_get(&format!("http://127.0.0.1:{port}/json/version")).await else {
@@ -134,6 +185,54 @@ async fn close_through_cdp(port: u16) -> bool {
     true
 }
 
+/// 用户点红色按钮（关闭最后一个窗口）后，主进程在 macOS 上仍然存活；
+/// Mien 必须识别"没有渲染进程了"并结束运行时（REQ-RUNTIME-021）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_the_last_window_ends_the_runtime() {
+    let Some(binary) = kernel() else { return };
+    assert_eq!(std::env::consts::OS, "macos");
+    let root = std::env::temp_dir().join(format!("mien-window-last-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("root");
+    let supervisor = RuntimeSupervisor::new(&root);
+
+    let running = supervisor
+        .start(options(&binary, &root, "last"))
+        .await
+        .expect("real kernel start");
+    assert_eq!(running.state, RuntimeState::Running);
+    let port = running.cdp_port.expect("cdp port");
+    let pgid = running.pgid.expect("pgid");
+
+    // 关闭唯一窗口：主进程留下，渲染进程退出。
+    assert!(
+        close_last_window_through_cdp(port).await,
+        "Target.closeTarget was not delivered"
+    );
+
+    // 运行时要先停机再落终态，给足关闭窗口。
+    wait_until(|| {
+        supervisor
+            .state("last")
+            .is_some_and(|snapshot| snapshot.state == RuntimeState::Stopped)
+    })
+    .await;
+
+    let after = supervisor.state("last").expect("snapshot");
+    eprintln!(
+        "last-window: state={:?} exit={:?} error={:?}",
+        after.state, after.exit_code, after.error_code
+    );
+    assert_eq!(
+        after.state,
+        RuntimeState::Stopped,
+        "closing the last window must end the runtime, not leave it running"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = pgid;
+}
+
 /// 关窗后必须是 `stopped`，且不得重开。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn closing_a_real_window_does_not_reopen_it() {
@@ -159,7 +258,7 @@ async fn closing_a_real_window_does_not_reopen_it() {
     wait_until(|| {
         supervisor
             .state("close")
-            .is_some_and(|snapshot| snapshot.state != RuntimeState::Running)
+            .is_some_and(|snapshot| snapshot.state == RuntimeState::Stopped)
     })
     .await;
 

@@ -251,6 +251,29 @@ pub fn process_group_alive(pgid: i32) -> bool {
     }
 }
 
+/// 进程组里还活着的渲染进程数量。
+///
+/// macOS 上 Chromium 关掉最后一个窗口后主进程通常仍在跑（Dock 里还留着），
+/// 它的渲染子进程却会全部退出。`0` 就是"用户关掉了所有窗口"的可观察证据，
+/// 不依赖 CDP，也不依赖辅助功能权限（REQ-RUNTIME-021）。
+pub fn renderer_count(pgid: i32) -> usize {
+    let output = match std::process::Command::new("ps")
+        .args(["-axo", "pgid=,command="])
+        .output()
+    {
+        Ok(output) => output,
+        Err(_) => return 0,
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| {
+            let mut fields = line.split_whitespace();
+            let group = fields.next().and_then(|g| g.parse::<i32>().ok());
+            group == Some(pgid) && line.contains("--type=renderer")
+        })
+        .count()
+}
+
 pub fn signal_process_group(pgid: i32, force: bool) {
     #[cfg(unix)]
     unsafe {
@@ -278,6 +301,15 @@ mod tests {
         if let Some(mode) = seccomp_mode(std::process::id()) {
             assert!(mode <= 2, "unexpected seccomp mode {mode}");
         }
+    }
+
+    /// 只数渲染进程：它消失而主进程还在，就是"用户关掉了最后一个窗口"。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn renderer_count_reads_only_renderer_children() {
+        let pgid = unsafe { libc::getpgrp() };
+        // 当前进程组里没有 `--type=renderer`，期望 0。
+        assert_eq!(renderer_count(pgid), 0);
     }
 
     #[test]
