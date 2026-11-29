@@ -363,6 +363,32 @@ describe("profile deletion confirmation (PRD-FR-004 / 057)", () => {
   });
 });
 
+describe("profile card follows state changes made outside the app", () => {
+  // 用户可能在 Mien 之外关掉浏览器（红色按钮 / Cmd+Q），后端不推送事件。
+  // 卡片必须自己再问一次，否则会一直停在「运行中」。
+  it("re-reads runtime_status while running and stops once terminal", async () => {
+    let state = "running";
+    const command = vi.fn(async (name: string) => {
+      if (name === "runtime_status") return { state, isolation: "enforced" };
+      return undefined;
+    });
+
+    renderCard(command as unknown as ControlTransport["command"]);
+    await waitFor(() => expect(callsTo(command, "runtime_status")).toBe(1));
+
+    // 外部关掉浏览器；轮询应在下一个周期看到 stopped。
+    state = "stopped";
+    await waitFor(() => expect(callsTo(command, "runtime_status")).toBeGreaterThan(1), {
+      timeout: 3000,
+    });
+
+    // 终态之后不再空转。
+    const settled = callsTo(command, "runtime_status");
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(callsTo(command, "runtime_status")).toBe(settled);
+  }, 10_000);
+});
+
 describe("profile card delete re-entrancy", () => {
   it("blocks a second delete while the first is still in flight", async () => {
     let resolveDelete: (() => void) | undefined;
