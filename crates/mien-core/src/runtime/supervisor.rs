@@ -52,6 +52,43 @@ pub const LAUNCHER_FLAGS: &[&str] = &[
     "--no-default-browser-check",
 ];
 
+/// 组装交给内核的完整参数表。
+///
+/// 调用方（档案 argv、清单）只能追加与指纹相关的开关；钥匙串与密码库两项
+/// 由这里独占决定，档案里出现的其它取值会被丢弃。宿主钥匙串一旦被访问会弹出
+/// `SecurityAgent` 并卡住启动，所以这条路径不允许任何回退（REQ-RUNTIME-020）。
+fn launcher_args(options: &RuntimeOptions, headless: bool) -> Vec<String> {
+    // 调用方不得自行决定钥匙串行为：先剔除，再由 LAUNCHER_FLAGS 统一补回。
+    let mut args: Vec<String> = options
+        .launch_args
+        .iter()
+        .filter(|arg| {
+            !arg.starts_with("--user-data-dir=")
+                && !arg.starts_with("--remote-debugging-port=")
+                && !arg.starts_with("--use-mock-keychain")
+                && !arg.starts_with("--password-store=")
+        })
+        .cloned()
+        .collect();
+    if headless && !args.iter().any(|arg| arg == HEADLESS_ARG) {
+        args.push(HEADLESS_ARG.to_owned());
+    }
+    args.push(format!(
+        "--user-data-dir={}",
+        options.data_dir.join("chrome").display()
+    ));
+    args.push(format!("--mien-runtime-id={}", options.runtime_id));
+    for flag in LAUNCHER_FLAGS {
+        if !args.iter().any(|arg| arg == flag) {
+            args.push((*flag).to_owned());
+        }
+    }
+    if options.automation_api {
+        args.push("--remote-debugging-port=0".into());
+    }
+    args
+}
+
 /// Host values the kernel may inherit, as fixed by `docs/SECURITY.md` §5.3.
 ///
 /// The kernel never inherits the server environment: it receives only these
@@ -674,29 +711,7 @@ impl RuntimeRecord {
         self.set_isolation(isolation);
 
         let mut command = Command::new(&options.binary);
-        let mut args = options.launch_args.clone();
-        args.retain(|arg| {
-            !arg.starts_with("--user-data-dir=") && !arg.starts_with("--remote-debugging-port=")
-        });
-        // The mode owns this one flag; a caller plan may already carry it.
-        if self.mode_args.headless && !args.iter().any(|arg| arg == HEADLESS_ARG) {
-            args.push(HEADLESS_ARG.to_owned());
-        }
-        args.push(format!(
-            "--user-data-dir={}",
-            options.data_dir.join("chrome").display()
-        ));
-        args.push(format!("--mien-runtime-id={}", options.runtime_id));
-        // Fresh profiles get the shared launcher flags; the profile's own argv
-        // may already carry one, so never duplicate them.
-        for flag in LAUNCHER_FLAGS {
-            if !args.iter().any(|arg| arg == flag) {
-                args.push((*flag).to_owned());
-            }
-        }
-        if options.automation_api {
-            args.push("--remote-debugging-port=0".into());
-        }
+        let args = launcher_args(options, self.mode_args.headless);
         command
             .args(args)
             .stdin(Stdio::null())
@@ -1239,6 +1254,45 @@ fn isolate_process(_: &mut Command) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 钥匙串必须被彻底隔离：任何一次启动都不得接触宿主登录钥匙串。
+    ///
+    /// 锁的是"不得回退"：把 `--use-mock-keychain` 换成真实钥匙串、或让它被
+    /// 档案 argv 覆盖，都必须在这里红。
+    #[test]
+    fn every_launch_blocks_the_host_keychain() {
+        let mut options = RuntimeOptions::new(
+            "rt-lock",
+            ProfileId::new(),
+            "/tmp/kernel",
+            "unused",
+            "/tmp/rt-lock",
+        );
+        // 档案 argv 试图覆盖成真实钥匙串：必须被拒绝，而不是被原样透传。
+        options.launch_args = vec!["--password-store=keychain".to_owned()];
+
+        let args = launcher_args(&options, false);
+
+        assert!(
+            args.iter().any(|arg| arg == "--use-mock-keychain"),
+            "a launch without --use-mock-keychain may prompt the host keychain: {args:?}"
+        );
+        assert!(
+            args.iter().any(|arg| arg == "--password-store=basic"),
+            "the password store must be basic, never the host keychain: {args:?}"
+        );
+        assert!(
+            !args.iter().any(|arg| arg == "--password-store=keychain"),
+            "a caller must not be able to select the real keychain: {args:?}"
+        );
+        assert_eq!(
+            args.iter()
+                .filter(|arg| *arg == "--use-mock-keychain")
+                .count(),
+            1,
+            "the keychain flag must not be duplicated: {args:?}"
+        );
+    }
 
     #[test]
     fn event_payload_marks_non_headful_as_reduced() {

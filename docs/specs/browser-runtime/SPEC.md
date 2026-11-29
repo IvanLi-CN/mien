@@ -141,6 +141,18 @@
 - Inputs: 共享引擎故障或重建失败事件、运行时记录、进程与代理资源状态。
 - Outputs: 引擎退出时仅依赖该引擎的运行时网络失败关闭；活且可安全归属的 `running` 内核保留代理字段与引用，按 REQ-PROXY-022 原端口重建成功后继续运行。管理 API 失联且不能证明数据面失败关闭，或有界重建失败时，先转入 `stopping`，终止进程组、删除入站/路由、按快照 key 在同一事务递减引用并清空 `proxy_*`、释放锁与配额，确认无残留后才写 `failed` 与终态事件。清理失败或归属不明按 REQ-RUNTIME-012 保留 `stopping` 与端口租约；已完成 teardown 的运行时只可由用户显式重试，rebuilt 事件不复活终态。
 
+### REQ-RUNTIME-020
+
+- The system MUST NOT read, write, or prompt for the host operating system keychain on any launch path, and MUST block the kernel from doing so.
+- Inputs: 内核可执行文件、启动参数、宿主钥匙串服务状态。
+- Outputs: 每次启动的 argv 必须同时包含 `--use-mock-keychain` 与 `--password-store=basic`，且这两项不得由档案、清单或调用方覆盖为其他取值。缺少任一项时启动必须失败并返回稳定错误，不得以"可能弹出系统对话框"的状态继续。系统不得自行调用任何钥匙串 API（`security`、`SecItem*`、`login.keychain`）；主密钥落盘仅走 `<data-root>/secrets/master.key`（0600）或环境变量注入，见 SECURITY §5.3。诊断与验证脚本同样不得触发真实 `Chromium Safe Storage` 访问。
+
+### REQ-RUNTIME-021
+
+- The system MUST treat a kernel process that exited with status 0 as the user closing the window, and MUST NOT restart it; only non-zero exits and signal terminations may enter the bounded restart ladder.
+- Inputs: 内核退出状态（`ExitStatus::code()`）、`stop_requested` 标记、重启策略。
+- Outputs: `Some(0)` 且未请求停止时，运行时经 `stopping` 落到 `stopped`，释放准入配额，不再安排重启，事件流不出现额外 `runtime.starting`；`None`（信号）或非零码在策略允许时按 `1s/2s/4s/8s` 阶梯重启，耗尽后写 `failed`。判定必须同时覆盖监视循环的 `running` 与 `stopping` 两个分支，二者结论一致。
+
 ## Verification
 
 ### VER-RUNTIME-001
@@ -256,6 +268,18 @@
 - Method: 在运行中注入共享引擎故障与重建失败，检查内核、代理资源与终态。
 - covers: `REQ-RUNTIME-019`
 - Pass condition: 引擎重建期间活且可归属的运行时保留状态、引用和端口，网络失败关闭；重建成功后原内核继续运行，失败才经 `stopping` 完成 teardown 后写 `failed`；清理未完成保留 `stopping`，不发终态；已终态不被 rebuilt 复活，直连全程不受影响。
+
+### VER-RUNTIME-020
+
+- Method: 对每个启动模式与代理组合渲染 argv，断言钥匙串相关 flag 存在且唯一；再以缺失 flag 的构造输入调用启动路径，确认以稳定错误失败。仓库内不得出现读取密钥串的调用。
+- covers: `REQ-RUNTIME-020`
+- Pass condition: 所有模式的 argv 均含 `--use-mock-keychain` 与 `--password-store=basic`，重复注入被去除；缺失时启动被拒绝且错误码稳定；源码与脚本中不存在钥匙串读写调用；启动过程中宿主不出现 `SecurityAgent` 提示。
+
+### VER-RUNTIME-021
+
+- Method: 以立即 `exit 0` 的脚本内核与真实 Chromium（经 CDP `Browser.close`）各运行一次，观察终态与 `runtime.starting` 事件总数；再以 `exit 3` 与非零退出验证崩溃阶梯仍生效。
+- covers: `REQ-RUNTIME-021`
+- Pass condition: 干净退出后状态为 `stopped`、`exit_code=Some(0)`、只出现一次 `runtime.starting`、无新进程；非零退出进入 `crashed` 并按策略重启；移除该判定后干净退出被误判为 `crashed` 且发生重启（测试必须能捕获此回归）。
 
 ## Related ADRs
 
