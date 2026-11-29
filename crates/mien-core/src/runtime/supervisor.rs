@@ -507,6 +507,15 @@ impl RuntimeRecord {
         self.state.lock().expect("runtime state lock").exit_code = status.code();
     }
 
+    /// Whether the last exit was the user closing the window.
+    ///
+    /// Chromium exits `0` when its windows are closed by the user, and non-zero
+    /// (or by signal, `code() == None`) when it dies on its own. Restarting the
+    /// first case would fight the user: they closed it, it is not a crash.
+    fn exited_cleanly(&self) -> bool {
+        self.state.lock().expect("runtime state lock").exit_code == Some(0)
+    }
+
     pub(crate) fn mark_stop_requested(&self) {
         *self.stop_requested.lock().expect("stop lock") = true;
     }
@@ -1151,7 +1160,10 @@ fn spawn_monitor_record(record: Arc<RuntimeRecord>) {
                         None,
                         Some("kernel exited".into()),
                     );
-                    if record.stop_requested() {
+                    // A clean exit means the user closed the window; a crash
+                    // means the kernel died on its own. Restarting the former
+                    // reopens a window the user just dismissed.
+                    if record.stop_requested() || record.exited_cleanly() {
                         let _ = record.transition(RuntimeState::Stopped, None, None);
                         record.release_permit();
                         return;
@@ -1185,7 +1197,7 @@ fn spawn_monitor_record(record: Arc<RuntimeRecord>) {
                     return;
                 }
                 RuntimeState::Stopping => {
-                    let target = if record.stop_requested() {
+                    let target = if record.stop_requested() || record.exited_cleanly() {
                         RuntimeState::Stopped
                     } else {
                         RuntimeState::Crashed
