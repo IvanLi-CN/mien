@@ -2153,7 +2153,6 @@ dependencies = [
  "base64 0.22.1",
  "libc",
  "prost",
- "prost-types",
  "protoc-bin-vendored",
  "serde",
  "serde_json",
