@@ -86,7 +86,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .profile-meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 25px 0 17px; }
 .profile-meta div { min-width: 0; }
 .profile-meta dt, .detail-list dt { color: #7c8696; font-family: var(--font-mono); font-size: 9px; letter-spacing: .08em; }
-.profile-meta dd, .detail-list dd { overflow: hidden; margin: 5px 0 0; color: var(--color-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+/* 档案卡里的三元组空间窄，用单行省略号；详情页的限制列表是散文，必须换行——
+   否则一句话撑破容器，整页出现横向滚动条。 */
+.profile-meta dd { overflow: hidden; margin: 5px 0 0; color: var(--color-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.detail-list dd { overflow-wrap: anywhere; margin: 5px 0 0; color: var(--color-muted); font-size: 11px; line-height: 1.55; }
 .proof-strip { display: flex; flex-wrap: wrap; gap: 5px; }
 .proof-segment { display: inline-flex; min-height: 22px; align-items: center; gap: 5px; border-radius: 5px; padding: 0 6px; font-family: var(--font-mono); font-size: 8px; letter-spacing: .02em; }
 .proof-segment__mark { width: 13px; height: 7px; border-radius: 2px; background: currentColor; }
@@ -119,8 +122,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .button--danger { border-color: rgba(255,107,107,.45); background: transparent; color: #ff6b6b; }
 .button--danger:hover:not(:disabled) { border-color: #ff6b6b; background: rgba(255,107,107,.1); }
 .button--danger:disabled { opacity: .45; }
-.dialog-backdrop { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: rgba(4,6,10,.72); padding: 16px; }
-.dialog { width: min(520px, 100%); max-height: calc(100vh - 32px); overflow: auto; border: 1px solid rgba(255,107,107,.35); border-radius: 16px; background: #11151c; padding: 20px; box-shadow: 0 24px 80px rgba(0,0,0,.55); }
+/* Overlay 与 Content 是兄弟节点，不是父子：遮罩只管铺满，居中交给内容自己。
+   内容用 fixed + auto 外边距居中，超过视口时自身滚动——390px 下按钮不会再
+   落到视口外点不到。 */
+.dialog-backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(4,6,10,.72); }
+.dialog { position: fixed; inset: 0; z-index: 41; margin: auto; width: min(520px, calc(100vw - 32px)); height: fit-content; max-height: calc(100vh - 32px); overflow: auto; border: 1px solid rgba(255,107,107,.35); border-radius: 16px; background: #11151c; padding: 20px; box-shadow: 0 24px 80px rgba(0,0,0,.55); }
 .dialog__title { margin: 0 0 12px; font-size: 18px; font-weight: 700; letter-spacing: -.03em; }
 .dialog__consequences { display: grid; gap: 8px; margin: 0 0 16px; color: var(--color-muted); padding-left: 18px; font-size: 12px; line-height: 1.5; }
 .dialog__blocker { color: #ffb454; }
