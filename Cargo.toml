@@ -28,7 +28,6 @@ serde_json = "1"
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate"] }
 
-thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "net", "time", "signal", "io-util", "sync", "fs"] }
 toml = "0.8"
 tower = { version = "0.5", features = ["util"] }
@@ -38,5 +37,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tonic = { version = "0.14", features = ["transport"] }
 tonic-prost = "0.14"
 prost = "0.14"
-prost-types = "0.14"
 zeroize = { version = "1", features = ["derive"] }
