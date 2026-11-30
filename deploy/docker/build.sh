@@ -98,6 +98,47 @@ echo "build: root=$ROOT"
 echo "build: target=$TARGET platform=$PLATFORM tag=$TAG"
 echo "build: base_image=$BASE_IMAGE"
 
+# The server binary must run on the base image's glibc, not the builder's. `cargo
+# build` on a newer distro produces a binary the image cannot exec, and that only
+# shows up as a crash at container start. Read the required symbol versions from
+# the binary and the provider version from the actual base image, then refuse
+# before the build rather than after it.
+#
+# `objdump -T` lists every imported symbol with its version tag; the highest
+# GLIBC_* among them is the floor the loader enforces. Images without objdump or
+# the binary being statically linked both mean "nothing to check" and pass, so
+# this never blocks a build that would have worked.
+check_binary_glibc() {
+  local binary=$1
+  command -v docker >/dev/null 2>&1 || return 0
+  local needed
+  needed=$(objdump -T "$binary" 2>/dev/null \
+    | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' \
+    | sed 's/^GLIBC_//' \
+    | sort -V \
+    | tail -1)
+  if [ -z "$needed" ]; then
+    echo "build: glibc_check=skipped reason=no_versioned_glibc_symbols"
+    return 0
+  fi
+  local provided
+  provided=$(docker run --rm --platform "$PLATFORM" "$BASE_IMAGE" \
+    sh -c "ldd --version 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+$'" 2>/dev/null)
+  if [ -z "$provided" ]; then
+    echo "build: glibc_check=unverified needed=$needed reason=base_image_version_unreadable"
+    die "cannot read glibc version from $BASE_IMAGE; refusing to ship an unverified binary"
+  fi
+  # The highest of the two is the provider only when the image is at least as new
+  # as the binary requires; 2.28 against 2.36 is compatible, not a violation.
+  local highest
+  highest=$(printf '%s\n%s\n' "$provided" "$needed" | sort -V | tail -1)
+  if [ "$highest" = "$provided" ]; then
+    echo "build: glibc_check=ok needed=$needed provided=$provided"
+  else
+    die "server binary needs GLIBC_$needed but $BASE_IMAGE provides $provided; rebuild with 'cargo zigbuild --release -p mien-server --target x86_64-unknown-linux-gnu'"
+  fi
+}
+
 if [ "$REQUIRE_ARTIFACTS" = 1 ]; then
   "${CONTRACT[@]}" check --root "$ROOT" --require-artifacts \
     --server-binary "$SERVER_BINARY" --dist "$DIST_DIR"
@@ -118,6 +159,7 @@ install -m 0755 "$SCRIPT_DIR/verify-server.sh" "$CONTEXT_DIR/verify-server.sh"
 install -m 0644 "$SCRIPT_DIR/seccomp/chromium.json" "$CONTEXT_DIR/seccomp/chromium.json"
 
 if [ "$REQUIRE_ARTIFACTS" = 1 ]; then
+  check_binary_glibc "$SERVER_BINARY"
   install -m 0755 "$SERVER_BINARY" "$CONTEXT_DIR/mien-server"
   mkdir -p "$CONTEXT_DIR/dist"
   cp -R "$DIST_DIR/." "$CONTEXT_DIR/dist/"

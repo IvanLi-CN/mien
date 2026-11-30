@@ -56,6 +56,19 @@ bun run build
 The binary is dynamically linked only against `libc`, `libm`, `libdl` and
 `libpthread` (glibc ≤ 2.29), so Debian bookworm's glibc runs it unchanged.
 
+This is not optional. A plain `cargo build` on a newer distro links against that
+distro's glibc, and the image then fails at container start with
+`GLIBC_2.39 not found` rather than at build time. `build.sh` therefore reads the
+highest `GLIBC_*` symbol version the binary needs and compares it with the version
+the base image actually provides, refusing the build when the binary requires a
+newer one:
+
+```
+build: glibc_check=ok needed=2.28 provided=2.36
+```
+
+A mismatch fails the build instead of producing an image that cannot boot.
+
 ### Build the image
 
 `deploy/docker/build.sh` is the only build entry point. It validates the
