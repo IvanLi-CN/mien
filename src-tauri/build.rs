@@ -27,6 +27,7 @@ fn main() {
             "profiles_import",
             "proxies_import_link",
             "proxies_check",
+            "events_list",
             "kernels_expectation",
             "kernels_list",
             "kernel_install",

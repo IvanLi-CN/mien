@@ -650,6 +650,11 @@ impl AppState {
         self.schema_version
     }
 
+    /// 本次进程内记录的运行时事件，按发生顺序。控制台的活动页读它。
+    pub fn runtime_events(&self) -> Vec<mien_core::runtime::RuntimeEvent> {
+        self.supervisor.events()
+    }
+
     /// 解析本次启动使用的内核；缺失时返回 `KERNEL_NOT_FOUND`。
     ///
     /// # Errors

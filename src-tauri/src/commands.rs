@@ -193,6 +193,12 @@ pub fn kernels_expectation(state: State<'_, AppState>) -> KernelExpectationView 
     }
 }
 
+/// 运行时事件流：本次进程内发生过的启动、停止、崩溃与重启。
+#[tauri::command]
+pub fn events_list(state: State<'_, AppState>) -> Vec<mien_core::runtime::RuntimeEvent> {
+    state.runtime_events()
+}
+
 /// 已登记的内核安装，活跃版本在前。
 #[tauri::command]
 pub async fn kernels_list(state: State<'_, AppState>) -> CommandResult<Vec<KernelInstallView>> {
