@@ -1,0 +1,413 @@
+//! 启动前探针：内核完整性、macOS 沙箱、CDP 与进程归属。
+
+use std::{path::Path, time::Duration};
+
+use crate::{
+    error::{CoreError, ErrorCode},
+    runtime::state::Isolation,
+};
+
+fn kernel_missing() -> CoreError {
+    CoreError::validation(ErrorCode::KernelNotFound, "kernel executable is missing")
+}
+
+fn cdp_timeout() -> CoreError {
+    CoreError::validation(
+        ErrorCode::RuntimeCdpTimeout,
+        "CDP endpoint did not become ready",
+    )
+}
+
+fn sandbox_unavailable(message: &str) -> CoreError {
+    CoreError::validation(ErrorCode::SandboxUnavailable, message)
+}
+
+/// 校验解包后的内核可执行文件，而不是发布资产摘要。
+pub fn verify_kernel(path: &Path, expected_sha256: &str) -> Result<(), CoreError> {
+    if !path.is_file() {
+        return Err(kernel_missing());
+    }
+    let bytes = std::fs::read(path).map_err(|_| kernel_missing())?;
+    let actual = crate::proxy::keys::sha256(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    if actual != expected_sha256.to_ascii_lowercase() {
+        return Err(CoreError::validation(
+            ErrorCode::KernelChecksumMismatch,
+            "kernel executable digest does not match the install record",
+        ));
+    }
+    Ok(())
+}
+
+/// macOS 的有头运行时必须能确认 seatbelt；无法确认即拒绝启动。
+pub fn probe_macos_sandbox(manifest_sandbox_kind: &str) -> Result<Isolation, CoreError> {
+    if std::env::consts::OS != "macos" || manifest_sandbox_kind != "seatbelt" {
+        return Err(sandbox_unavailable(
+            "Chromium sandbox could not be confirmed on this host",
+        ));
+    }
+    if !Path::new("/usr/bin/sandbox-exec").is_file() {
+        return Err(sandbox_unavailable(
+            "Chromium sandbox could not be confirmed on this host",
+        ));
+    }
+    Ok(Isolation::Enforced)
+}
+
+/// Linux: confirm Chromium's namespace sandbox on the running tree.
+///
+/// The browser process stays in the container namespaces; sandboxed zygotes and
+/// renderers live in a private user and pid namespace with a seccomp filter. One
+/// such descendant is the evidence. Any failure to read `/proc` is `Unknown`,
+/// which callers must treat as fail-closed.
+#[cfg(target_os = "linux")]
+pub fn probe_linux_isolation(root_pid: u32) -> Isolation {
+    let (Some(init_user), Some(init_pid)) = (ns_link(1, "user"), ns_link(1, "pid")) else {
+        return Isolation::Unknown;
+    };
+    for pid in descendants(root_pid) {
+        let (Some(user), Some(pid_ns)) = (ns_link(pid, "user"), ns_link(pid, "pid")) else {
+            continue;
+        };
+        if (user != init_user || pid_ns != init_pid) && seccomp_mode(pid) == Some(2) {
+            return Isolation::Enforced;
+        }
+    }
+    Isolation::Unsandboxed
+}
+
+#[cfg(target_os = "linux")]
+fn ns_link(pid: u32, name: &str) -> Option<String> {
+    std::fs::read_link(format!("/proc/{pid}/ns/{name}"))
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn seccomp_mode(pid: u32) -> Option<u32> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Seccomp:"))
+        .and_then(|value| value.trim().parse().ok())
+}
+
+/// Field 4 of `/proc/<pid>/stat`; the command name may contain spaces and
+/// parentheses, so parse after the last `)`.
+#[cfg(target_os = "linux")]
+fn parse_ppid(stat: &str) -> Option<u32> {
+    let (_, rest) = stat.rsplit_once(')')?;
+    let mut fields = rest.split_whitespace();
+    let _state = fields.next();
+    fields.next()?.parse().ok()
+}
+
+#[cfg(target_os = "linux")]
+fn descendants(root_pid: u32) -> Vec<u32> {
+    let mut parents = std::collections::HashMap::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        if let Some(ppid) = parse_ppid(&stat) {
+            parents.insert(pid, ppid);
+        }
+    }
+    let mut result = Vec::new();
+    let mut frontier = vec![root_pid];
+    while let Some(current) = frontier.pop() {
+        for (pid, ppid) in &parents {
+            if *ppid == current && *pid != current {
+                result.push(*pid);
+                frontier.push(*pid);
+            }
+        }
+    }
+    result
+}
+
+/// Linux fail-closed gate: poll briefly for sandboxed descendants, then refuse.
+#[cfg(target_os = "linux")]
+pub async fn require_linux_isolation(root_pid: u32) -> Result<Isolation, CoreError> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        match probe_linux_isolation(root_pid) {
+            Isolation::Enforced => return Ok(Isolation::Enforced),
+            Isolation::Unknown => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(sandbox_unavailable(
+                        "Chromium sandbox state could not be read from /proc",
+                    ));
+                }
+            }
+            Isolation::Unsandboxed => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(sandbox_unavailable(
+                        "Chromium namespace sandbox is not active",
+                    ));
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// 读取 Chromium 的 `DevToolsActivePort`，并确认端口只在 loopback 可连。
+pub async fn wait_for_cdp(user_data_dir: &Path, timeout: Duration) -> Result<u16, CoreError> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let path = user_data_dir.join("DevToolsActivePort");
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(cdp_timeout());
+        }
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Some(port) = text
+                .lines()
+                .next()
+                .and_then(|line| line.trim().parse::<u16>().ok())
+            {
+                if port != 0 {
+                    let connected = tokio::net::TcpStream::connect(("127.0.0.1", port)).await;
+                    if connected.is_ok() {
+                        return Ok(port);
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// 读取进程命令行，仅用于安全归属判断；不能确认时返回 false。
+pub fn process_belongs_to(pid: u32, binary: &Path, runtime_id: &str) -> bool {
+    let output = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "command="])
+        .output();
+    let Ok(output) = output else { return false };
+    let command = String::from_utf8_lossy(&output.stdout);
+    command.contains(&binary.to_string_lossy().to_string()) && command.contains(runtime_id)
+}
+
+pub fn process_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let result = unsafe { libc::kill(pid as i32, 0) };
+        result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Whether the group holds a process that is not a zombie.
+///
+/// `kill(-pgid, 0)` also succeeds for an unreaped zombie, so a group whose only
+/// members are defunct must not keep a port lease or force `stopping`. The scan
+/// goes through `ps -axo pgid=,stat=` because BSD `ps -g` selects by *group
+/// name* on macOS and silently returns nothing for a numeric pgid.
+pub fn process_group_has_live(pgid: i32) -> bool {
+    let output = match std::process::Command::new("ps")
+        .args(["-axo", "pgid=,stat="])
+        .output()
+    {
+        Ok(output) => output,
+        Err(_) => return process_group_alive(pgid),
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let group = fields.next()?.parse::<i32>().ok()?;
+            let stat = fields.next().unwrap_or_default();
+            Some((group, stat))
+        })
+        .any(|(group, stat)| group == pgid && !stat.starts_with('Z'))
+}
+
+pub fn process_group_alive(pgid: i32) -> bool {
+    #[cfg(unix)]
+    {
+        let result = unsafe { libc::kill(-pgid, 0) };
+        result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pgid;
+        false
+    }
+}
+
+/// 进程组里还活着的渲染进程数量。
+///
+/// macOS 上 Chromium 关掉最后一个窗口后主进程通常仍在跑（Dock 里还留着），
+/// 它的渲染子进程却会全部退出。`0` 就是"用户关掉了所有窗口"的可观察证据，
+/// 不依赖 CDP，也不依赖辅助功能权限（REQ-RUNTIME-021）。
+pub fn renderer_count(pgid: i32) -> usize {
+    let output = match std::process::Command::new("ps")
+        .args(["-axo", "pgid=,command="])
+        .output()
+    {
+        Ok(output) => output,
+        Err(_) => return 0,
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| {
+            let mut fields = line.split_whitespace();
+            let group = fields.next().and_then(|g| g.parse::<i32>().ok());
+            group == Some(pgid) && line.contains("--type=renderer")
+        })
+        .count()
+}
+
+pub fn signal_process_group(pgid: i32, force: bool) {
+    #[cfg(unix)]
+    unsafe {
+        let _ = libc::kill(-pgid, if force { libc::SIGKILL } else { libc::SIGTERM });
+    }
+    #[cfg(not(unix))]
+    let _ = (pgid, force);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parses_ppid_around_spaces_and_parentheses() {
+        assert_eq!(parse_ppid("42 (a (b) c) S 7 42"), Some(7));
+        assert_eq!(parse_ppid("1 (init) S 0 1"), Some(0));
+        assert_eq!(parse_ppid("bad"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn self_probe_reads_seccomp_status() {
+        if let Some(mode) = seccomp_mode(std::process::id()) {
+            assert!(mode <= 2, "unexpected seccomp mode {mode}");
+        }
+    }
+
+    /// 只数渲染进程：它消失而主进程还在，就是"用户关掉了最后一个窗口"。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn renderer_count_reads_only_renderer_children() {
+        let pgid = unsafe { libc::getpgrp() };
+        // 当前进程组里没有 `--type=renderer`，期望 0。
+        assert_eq!(renderer_count(pgid), 0);
+    }
+
+    #[test]
+    fn missing_kernel_has_stable_code_in_message() {
+        let error = verify_kernel(Path::new("/definitely/missing/kernel"), "00").unwrap_err();
+        assert_eq!(error.code(), ErrorCode::KernelNotFound);
+        assert_eq!(error.code_str(), "KERNEL_NOT_FOUND");
+    }
+}
+
+/// 启动探针：确认运行中的内核真的收到了与规格一致的网络控制参数
+/// （PRD-FR-023）。
+///
+/// `argv` 是启动时下发的完整参数；这里读内核进程的实际命令行，只比对与网络
+/// 控制相关的项。比对失败说明参数没有生效——调用方必须把它作为明确限制披露，
+/// 不能宣称已保护。
+///
+/// 返回实际命令行里缺失或不同的网络参数名。
+pub fn probe_network_controls(root_pid: u32, expected: &[String]) -> Vec<String> {
+    let Some(actual) = process_argv(root_pid) else {
+        return Vec::new();
+    };
+    expected
+        .iter()
+        .filter(|flag| is_network_control(flag))
+        .filter(|flag| !actual.iter().any(|value| value == *flag))
+        .cloned()
+        .collect()
+}
+
+/// 只有与 IPv6、DoH、非代理 UDP 相关的开关参与比对。
+fn is_network_control(flag: &str) -> bool {
+    let name = flag.trim_start_matches('-').to_ascii_lowercase();
+    name.split('=').next().is_some_and(|name| {
+        name.contains("ipv6")
+            || name.contains("dns-over-https")
+            || name.contains("doh")
+            || name.contains("non-proxied-udp")
+            || name == "host-resolver-rules"
+    })
+}
+
+/// 读进程的完整 argv。
+#[cfg(target_os = "linux")]
+fn process_argv(pid: u32) -> Option<Vec<String>> {
+    let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    Some(
+        raw.split(|byte| *byte == 0)
+            .filter(|part| !part.is_empty())
+            .map(|part| String::from_utf8_lossy(part).into_owned())
+            .collect(),
+    )
+}
+
+/// macOS 用 `ps` 读命令行；参数以空格分隔，与 Linux 的 NUL 语义等价记足够。
+#[cfg(target_os = "macos")]
+fn process_argv(pid: u32) -> Option<Vec<String>> {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "command=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let argv: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+    // `ps` 对不存在的 pid 也返回成功但输出为空。空 argv 意味着"读不到"，
+    // 不能当成"参数全部缺失"——否则任何进程消失都会被误报为未生效。
+    (!argv.is_empty()).then_some(argv)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn process_argv(_pid: u32) -> Option<Vec<String>> {
+    None
+}
+
+#[cfg(test)]
+mod network_tests {
+    use super::*;
+
+    #[test]
+    fn only_network_flags_participate() {
+        assert!(is_network_control("--disable-ipv6"));
+        assert!(is_network_control("--disable-non-proxied-udp"));
+        assert!(is_network_control("--host-resolver-rules=MAP * ~NOTFOUND"));
+        assert!(is_network_control("--dns-over-https-mode=off"));
+        assert!(!is_network_control("--user-data-dir=/tmp/x"));
+        assert!(!is_network_control("--no-first-run"));
+    }
+
+    #[test]
+    fn a_missing_flag_is_reported() {
+        // 用本进程自己的 argv 做基线：它一定不含这些 flag。
+        let expected = vec!["--disable-ipv6".to_owned(), "--no-first-run".to_owned()];
+        let missing = probe_network_controls(std::process::id(), &expected);
+        assert_eq!(missing, vec!["--disable-ipv6".to_owned()]);
+    }
+
+    #[test]
+    fn an_unreadable_process_reports_nothing() {
+        // 不存在的 pid 读不到命令行，返回空表示"无法判定"，而不是"全部缺失"。
+        assert!(probe_network_controls(u32::MAX, &["--disable-ipv6".to_owned()]).is_empty());
+    }
+}

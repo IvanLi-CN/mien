@@ -1,0 +1,33 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "主窗口最小授权：核心 IPC 与应用命令；dialog/opener 在对应功能落地时追加",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "allow-app-info",
+    "allow-profiles-list",
+    "allow-profiles-get",
+    "allow-profiles-create",
+    "allow-profiles-update",
+    "allow-proxies-list",
+    "allow-proxies-create",
+    "allow-proxies-get",
+    "allow-proxies-update",
+    "allow-proxies-delete",
+    "allow-profiles-duplicate",
+    "allow-profiles-archive",
+    "allow-profiles-restore",
+    "allow-profiles-delete",
+    "allow-profiles-export",
+    "allow-profiles-import",
+    "allow-proxies-import-link",
+    "allow-proxies-check",
+    "allow-kernel-install",
+    "allow-kernel-capabilities",
+    "allow-kernel-record-executable",
+    "allow-runtime-start",
+    "allow-runtime-stop",
+    "allow-runtime-status"
+  ]
+}
