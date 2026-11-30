@@ -42,7 +42,19 @@ export function Select({
         </RadixSelect.Icon>
       </RadixSelect.Trigger>
       <RadixSelect.Portal>
-        <RadixSelect.Content className="select__content" position="popper" sideOffset={4}>
+        {/* 与触发器同宽，否则 Radix 会按最短选项收窄成一条窄带（"全部"只有两项字）。 */}
+        <RadixSelect.Content
+          align="start"
+          className="select__content"
+          position="popper"
+          sideOffset={4}
+          // 固定向下。默认策略在"下方装不下整张菜单"时会翻到上方，挡住正在看的
+          // 内容；这里改用视口内限高 + 内部滚动，展开方向始终可预期。
+          side="bottom"
+          sticky="always"
+          collisionPadding={16}
+          avoidCollisions={false}
+        >
           <RadixSelect.Viewport className="select__viewport">
             {options.map((option) => (
               <RadixSelect.Item className="select__item" key={option.value} value={option.value}>

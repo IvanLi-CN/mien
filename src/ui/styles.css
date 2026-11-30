@@ -11,7 +11,9 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
-:root { color-scheme: dark; }
+/* 预留滚动条槽位：下拉打开时 Radix 把 body 设为 overflow:hidden，
+   没有槽位就会多出滚动条宽度，整页左移（rail 位置跳变）。 */
+:root { color-scheme: dark; scrollbar-gutter: stable; }
 html, body, #root { min-height: 100%; }
 body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
 button, input, select, textarea { font: inherit; }
@@ -161,8 +163,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .select__value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .select__icon { display: inline-flex; flex: 0 0 auto; color: var(--color-muted); }
 .select[data-state="open"] .select__icon { transform: rotate(180deg); }
-.select__content { z-index: 60; overflow: hidden; border: 1px solid var(--color-border); border-radius: 10px; background: #11151c; padding: 4px; box-shadow: 0 18px 48px rgba(0,0,0,.55); }
-.select__viewport { display: grid; gap: 2px; }
+.select__content { z-index: 60; width: var(--radix-select-trigger-width); min-width: max-content; overflow: hidden; border: 1px solid var(--color-border); border-radius: 10px; background: #11151c; padding: 4px; box-shadow: 0 18px 48px rgba(0,0,0,.55); }
+.select__viewport { display: grid; max-height: min(320px, var(--radix-select-content-available-height)); gap: 2px; overflow-y: auto; }
 .select__item { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-radius: 6px; padding: 7px 9px; font-size: 12px; cursor: pointer; outline: none; }
 .select__item[data-highlighted] { background: rgba(91,124,255,.22); color: var(--color-fg); }
 .select__item[data-state="checked"] { color: #5be1f5; }
