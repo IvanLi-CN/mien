@@ -594,9 +594,18 @@ fi
 # 9. Schema version reached the latest migration
 # ---------------------------------------------------------------------------
 say '== migrations =='
-version=$(sqlite3 "$DATA_ROOT/mien.db" \
-  'SELECT COALESCE(MAX(version), 0) FROM schema_migrations;' 2>/dev/null || echo 'error')
-expect_equal 'schema_version' "$version" '8'
+# 不硬编码版本号：镜像自己决定迁移集，脚本只要求"全部已应用"。
+# 固定数字会随每次新增迁移过期，然后把一次正常升级报成失败。
+row=$(sqlite3 "$DATA_ROOT/mien.db" \
+  'SELECT COUNT(*) || "/" || COALESCE(MAX(version), 0) FROM schema_migrations;' 2>/dev/null || echo 'error')
+applied=${row%%/*}
+latest=${row##*/}
+expect_equal 'schema_migrations_applied' "$applied" "$latest"
+if [ "$applied" = '0' ] || [ "$applied" = 'error' ]; then
+  fail "schema_migrations_empty: no migration was applied"
+else
+  pass "schema_version: $latest (all $applied migrations applied)"
+fi
 
 # ---------------------------------------------------------------------------
 # 10. Headless mode in the container
