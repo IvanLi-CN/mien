@@ -14,7 +14,13 @@
 /* 预留滚动条槽位：下拉打开时 Radix 把 body 设为 overflow:hidden，
    没有槽位就会多出滚动条宽度，整页左移（rail 位置跳变）。 */
 :root { color-scheme: dark; scrollbar-gutter: stable; }
-html, body, #root { min-height: 100%; }
+/* 固定到视口高度而不是 min-height：内容再长也不能把 #root 撑过视口，
+   否则内部滚动区失效，rail 会被挤到底部之外。 */
+/* 全局 border-box：padding 与 border 计入尺寸。缺了它，`min-height: 100%`
+   加上内边距就会把容器撑得比父级高，内部滚动区随之失效。 */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+#root { height: 100%; }
 body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
 button, input, select, textarea { font: inherit; }
 button, a { -webkit-tap-highlight-color: transparent; }
@@ -23,14 +29,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .mono { font-family: var(--font-mono); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 
-.profiles-shell { display: grid; grid-template-columns: 222px minmax(0, 1fr); gap: 14px; min-height: calc(100vh - 28px); padding: 14px; background: radial-gradient(circle at 70% -10%, rgba(91, 124, 255, 0.13), transparent 34rem), var(--color-bg); }
-.space-rail { display: flex; min-height: calc(100vh - 28px); flex-direction: column; gap: 10px; border: 1px solid var(--color-border); border-radius: 20px; background: #0d1016; padding: 14px 12px; }
+.profiles-shell { display: grid; grid-template-columns: 222px minmax(0, 1fr); gap: 14px; align-items: start; padding: 14px; background: radial-gradient(circle at 70% -10%, rgba(91, 124, 255, 0.13), transparent 34rem), var(--color-bg); }
+.space-rail { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--color-border); border-radius: 20px; background: #0d1016; padding: 14px 12px; }
 .brand-lockup { display: flex; align-items: center; gap: 9px; padding: 4px 3px 24px; font-size: 15px; font-weight: 700; }
 .brand-mark { display: grid; width: 26px; height: 26px; place-items: center; border-radius: 9px; background: linear-gradient(135deg, #5b7cff, #5be1f5); color: #080a0f; font-weight: 800; }
 .space-rail__label, .eyebrow, .field-label { color: #7c8696; font-size: 9px; font-weight: 700; letter-spacing: .13em; }
 .space-rail__label { padding: 0 5px 4px; }
 .space-item { display: flex; min-height: 44px; align-items: center; gap: 9px; border: 0; border-radius: 10px; background: transparent; color: var(--color-muted); padding: 0 8px; text-align: left; cursor: pointer; font-size: 12px; }
-.space-item span:last-child { margin-left: auto; font-family: var(--font-mono); font-size: 10px; }
+.space-item__count { margin-left: auto; font-family: var(--font-mono); font-size: 10px; }
 .space-item:hover, .space-item--selected { color: var(--color-fg); }
 .space-item--selected { background: linear-gradient(120deg, rgba(91,124,255,.28), rgba(91,225,245,.12)); }
 .identity-orb { width: 34px; height: 34px; flex: 0 0 auto; border-radius: 50%; background: linear-gradient(135deg, #5b7cff, #5be1f5); box-shadow: 0 0 26px rgba(91, 225, 245, .16); }
@@ -208,7 +214,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .detail-list { display: grid; gap: 16px; margin: 24px 0 0; }
 .detail-runtime-state { margin: 0 0 18px; }
 
-@media (max-width: 1279px) { .profiles-shell { grid-template-columns: 72px minmax(0, 1fr); } .space-rail { align-items: center; padding-inline: 8px; } .brand-lockup span:last-child, .space-rail__label, .space-item:not(.space-item--selected) span:not(.identity-orb), .space-item--selected { font-size: 0; } .space-item { width: 44px; justify-content: center; padding: 0; } .space-item .identity-orb { margin: 0; } .space-rail__footer { align-items: center; } .space-rail__footer .mono { writing-mode: vertical-rl; } }
+@media (max-width: 1279px) { .profiles-shell { grid-template-columns: 72px minmax(0, 1fr); } .space-rail { align-items: center; padding-inline: 8px; } .brand-lockup span:last-child, .space-rail__label { font-size: 0; } /* 折叠态只留圆点：文字与计数都必须真正移除，否则计数仍占位并把条目撑到 196px。 */ .space-item__label, .space-item__count { display: none; } .space-item { width: 44px; justify-content: center; padding: 0; } .space-item .identity-orb { margin: 0; } /* 折叠态里竖排的 "FAIL-CLOSED" 有 60px 高，会把 footer 撑出视口；换成状态点。 */
+ .space-rail__footer { align-items: center; gap: 0; border-top: 1px solid var(--color-border); padding-block: 10px; } .space-rail__footer .space-rail__label { display: none; } .space-rail__footer .mono { display: block; width: 8px; height: 8px; overflow: hidden; border-radius: 50%; background: #45d483; color: transparent; font-size: 0; text-indent: -999px; } }
 @media (max-width: 767px) { .filter-bar { grid-template-columns: 1fr; } .filter-bar__clear { width: 100%; } .dialog__actions .button { flex: 1; min-width: 0; } .profile-card__actions { flex-wrap: wrap; } .profile-card__actions .button { flex: 1 1 auto; } .profiles-shell { display: block; padding: 8px; } .space-rail { min-height: auto; flex-direction: row; align-items: center; overflow: auto; border-radius: 14px; padding: 8px; } .brand-lockup { padding: 0 8px 0 2px; } .space-rail__footer { display: none; } .space-item { width: auto; flex: 0 0 auto; } .space-item:not(.space-item--selected) span:not(.identity-orb) { font-size: 12px; } .command-bar, .form-heading, .detail-heading { align-items: flex-start; flex-direction: column; padding-top: 20px; } .command-actions, .form-actions { width: 100%; } .command-actions .button, .form-actions .button { flex: 1; } .profile-grid, .detail-grid { grid-template-columns: 1fr; } .profile-card, .profile-card:nth-child(3n + 1), .profile-skeleton { grid-column: auto; } .live-empty, .profiles-empty { align-items: flex-start; flex-direction: column; padding: 20px; } .form-grid--two, .form-grid--three, .mode-picker { grid-template-columns: 1fr; } .field--wide { grid-column: auto; } .mode-picker > .field-label { grid-column: auto; } .form-section { padding: 14px; } .command-bar h1, .form-heading h1, .detail-heading h1 { font-size: clamp(28px, 9vw, 36px); } .profile-form, .detail-page { padding: 18px 0 32px; } .spoof-option { flex: 1 1 100%; } }
 @media (max-width: 420px) { .filter-bar { padding: 10px; } .profile-card { padding: 14px; } .dialog { padding: 16px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }

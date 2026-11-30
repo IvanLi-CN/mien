@@ -161,7 +161,8 @@ export function ProfilesPage() {
         <div className="space-rail__label">SPACES</div>
         <button className="space-item space-item--selected" type="button">
           <span className="identity-orb identity-orb--small" />
-          {t("list.filter.any")} <span>{profiles.length}</span>
+          <span className="space-item__label">{t("list.filter.any")}</span>
+          <span className="space-item__count">{profiles.length}</span>
         </button>
         <div className="space-rail__footer">
           <span className="space-rail__label">CONTROL PLANE</span>
