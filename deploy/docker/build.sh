@@ -159,7 +159,6 @@ install -m 0755 "$SCRIPT_DIR/verify-server.sh" "$CONTEXT_DIR/verify-server.sh"
 install -m 0644 "$SCRIPT_DIR/seccomp/chromium.json" "$CONTEXT_DIR/seccomp/chromium.json"
 
 if [ "$REQUIRE_ARTIFACTS" = 1 ]; then
-  check_binary_glibc "$SERVER_BINARY"
   install -m 0755 "$SERVER_BINARY" "$CONTEXT_DIR/mien-server"
   mkdir -p "$CONTEXT_DIR/dist"
   cp -R "$DIST_DIR/." "$CONTEXT_DIR/dist/"
@@ -178,6 +177,11 @@ if [ "$REQUIRE_ARTIFACTS" = 1 ]; then
     install -m 0644 "$ASSETS_DIR/$name" "$CONTEXT_DIR/$name"
     echo "build: asset=$name sha256=$digest"
   done < <("${CONTRACT[@]}" assets)
+
+  # Runs after the asset digests: provenance of the inputs comes first. A binary
+  # whose imports need a newer glibc than the base image provides can only be
+  # found out at container start otherwise.
+  check_binary_glibc "$SERVER_BINARY"
 fi
 
 BUILD_ARGS=(--platform "$PLATFORM" --target "$TARGET" -f "$CONTEXT_DIR/Dockerfile.server" -t "$TAG")
