@@ -173,12 +173,80 @@ jobs:
           else
             echo 'blocked: package.json missing'; exit 1
           fi
+      # The headful path needs a real kernel under Xvfb, which only the shipping
+      # container provides. This runs the same acceptance the release path uses:
+      # cross-compile with zigbuild (a plain `cargo build` links against the
+      # runner's newer glibc and dies at container start), stage the pinned
+      # archives, boot with the documented sandbox flags, and let
+      # `verify-server.sh` prove the kernel really is namespaced and seccomp-ed.
       - name: Headed kernel matrix (Docker + Xvfb)
         if: inputs.full-e2e
         shell: bash
+        env:
+          MIEN_ASSET_CACHE: ${{ github.workspace }}/target/docker-assets
+          ZIG_VERSION: "0.13.0"
         run: |
-          echo 'blocked: headed Docker smoke lands with M3; not silently skipped'
-          exit 1
+          set -euo pipefail
+          cargo install cargo-zigbuild --locked
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-linux-x86_64-${ZIG_VERSION}.tar.xz" \
+            -o "$RUNNER_TEMP/zig.tar.xz"
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          export PATH="$RUNNER_TEMP/zig:$PATH"
+          cargo zigbuild --release -p mien-server --target x86_64-unknown-linux-gnu
+          bun run build
+
+          mkdir -p "$MIEN_ASSET_CACHE"
+          fetch() {
+            local url=$1 name=$2 want=$3
+            if [ -f "$MIEN_ASSET_CACHE/$name" ] &&
+               [ "$(sha256sum "$MIEN_ASSET_CACHE/$name" | cut -d' ' -f1)" = "$want" ]; then
+              echo "asset=$name source=cache"; return 0
+            fi
+            # No `timeout`: the Chromium archive is 141 MiB and a truncated
+            # download fails the digest check in a way that reads as drift.
+            curl -fsSL --http1.1 --retry 5 --retry-all-errors --retry-delay 2 \
+              -o "$MIEN_ASSET_CACHE/$name" "$url"
+            local got
+            got=$(sha256sum "$MIEN_ASSET_CACHE/$name" | cut -d' ' -f1)
+            [ "$got" = "$want" ] || { echo "asset=$name sha256_mismatch expected=$want got=$got" >&2; exit 1; }
+            echo "asset=$name source=download"
+          }
+          fetch \
+            "https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/ungoogled-chromium-148.0.7778.215-1-x86_64_linux.tar.xz" \
+            chromium.tar.xz 70d239830332e5820aa34dfcb284161cac0429eee25da642830afe04bda717f4
+          fetch \
+            "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip" \
+            xray.zip b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
+
+          deploy/docker/build.sh \
+            --tag mien-server:local \
+            --server-binary target/x86_64-unknown-linux-gnu/release/mien-server \
+            --dist dist \
+            --assets-dir "$MIEN_ASSET_CACHE"
+
+          docker run -d --name mien-accept \
+            --read-only --tmpfs /tmp:rw,noexec,nosuid,size=1g --shm-size=1g \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --security-opt seccomp="$PWD/deploy/docker/seccomp/chromium.json" \
+            --security-opt apparmor=unconfined \
+            --user 10001:10001 --pids-limit 512 --memory 4g --cpus 2 \
+            --ulimit nofile=4096:4096 \
+            -p 18787:8787 -v mien-data:/data \
+            -e MIEN_BIND=0.0.0.0:8787 \
+            -e MIEN_PUBLIC_URL=http://127.0.0.1:18787 \
+            -e MIEN_ALLOW_DIRECT_EGRESS=1 \
+            --stop-timeout 20 mien-server:local
+          trap 'docker rm -f mien-accept >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 60); do
+            if docker exec mien-accept sh -c 'wget -qO- http://127.0.0.1:8787/healthz >/dev/null 2>&1'; then
+              echo "container ready after ${i}s"; break
+            fi
+            [ "$i" = 60 ] && { echo 'container never became healthy' >&2; docker logs mien-accept; exit 1; }
+            sleep 1
+          done
+          docker exec -e MIEN_PUBLIC_URL=http://127.0.0.1:18787 \
+            mien-accept verify-server.sh
       - name: Upload failed Playwright traces
         if: failure() && hashFiles('ui/test-results/**') != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -1107,7 +1107,6 @@ dependencies = [
  "sha2",
  "sqlx",
  "tempfile",
- "thiserror",
  "tokio",
  "tokio-tungstenite",
  "tonic",
@@ -1122,7 +1121,6 @@ name = "mien-server"
 version = "0.0.0"
 dependencies = [
  "aes-gcm",
- "anyhow",
  "argon2",
  "axum",
  "futures-util",

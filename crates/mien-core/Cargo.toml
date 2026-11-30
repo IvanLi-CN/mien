@@ -15,7 +15,6 @@ serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
-thiserror.workspace = true
 tracing.workspace = true
 tonic.workspace = true
 tonic-prost.workspace = true
@@ -33,3 +32,9 @@ tokio-tungstenite = "0.29"
 tempfile = "3"
 sqlx.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+
+# `tonic-prost` is referenced only by the code `tonic-prost-build` writes into
+# OUT_DIR, which cargo-machete cannot see. Removing it fails the build with
+# `unresolved module tonic_prost` inside the generated gRPC stubs.
+[package.metadata.cargo-machete]
+ignored = ["tonic-prost"]
