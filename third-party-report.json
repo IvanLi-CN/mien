@@ -276,6 +276,20 @@
       "policy": "frontend"
     },
     {
+      "id": "bun:@radix-ui/react-alert-dialog@1.2.1",
+      "version": "1.2.1",
+      "license": "MIT",
+      "distribution": "bundled-static-assets",
+      "obligations": "Retain the package license notice and source URL in the release license bundle; unknown expressions fail the PR gate.",
+      "sourceUrl": "git+https://github.com/radix-ui/primitives.git",
+      "evidencePaths": [
+        "bun.lock",
+        "package.json",
+        "node_modules/@radix-ui/react-alert-dialog/package.json"
+      ],
+      "policy": "frontend"
+    },
+    {
       "id": "bun:@radix-ui/react-dialog@1.3.1",
       "version": "1.3.1",
       "license": "MIT",
@@ -300,6 +314,20 @@
         "bun.lock",
         "package.json",
         "node_modules/@radix-ui/react-dropdown-menu/package.json"
+      ],
+      "policy": "frontend"
+    },
+    {
+      "id": "bun:@radix-ui/react-select@2.4.1",
+      "version": "2.4.1",
+      "license": "MIT",
+      "distribution": "bundled-static-assets",
+      "obligations": "Retain the package license notice and source URL in the release license bundle; unknown expressions fail the PR gate.",
+      "sourceUrl": "git+https://github.com/radix-ui/primitives.git",
+      "evidencePaths": [
+        "bun.lock",
+        "package.json",
+        "node_modules/@radix-ui/react-select/package.json"
       ],
       "policy": "frontend"
     },
