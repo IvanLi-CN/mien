@@ -238,8 +238,12 @@ jobs:
             -e MIEN_ALLOW_DIRECT_EGRESS=1 \
             --stop-timeout 20 mien-server:local
           trap 'docker rm -f mien-accept >/dev/null 2>&1 || true' EXIT
+          # The image ships `curl` but no `wget`, and the health probe is the
+          # shipped script rather than a hand-written one: probing with a tool the
+          # image does not have reports an unhealthy container that is in fact
+          # serving.
           for i in $(seq 1 60); do
-            if docker exec mien-accept sh -c 'wget -qO- http://127.0.0.1:8787/healthz >/dev/null 2>&1'; then
+            if docker exec mien-accept healthcheck.sh >/dev/null 2>&1; then
               echo "container ready after ${i}s"; break
             fi
             [ "$i" = 60 ] && { echo 'container never became healthy' >&2; docker logs mien-accept; exit 1; }
