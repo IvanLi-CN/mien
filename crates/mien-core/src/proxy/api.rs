@@ -26,7 +26,7 @@ use super::xray::{
     core::{InboundHandlerConfig, OutboundHandlerConfig},
     proxy::{
         http::{
-            Account as HttpAccount, ClientConfig as HttpClientConfig,
+            Account as HttpAccount, ClientConfig as HttpClientConfig, Header as HttpHeader,
             ServerConfig as HttpServerConfig,
         },
         shadowsocks::{
@@ -437,9 +437,21 @@ fn to_outbound(x: Outbound) -> Result<OutboundHandlerConfig, ApiError> {
                     .unwrap_or_default()
                     .into(),
             };
+            // HTTP 出站的认证头由 `ClientConfig.header` 承载；只靠
+            // `ServerEndpoint.user` 不会被发送，节点会一直等到握手超时。
+            let mut header = Vec::new();
+            if !a.username.is_empty() || !a.password.is_empty() {
+                use base64::Engine as _;
+                let raw = format!("{}:{}", a.username, a.password);
+                let encoded = base64::engine::general_purpose::STANDARD.encode(raw);
+                header.push(HttpHeader {
+                    key: "Proxy-Authorization".into(),
+                    value: format!("Basic {encoded}"),
+                });
+            }
             let cfg = HttpClientConfig {
                 server: Some(endpoint(s, account("xray.proxy.http.Account", &a))?),
-                header: vec![],
+                header,
             };
             ("xray.proxy.http.ClientConfig", cfg.encode_to_vec())
         }
