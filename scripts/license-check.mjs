@@ -17,6 +17,10 @@ const allowed = new Set([
   "Unicode-3.0",
   "Zlib",
   "BlueOak-1.0.0",
+  // `MPL-2.0` 是文件级 copyleft：只要不修改其源文件，分发不受影响。
+  // 仓库已在 `LICENSES/MPL-2.0.txt` 与 `NOTICE` 中登记该许可（Xray-core 等）。
+  // 前端侧目前只有 `@axe-core/playwright`，且只用于测试，不进入应用产物。
+  "MPL-2.0",
 ]);
 const sections = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
 const names = new Set(sections.flatMap((section) => Object.keys(manifest[section] ?? {})));
