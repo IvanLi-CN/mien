@@ -65,7 +65,7 @@ describe("KernelsPage", () => {
     });
     renderPage(command);
 
-    await waitFor(() => expect(screen.getByText("待登记可执行文件摘要")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("未记录可执行文件摘要")).toBeInTheDocument());
     expect(screen.getByRole("button", { name: "记录可执行文件摘要" })).toBeInTheDocument();
   });
 
@@ -77,7 +77,7 @@ describe("KernelsPage", () => {
     });
     renderPage(command);
 
-    await waitFor(() => expect(screen.getByText("可启动")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("摘要已记录")).toBeInTheDocument());
     expect(screen.queryByRole("button", { name: "记录可执行文件摘要" })).not.toBeInTheDocument();
   });
 
