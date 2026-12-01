@@ -406,5 +406,37 @@
  "RT-018": [
   "a_new_profile_downloads_directory_is_owner_only",
   "every_launch_pins_the_download_directory_to_the_profile"
+ ],
+ "UI-001": [
+  "1440×900 首屏结构完整且关键字段无需 hover"
+ ],
+ "UI-002": [
+  "1024px 首屏不横向溢出且侧轨为 collapsed",
+  "768px 首屏不横向溢出且侧轨为 collapsed",
+  "390px 首屏不横向溢出且侧轨为 hidden",
+  "1440px 首屏不横向溢出且侧轨为 expanded",
+  "卡片不会缩成不可读的多列网格"
+ ],
+ "UI-004": [
+  "每一条主要操作都能用 Tab 到达且焦点可见",
+  "删除对话框可以完全用键盘完成",
+  "reduced-motion 下抬升与呼吸动画关闭"
+ ],
+ "UI-007": [
+  "身份渐变只出现在 Space、orb 与 aura 上",
+  "状态色只用于状态，不用于装饰",
+  "没有大面积纯黑或纯白底色",
+  "卡片不是等宽四列墙",
+  "没有玻璃拟态或霓虹阴影"
+ ],
+ "UI-015": [
+  "profiles passes an axe scan",
+  "profile-new passes an axe scan",
+  "profile-detail passes an axe scan",
+  "profile-edit passes an axe scan",
+  "proxies passes an axe scan",
+  "kernels passes an axe scan",
+  "activity passes an axe scan",
+  "settings passes an axe scan"
  ]
 }

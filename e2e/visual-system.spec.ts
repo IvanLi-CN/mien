@@ -55,9 +55,18 @@ test("状态色只用于状态，不用于装饰", async ({ page }) => {
   const offenders = await page.evaluate((colors) => {
     const results: { className: string; color: string }[] = [];
     for (const node of document.querySelectorAll<HTMLElement>("body *")) {
-      if (node.closest(".profile-status")) continue;
-      if (node.closest(".proof-segment")) continue;
-      if (node.closest(".event-row--warn, .event-row--bad")) continue;
+      // 允许的语义：状态、proof、事件语气、降低保证警告、危险动作、
+      // Live session 里的可达性。它们都是"说状态"，不是装饰。
+      const statusContext = [
+        ".profile-status",
+        ".proof-segment",
+        ".event-row--warn",
+        ".event-row--bad",
+        ".profile-card__warning",
+        ".button--danger",
+        ".live-item",
+      ].join(", ");
+      if (node.closest(statusContext)) continue;
       const color = window.getComputedStyle(node).color;
       if (colors.includes(color)) {
         results.push({ className: node.className, color });
