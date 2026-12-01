@@ -235,12 +235,15 @@ impl ServerProcess {
             // `json!` 不接受计算出来的键，所以这里显式构一个 `Map`。
             ProxyProtocol::Http => {
                 let mut accounts = Map::new();
-                accounts.insert(credential("username"), Value::String(credential("password")));
+                accounts.insert(
+                    credential("username"),
+                    Value::String(credential("password")),
+                );
                 json!({
                     "protocol": "http",
                     "settings": {"accounts": Value::Object(accounts)}
                 })
-            },
+            }
             other => panic!("scenario protocol {other:?} has no controlled server"),
         }
     }
