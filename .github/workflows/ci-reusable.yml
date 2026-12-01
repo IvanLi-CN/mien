@@ -278,3 +278,40 @@ jobs:
           name: e2e-smoke-${{ github.run_id }}-${{ github.run_attempt }}
           path: ui/test-results/
           retention-days: 7
+  # 代理门禁需要真实的 Xray 二进制：`proxy_e2e` 在没有 `MIEN_XRAY_BIN` 时会
+  # 打印 skip 并直接返回，所以这些用例此前从未在 CI 里真正执行过，
+  # `PROXY-001`/`PROXY-003` 因此没有任何可核验的证据。这里下载固定的
+  # v26.11.9 资产并按 sha256 校验，再跑受控节点端到端。
+  proxy-e2e:
+    name: proxy e2e
+    runs-on: ubuntu-latest
+    needs: [integration]
+    if: always() && (inputs.job == 'all' || inputs.job == 'proxy-e2e')
+    continue-on-error: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Fetch the pinned Xray binary
+        shell: bash
+        env:
+          MIEN_ASSET_CACHE: ${{ github.workspace }}/target/proxy-assets
+        run: |
+          set -euo pipefail
+          mkdir -p "$MIEN_ASSET_CACHE"
+          url="https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip"
+          want=b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
+          curl -fsSL --http1.1 --retry 5 --retry-all-errors --retry-delay 2 \
+            -o "$MIEN_ASSET_CACHE/xray.zip" "$url"
+          got=$(sha256sum "$MIEN_ASSET_CACHE/xray.zip" | cut -d' ' -f1)
+          [ "$got" = "$want" ] || { echo "xray sha256_mismatch expected=$want got=$got" >&2; exit 1; }
+          unzip -o -q "$MIEN_ASSET_CACHE/xray.zip" -d "$MIEN_ASSET_CACHE/xray"
+          chmod +x "$MIEN_ASSET_CACHE/xray/xray"
+      - name: Proxy gateway e2e against a controlled node
+        shell: bash
+        env:
+          MIEN_XRAY_BIN: ${{ github.workspace }}/target/proxy-assets/xray/xray
+        run: |
+          set -euo pipefail
+          # 不走 skip 分支：变量已设置，任何 skip 都是配置错误。
+          cargo test -p mien-core --test proxy_e2e -- --nocapture --test-threads=1

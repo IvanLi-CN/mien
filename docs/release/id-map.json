@@ -480,5 +480,16 @@
  "UI-020": [
   "never appear in product code",
   "are never claimed as a pass in the UI"
+ ],
+ "PROXY-001": [
+  "socks5_auth_traffic_traverses_shared_engine",
+  "http_auth_traffic_traverses_shared_engine",
+  "wrong_credentials_never_reach_origin"
+ ],
+ "PROXY-003": [
+  "vless_traffic_traverses_shared_engine",
+  "vmess_traffic_traverses_shared_engine",
+  "shadowsocks_traffic_traverses_shared_engine",
+  "trojan_traffic_traverses_shared_engine"
  ]
 }

@@ -231,6 +231,20 @@ impl ServerProcess {
                 "protocol": "trojan",
                 "settings": {"clients": [{"password": credential("password")}]}
             }),
+            // Xray 的 socks/http 入站用 `accounts` 承载认证；空数组表示匿名。
+            ProxyProtocol::Socks5 => json!({
+                "protocol": "socks",
+                "settings": {
+                    "auth": "password",
+                    "accounts": [{"user": credential("username"), "pass": credential("password")}]
+                }
+            }),
+            ProxyProtocol::Http => json!({
+                "protocol": "http",
+                "settings": {
+                    "accounts": [{"user": credential("username"), "pass": credential("password")}]
+                }
+            }),
             other => panic!("scenario protocol {other:?} has no controlled server"),
         }
     }
@@ -824,6 +838,20 @@ async fn shadowsocks_traffic_traverses_shared_engine() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trojan_traffic_traverses_shared_engine() {
     proxied_traffic_traverses_shared_engine("trojan-tcp").await;
+}
+
+/// `PROXY-001`：SOCKS5 与 HTTP 认证代理用正确凭据接通、用错误凭据被拒。
+///
+/// 错误凭据由 `wrong_credentials_never_reach_origin` 统一覆盖（它遍历全部场景），
+/// 这里只补正路径，两个方向合起来才是这一条门禁的完整证据。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn socks5_auth_traffic_traverses_shared_engine() {
+    proxied_traffic_traverses_shared_engine("socks5-auth-tcp").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_auth_traffic_traverses_shared_engine() {
+    proxied_traffic_traverses_shared_engine("http-auth-tcp").await;
 }
 
 // ---------------------------------------------------------------------------
