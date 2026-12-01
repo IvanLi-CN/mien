@@ -43,7 +43,7 @@ export XRAY=/opt/homebrew/bin/xray
 
 | VER | 状态 | 计划命令与 fixture |
 | --- | --- | --- |
-| `VER-PROXY-001` | `pending` | 受控节点 + 真实引擎的端到端已进 CI（`proxy_e2e` job）：VLESS/VMess/Shadowsocks/Trojan 与 **HTTP 认证代理** 正向接通、错误凭据拒绝且不触达源站。`HTTPS` 与 `SOCKS5` 出站仍缺：上游 `socks.ClientConfig` 是空消息，凭据与地址无处安放，因此 `proxy::api` 明确拒绝 `socks`，没有静默降级；`PROXY-001` 的 SOCKS5 半个断言仍为 blocked。浏览器探针页未覆盖。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-001` | `pending` | 受控节点 + 真实引擎的端到端已进 CI（`proxy-e2e` job）：VLESS/VMess/Shadowsocks/Trojan 正向接通，错误凭据对全部场景都拒绝且不触达源站。仍缺三项：**(1)** HTTP 出站在真实 Xray 上不通——引擎日志显示已交给 `xray.proxy.http.ClientConfig`，节点侧以 `failed to read http request > EOF` 结束，用例以 `#[ignore]` 保留为已知缺陷；**(2)** `socks.ClientConfig` 在 v26.11.9 是空消息，地址与凭据无处安放，`proxy::api` 明确拒绝 `socks` 而非静默降级；**(3)** HTTPS 未实测。`PROXY-001` 因此不映射任何测试，缺口如实记为 missing。浏览器探针页未覆盖。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-002` | `pending` | 未声明协议/传输、缺失凭据、未知加密方法已有稳定码（`cargo test -p mien-core --lib proxy::api`、`--lib proxy::keys`）；缺错误端口（0/越界）与超长字段用例，代理输入也不拒绝未知字段。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-003` | `pending` | 引用计数共享与释放有单元与真实引擎证据，但“全宿主只有一个引擎”无断言，且 `StartProfile` 先 attach 代理再探测沙箱，不满足“沙箱校验失败时不创建任何代理资源”。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-004` | `pending` | `verify_binary_sha256` 会返回 `PROXY_ENGINE_NOT_FOUND`/`PROXY_ENGINE_CHECKSUM_MISMATCH`，但没有对应测试；“安装阶段校验 `sha256` 与 `asset_sha256` 一致”无实现。fixture 根 `fixtures/proxy/` |

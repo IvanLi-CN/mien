@@ -853,10 +853,18 @@ async fn trojan_traffic_traverses_shared_engine() {
     proxied_traffic_traverses_shared_engine("trojan-tcp").await;
 }
 
-/// `PROXY-001`：HTTP 认证代理用正确凭据接通，错误凭据被拒。
+/// `PROXY-001` 的 HTTP 正路径：**当前为已知缺陷，不参与通过判定**。
 ///
-/// 错误凭据由 `wrong_credentials_never_reach_origin` 统一覆盖（它遍历全部场景），
-/// 这里只补正路径，两个方向合起来才是这一条门禁的完整证据。
+/// 真实节点上的证据是：引擎把请求交给 `xray.proxy.http.ClientConfig` 出站
+/// （日志 `accepted http://… [rt:…:in -> out:…]`），受控节点的 HTTP 入站随后
+/// 以 `failed to read http request > EOF` 结束——客户端连上后没有发出第二个
+/// 字节。错误凭据一侧（`wrong_credentials_never_reach_origin`）仍然会通过，
+/// 因为它只要求源站不被触达。
+///
+/// 保留这个用例而不是删掉：它是唯一能把「HTTP 出站在真实 Xray 上不通」
+/// 复现出来的地方，`--ignored` 手动跑。门禁 `PROXY-001` 因此保持未映射——
+/// 缺口如实记为 missing，不拿一个红用例充当证据。
+#[ignore = "known defect: the HTTP outbound closes before sending a request"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_auth_traffic_traverses_shared_engine() {
     proxied_traffic_traverses_shared_engine("http-auth-tcp").await;
