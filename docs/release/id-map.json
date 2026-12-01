@@ -494,5 +494,8 @@
  ],
  "RT-005": [
   "restart_container_retains_data_without_orphans"
+ ],
+ "ENGINE-006": [
+  "the_engine_argv_is_only_the_config_path"
  ]
 }

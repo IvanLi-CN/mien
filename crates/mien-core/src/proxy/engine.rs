@@ -102,9 +102,8 @@ impl EngineProcess {
             )
         })?;
         let mut cmd = Command::new(bin);
-        cmd.arg("run")
-            .arg(format!("-config={}", path.display()))
-            .stdin(Stdio::null())
+        cmd.args(engine_args(&path));
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -233,6 +232,14 @@ fn reserve_port() -> std::io::Result<u16> {
     let l = std::net::TcpListener::bind("127.0.0.1:0")?;
     Ok(l.local_addr()?.port())
 }
+/// 引擎进程的 argv：`run` 加一个配置路径。
+///
+/// 凭据只写在那个 0600 文件里（`mode_file`），从不经 argv 传递；
+/// `the_engine_argv_is_only_the_config_path` 钉住这一点。
+fn engine_args(config: &Path) -> [String; 2] {
+    ["run".to_owned(), format!("-config={}", config.display())]
+}
+
 async fn pump<R: tokio::io::AsyncRead + Unpin>(r: R, t: mpsc::Sender<String>) {
     let mut lines = BufReader::new(r).lines();
     while let Ok(Some(s)) = lines.next_line().await {
@@ -859,5 +866,21 @@ mod tests {
         c.acquire(b("a", s.key.clone()), &s).unwrap();
         assert!(c.release("a").unwrap());
         assert!(!c.release("a").unwrap())
+    }
+    /// `ENGINE-006`：凭据只在配置文件里，argv 只有 `run` 和配置路径。
+    ///
+    /// 把凭据当 argv 传给引擎会让它们出现在 `ps` 和审计日志里；这里钉住
+    /// 唯一的传参形式，将来改动改到 argv 就会红。
+    #[test]
+    fn the_engine_argv_is_only_the_config_path() {
+        let args = engine_args(Path::new("/tmp/mien-xray/abc/bootstrap.json"));
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0], "run");
+        assert_eq!(args[1], "-config=/tmp/mien-xray/abc/bootstrap.json");
+        for arg in args {
+            assert!(!arg.contains("password"));
+            assert!(!arg.contains("user"));
+            assert!(!arg.contains("auth"));
+        }
     }
 }
