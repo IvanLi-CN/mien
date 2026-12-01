@@ -490,6 +490,21 @@ const fn default_copy_proxy() -> bool {
     true
 }
 
+/// `POST /api/v1/profiles/{id}/migrate-kernel` 请求体。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MigrateKernelInput {
+    pub kernel_version: String,
+}
+
+/// 迁移响应：前后版本都要回给调用方，审计与 UI 都依赖它。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct MigrateKernelView {
+    pub from_version: String,
+    pub to_version: String,
+}
+
 // ---------------------------------------------------------------------------
 // 列表查询与游标
 // ---------------------------------------------------------------------------
@@ -1215,6 +1230,142 @@ async fn clone_proxy(state: &AppState, proxy_id: &str) -> Result<ProxyId, ApiErr
         .await
         .map_err(ApiError::from_core)?;
     Ok(created.id)
+}
+
+// ---------------------------------------------------------------------------
+// 内核迁移
+// ---------------------------------------------------------------------------
+
+/// 迁移结果：审计与响应都需要迁移前后的版本。
+pub struct KernelMigration {
+    pub from_version: String,
+    pub to_version: String,
+}
+
+/// 把档案绑定到另一个内核版本（`RT-026`）。
+///
+/// 顺序是刻意的：先确认档案不在运行，再做全部 preflight，最后才写绑定。
+/// 任何一步失败都保留原 `kernel_version` 与数据目录，不留半成品。
+///
+/// # Errors
+/// 档案不存在/已删除/已归档、运行时非终态、目标版本非法、内核缺失、
+/// 摘要不符或存储错误。
+pub async fn migrate_kernel(
+    state: &AppState,
+    id: &str,
+    target_version: &str,
+) -> Result<KernelMigration, ApiError> {
+    let repository = repository(state)?;
+    let profile = load_profile(state, id).await?;
+    match profile.status {
+        ProfileStatus::Deleted => return Err(ApiError::profile_deleted()),
+        ProfileStatus::Archived => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                ErrorCode::ProfileArchived,
+                "Archived profiles cannot migrate kernels.",
+            ));
+        }
+        ProfileStatus::Active => {}
+    }
+
+    // 运行中的档案不能被改绑定：进程还在用旧内核，改行只会让两边对不上。
+    let runtime_id = view::runtime_id(&profile.id);
+    if state.supervisor().state(&runtime_id).is_some() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::RuntimeConflict,
+            "Stop the runtime before migrating its kernel.",
+        ));
+    }
+
+    if !valid_kernel_version(target_version) {
+        return Err(ApiError::validation(
+            "kernel_version",
+            "must be four dot-separated numeric components",
+        ));
+    }
+    if target_version == profile.kernel_version {
+        // 幂等：目标与当前一致时不写审计，也不假装发生过迁移。
+        return Ok(KernelMigration {
+            from_version: profile.kernel_version.clone(),
+            to_version: profile.kernel_version.clone(),
+        });
+    }
+
+    preflight_kernel(state, target_version)?;
+
+    repository
+        .update(
+            &profile.id,
+            ProfilePatch {
+                kernel_version: Some(target_version.to_owned()),
+                ..ProfilePatch::default()
+            },
+        )
+        .await
+        .map_err(ApiError::from_core)?;
+
+    Ok(KernelMigration {
+        from_version: profile.kernel_version,
+        to_version: target_version.to_owned(),
+    })
+}
+
+/// 目标内核的 preflight：文件存在；当目标版本就是清单钉住的那个版本时，
+/// 摘要必须与清单一致。
+///
+/// 能力清单只描述它自己那一个版本（`kernel_version` + `sha256`），因此对别的
+/// 版本只能确认文件存在，不能凭空断言摘要——那会把「未验证」谎报为「已验证」。
+/// 不写任何绑定，因此可以反复调用。
+fn preflight_kernel(state: &AppState, target_version: &str) -> Result<PathBuf, ApiError> {
+    let manifest = manifest()?;
+    let path = resolve_kernel_for_version(state, target_version)?;
+    if target_version == manifest.kernel_version && !manifest.sha256.is_empty() {
+        let sha256 =
+            mien_core::kernel::registry::binary_sha256(&path).map_err(ApiError::from_core)?;
+        if sha256 != manifest.sha256 {
+            return Err(ApiError::from_core(CoreError::validation(
+                ErrorCode::KernelChecksumMismatch,
+                format!(
+                    "kernel {target_version} digest {sha256} does not match the pinned manifest {}",
+                    manifest.sha256
+                ),
+            )));
+        }
+    }
+    Ok(path)
+ }
+
+/// 按版本解析内核可执行文件；`MIEN_KERNEL_BIN` 只覆盖清单钉住的版本。
+fn resolve_kernel_for_version(state: &AppState, version: &str) -> Result<PathBuf, ApiError> {
+    let manifest = manifest()?;
+    if version == manifest.kernel_version {
+        if let Some(path) = state.kernel_bin() {
+            return Ok(path.to_path_buf());
+        }
+    }
+    [
+        "Chromium.app/Contents/MacOS/Chromium",
+        "Chromium",
+        "chrome",
+    ]
+    .into_iter()
+    .map(|name| {
+        state
+            .data_root()
+            .join("kernels")
+            .join(version)
+            .join(platform_triplet())
+            .join(name)
+    })
+    .find(|candidate| candidate.is_file())
+    .ok_or_else(|| {
+        ApiError::from_core(CoreError::validation(
+            ErrorCode::KernelVersionNotFound,
+            format!("kernel {version} is not installed"),
+        ))
+    })
 }
 
 // ---------------------------------------------------------------------------
