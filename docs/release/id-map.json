@@ -395,5 +395,11 @@
  "SEC-006": [
   "the shipped exception list is valid and empty",
   "an empty SBOM is rejected"
+ ],
+ "RT-026": [
+  "a_missing_target_kernel_leaves_the_binding_untouched",
+  "a_malformed_version_is_rejected_before_preflight",
+  "migrating_to_the_current_version_is_a_no_op",
+  "a_deleted_profile_cannot_migrate"
  ]
 }

@@ -16,8 +16,9 @@ use serde_json::{Value, json};
 
 use super::idempotency::{self, Key, Outcome, RequestFingerprint};
 use super::{
-    ApiError, DuplicateInput, ProfileInput, ProfilePatchInput, accepted, created, no_content, ok,
-    parse_body, parse_list_query, parse_permanent,
+    ApiError, DuplicateInput, MigrateKernelInput, MigrateKernelView, ProfileInput,
+    ProfilePatchInput, accepted, created, no_content, ok, parse_body, parse_list_query,
+    parse_permanent,
 };
 use crate::RequestId;
 use crate::auth::Principal;
@@ -44,6 +45,10 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/profiles/{profile_id}/start", post(start))
         .route("/api/v1/profiles/{profile_id}/stop", post(stop))
         .route("/api/v1/profiles/{profile_id}/runtime", get(runtime))
+        .route(
+            "/api/v1/profiles/{profile_id}/migrate-kernel",
+            post(migrate_kernel),
+        )
         .route("/api/v1/profiles/{profile_id}/viewer", post(viewer))
         .route(
             "/api/v1/profiles/{profile_id}/export",
@@ -459,6 +464,47 @@ async fn runtime(
     }
     match super::runtime(&state, &profile_id).await {
         Ok(runtime) => ok(&runtime),
+        Err(error) => error.into_response(&request_id),
+    }
+}
+
+/// `POST /api/v1/profiles/{id}/migrate-kernel`。
+///
+/// 失败时原绑定不变，所以不需要事务包裹；成功后记一条带前后版本的审计。
+async fn migrate_kernel(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Extension(request_id): Extension<RequestId>,
+    Path(profile_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    if let Err(error) = require_scope(&principal, SCOPE_WRITE) {
+        return error.into_response(&request_id);
+    }
+    let input: MigrateKernelInput = match parse_body(&body) {
+        Ok(input) => input,
+        Err(error) => return error.into_response(&request_id),
+    };
+    match super::migrate_kernel(&state, &profile_id, &input.kernel_version).await {
+        Ok(migration) => {
+            if migration.from_version != migration.to_version {
+                audit_profile(
+                    &state,
+                    "profile.kernel_migrated",
+                    &profile_id,
+                    &request_id,
+                    json!({
+                        "from_version": migration.from_version,
+                        "to_version": migration.to_version,
+                    }),
+                )
+                .await;
+            }
+            ok(&MigrateKernelView {
+                from_version: migration.from_version,
+                to_version: migration.to_version,
+            })
+        }
         Err(error) => error.into_response(&request_id),
     }
 }
