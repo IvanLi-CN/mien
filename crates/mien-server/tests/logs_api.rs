@@ -195,17 +195,15 @@ async fn create_profile(app: axum::Router, session: &Session, name: &str) -> Str
         .to_owned()
 }
 
-/// 在档案目录里写一份日志：模拟一次已结束的运行时留下的轮转文件。
+/// 在档案目录里写一份日志：用真实的写入路径，因此脱敏也会发生。
+///
+/// 直接写 JSON 会绕过 `RuntimeLogs::record`，测出来的就不是产品行为。
 fn seed_logs(root: &std::path::Path, profile_id: &str, lines: &[&str]) {
     let dir = root.join("profiles").join(profile_id).join("logs");
-    std::fs::create_dir_all(&dir).expect("logs dir");
-    let mut text = String::new();
-    for (index, line) in lines.iter().enumerate() {
-        text.push_str(&format!(
-            "{{\"ts\":\"2026-01-01T00:00:0{index}Z\",\"stream\":\"stderr\",\"line\":\"{line}\"}}\n"
-        ));
+    let logs = mien_core::runtime::logs::RuntimeLogs::new(&dir).expect("logs");
+    for line in lines {
+        logs.record("stderr", line);
     }
-    std::fs::write(dir.join("runtime.jsonl"), text).expect("write logs");
 }
 
 // ---------------------------------------------------------------------------

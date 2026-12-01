@@ -151,7 +151,9 @@ impl RuntimeLogs {
                 if line.trim().is_empty() {
                     continue;
                 }
-                lines.push_back(line.to_owned());
+                // 写入时已经脱敏过；这里再做一次，覆盖旧版本留下的未脱敏文件。
+                // 日志端点的契约是"响应无凭据"，不能依赖文件是在哪个版本写的。
+                lines.push_back(redact(line));
                 if lines.len() > limit {
                     lines.pop_front();
                 }
