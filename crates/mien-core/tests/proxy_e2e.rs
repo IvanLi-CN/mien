@@ -360,21 +360,6 @@ impl ServerProcess {
     }
 }
 
-/// Polls until `port` accepts a TCP connection.
-async fn wait_port(port: u16, what: &str) {
-    let deadline = tokio::time::Instant::now() + STARTUP_TIMEOUT;
-    loop {
-        if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "{what} did not listen on 127.0.0.1:{port} within {STARTUP_TIMEOUT:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-}
-
 /// `inbound>>><tag>>>>traffic>>>uplink` as measured inside the server process.
 async fn server_inbound_uplink(bin: &Path, api_port: u16, tag: &str) -> u64 {
     server_inbound_counter(bin, api_port, tag, "uplink").await
