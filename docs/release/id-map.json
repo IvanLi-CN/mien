@@ -48,11 +48,12 @@
   "crud_covers_create_read_update_duplicate_archive_restore_and_delete"
  ],
  "RT-020": [
-  "bounded_restart_escalates_then_fails"
+  "bounded_restart_escalates_then_fails",
+  "explicit_stop_wins_over_pending_restart",
+  "a_nonzero_exit_still_counts_as_a_crash"
  ],
  "RT-023": [
-  "reconcile_kills_only_attributable_leftovers",
-  "boot_settles_a_running_row_without_metadata"
+  "real_kernel_reconciles_after_control_plane_restart"
  ],
  "RT-024": [
   "three_modes_launch_with_explicit_guarantees"
@@ -401,5 +402,9 @@
   "a_malformed_version_is_rejected_before_preflight",
   "migrating_to_the_current_version_is_a_no_op",
   "a_deleted_profile_cannot_migrate"
+ ],
+ "RT-018": [
+  "a_new_profile_downloads_directory_is_owner_only",
+  "every_launch_pins_the_download_directory_to_the_profile"
  ]
 }

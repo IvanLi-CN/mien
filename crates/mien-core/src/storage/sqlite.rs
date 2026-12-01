@@ -314,6 +314,20 @@ pub(crate) fn create_profile_dirs(profile_dir: &Path) -> Result<(), CoreError> {
     for child in ["chrome", "downloads", "logs"] {
         std::fs::create_dir(profile_dir.join(child)).map_err(|_| CoreError::Storage)?;
     }
+    // `RT-018`: 下载目录只允许当前用户读写；其它档案通过这里落到各自的
+    // `<data-root>/profiles/<id>/downloads`，不共享一个可写的落地区。
+    restrict_downloads_dir(&profile_dir.join("downloads"))?;
+    Ok(())
+}
+
+/// 把目录收紧到 `0700`。只动目录自身的模式位，不递归改内容。
+pub(crate) fn restrict_downloads_dir(dir: &Path) -> Result<(), CoreError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|_| CoreError::Storage)?;
+    }
     Ok(())
 }
 fn safe_child(root: &Path, relative: PathBuf) -> Result<PathBuf, CoreError> {
@@ -491,13 +505,24 @@ mod tests {
                     .join("downloads")
                     .is_dir()
             );
-            assert!(
-                repository
-                    .profile_dir(&copy.id)
-                    .expect("path")
-                    .join("downloads")
-                    .is_dir()
-            );
+            let downloads = repository
+                .profile_dir(&copy.id)
+                .expect("path")
+                .join("downloads");
+            assert!(downloads.is_dir());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&downloads)
+                    .expect("downloads metadata")
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(
+                    mode, 0o700,
+                    "RT-018: a profile's downloads directory must not be group/world writable"
+                );
+            }
         });
         let _ = std::fs::remove_dir_all(path);
     }
@@ -522,6 +547,29 @@ mod tests {
             assert_eq!(source.fingerprint.platform, copy.fingerprint.platform);
         });
         let _ = std::fs::remove_dir_all(path);
+    }
+
+    /// `RT-018`: 下载目录建出来就是 `0700`，不靠后续步骤收紧。
+    #[test]
+    fn a_new_profile_downloads_directory_is_owner_only() {
+        let root = std::env::temp_dir().join(format!("mien-dirs-{}", ProfileId::new().0));
+        create_profile_dirs(&root).expect("create dirs");
+        let downloads = root.join("downloads");
+        assert!(downloads.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&downloads)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                mode, 0o700,
+                "RT-018: downloads must not be group or world accessible"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
