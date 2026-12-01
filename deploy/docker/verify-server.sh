@@ -517,6 +517,19 @@ if start_once 'start1'; then
 fi
 
 # ---------------------------------------------------------------------------
+# 5b. Viewer stays closed (`RT-010`)
+# ---------------------------------------------------------------------------
+# 镜像刻意不带 noVNC/x11vnc：一次性令牌没落地之前，暴露一个可重放的远程画面
+# 比不提供查看器更危险。这里从 API 侧确认「默认关闭」不是靠文档承诺。
+say '== viewer =='
+viewer=$(api POST "/api/v1/profiles/$PROFILE_ID/viewer" '')
+viewer_status=$(status_of_response "$viewer")
+viewer_code=$(body_of "$viewer" | jq -r '.code // empty' 2>/dev/null || true)
+expect_equal 'viewer_status' "$viewer_status" '404'
+expect_equal 'viewer_error_code' "${viewer_code:-missing}" 'VIEWER_NOT_AVAILABLE'
+pass 'rt010_viewer_closed_by_default'
+
+# ---------------------------------------------------------------------------
 # 6. Stop, relaunch, stop again
 # ---------------------------------------------------------------------------
 say '== runtime stop #1 =='
