@@ -268,7 +268,13 @@
   "live_xray_crash_then_rebuild_original_api_port"
  ],
  "RT-025": [
-  "retention_prunes_the_oldest_prefix_and_advances_the_floor"
+  "an_unauthenticated_read_is_401",
+  "an_unknown_profile_is_404_profile_not_found",
+  "a_profile_that_never_ran_is_404_runtime_not_found",
+  "a_limit_outside_the_range_is_422",
+  "an_unknown_query_parameter_is_rejected",
+  "retained_logs_are_returned_newest_last_and_bounded",
+  "credentials_and_urls_never_reach_the_client"
  ],
  "FP-004": [
   "repeated_launches_of_one_profile_produce_byte_identical_argv"
@@ -444,5 +450,10 @@
   "中文标签没有被强制大写或被截断",
   "档案语言与时区不跟随界面语言",
   "标识与度量使用等宽字体"
+ ],
+ "UI-021": [
+  "shows the bounded tail with its limit",
+  "marks a truncated tail",
+  "shows the stable error code and a retry when the endpoint fails"
  ]
 }
