@@ -354,6 +354,16 @@ export const resources = {
       loading: "读取中…",
       empty: "还没有运行时事件。启动一个档案后，这里会记录启动、停止与崩溃。",
       error: { load: "读取事件失败" },
+      audit: {
+        title: "审计事件",
+        filters: "审计筛选",
+        eventType: "事件类型",
+        profileId: "档案 ID",
+        action: "动作",
+        from: "起始时间",
+        to: "结束时间",
+        empty: "还没有审计事件。创建、迁移或归档档案后，这里会记录动作与结果。",
+      },
     },
   },
   en: {
@@ -720,6 +730,17 @@ export const resources = {
       empty:
         "No runtime events yet. Start a profile and its start, stop and crash will appear here.",
       error: { load: "Loading events failed" },
+      audit: {
+        title: "Audit events",
+        filters: "Audit filters",
+        eventType: "Event type",
+        profileId: "Profile ID",
+        action: "Action",
+        from: "From",
+        to: "To",
+        empty:
+          "No audit events yet. Creating, migrating or archiving a profile records the action and its result here.",
+      },
     },
   },
 };

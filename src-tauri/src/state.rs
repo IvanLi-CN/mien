@@ -1251,6 +1251,25 @@ impl AppState {
         })
     }
 
+    /// 审计事件一页（`UI-013`）：复用核心的筛选与游标，与 HTTP 端点同源。
+    ///
+    /// 筛选字段名与契约一致：`event_type` / `profile_id` / `action` / `from` / `to`。
+    pub async fn audit_events(
+        &self,
+        filter: mien_core::storage::audit::AuditFilter,
+        cursor: Option<mien_core::storage::audit::AuditCursor>,
+        limit: u32,
+    ) -> Result<Vec<mien_core::storage::audit::AuditRow>, CoreError> {
+        let page = mien_core::storage::audit::list(
+            self.pool(),
+            &filter,
+            cursor.as_ref(),
+            limit.clamp(1, 200),
+        )
+        .await?;
+        Ok(page.rows)
+    }
+
     /// 档案的有界、脱敏日志尾部（`RT-025` / `UI-021`）。
     ///
     /// 与 HTTP 端点同源：先看进程内尾部，再退回 `logs/` 下的轮转文件。
