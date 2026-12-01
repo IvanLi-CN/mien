@@ -62,6 +62,7 @@ describe("ActivityPage", () => {
           event(2, "runtime.running"),
         ];
       }
+      if (name === "audit_events") return [];
       throw new Error(`unexpected command: ${name}`);
     });
     const { container } = renderPage(command);
@@ -133,7 +134,6 @@ describe("ActivityPage audit filters (UI-013)", () => {
     const calls: unknown[] = [];
     const { command } = createCommandMock(async (name, args) => {
       if (name === "events_list") return [];
-      if (name === "audit_events") return [];
       if (name === "audit_events") {
         calls.push(args);
         return audit;
