@@ -131,6 +131,45 @@ pub async fn runtime_status(
     Ok(state.runtime_status(&profile_id).await?)
 }
 
+/// 审计筛选入参；字段名与 `auditList` 契约一致。
+#[derive(Debug, serde::Deserialize, Default)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub struct AuditFilterInput {
+    #[serde(default)]
+    pub event_type: Option<String>,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub to: Option<String>,
+}
+
+/// 审计事件一页（`UI-013`）。
+#[tauri::command]
+pub async fn audit_events(
+    state: State<'_, AppState>,
+    filter: Option<AuditFilterInput>,
+    limit: Option<u32>,
+) -> CommandResult<Vec<mien_core::storage::audit::AuditRow>> {
+    let filter = filter.unwrap_or_default();
+    Ok(state
+        .audit_events(
+            mien_core::storage::audit::AuditFilter {
+                action: filter.action,
+                event_type: filter.event_type,
+                profile_id: filter.profile_id,
+                from: filter.from,
+                to: filter.to,
+            },
+            None,
+            limit.unwrap_or(100),
+        )
+        .await?)
+}
+
 /// 档案的有界、脱敏日志尾部（`RT-025` / `UI-021`）。
 #[tauri::command]
 pub async fn profile_logs(
