@@ -151,8 +151,8 @@ describe("ActivityPage audit filters (UI-013)", () => {
       const filtered = calls.at(-1) as { filter?: Record<string, string> } | undefined;
       expect(filtered?.filter?.event_type).toBe("profile.kernel_migrated");
     });
-    // 精确事件名原样显示。
-    expect(screen.getByText("profile.kernel_migrated")).toBeInTheDocument();
+    // 精确事件名原样显示；它同时是事件类型与动作，因此会出现多次。
+    expect(screen.getAllByText("profile.kernel_migrated").length).toBeGreaterThan(0);
   });
 
   it("shows an explanation instead of a blank audit list", async () => {
