@@ -49,6 +49,7 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/profiles/{profile_id}/migrate-kernel",
             post(migrate_kernel),
         )
+        .route("/api/v1/profiles/{profile_id}/logs", get(logs))
         .route("/api/v1/profiles/{profile_id}/viewer", post(viewer))
         .route(
             "/api/v1/profiles/{profile_id}/export",
@@ -509,6 +510,46 @@ async fn migrate_kernel(
     }
 }
 
+/// `GET /api/v1/profiles/{id}/logs?limit=`（`RT-025`）。
+async fn logs(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Extension(request_id): Extension<RequestId>,
+    Path(profile_id): Path<String>,
+    uri: Uri,
+) -> Response {
+    if let Err(error) = require_scope(&principal, SCOPE_READ) {
+        return error.into_response(&request_id);
+    }
+    let params = match crate::query::query_map(&uri) {
+        Ok(params) => params,
+        Err(error) => return error.into_response(&request_id),
+    };
+    let mut unknown: Vec<&String> = params
+        .keys()
+        .filter(|key| key.as_str() != "limit")
+        .collect();
+    unknown.sort();
+    if let Some(first) = unknown.first() {
+        return ApiError::validation("query", format!("unknown parameter `{first}`"))
+            .into_response(&request_id);
+    }
+    let limit = match params.get("limit") {
+        Some(raw) => match raw.parse::<usize>() {
+            Ok(value) => Some(value),
+            Err(_) => {
+                return ApiError::validation("limit", "must be a positive integer")
+                    .into_response(&request_id);
+            }
+        },
+        None => None,
+    };
+    match super::logs(&state, &profile_id, limit).await {
+        Ok(tail) => ok(&tail),
+        Err(error) => error.into_response(&request_id),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 幂等包装
 // ---------------------------------------------------------------------------
@@ -617,7 +658,7 @@ async fn viewer(
     }
     // 默认关闭：没有配置入口就明确不可用，不给一个指不到东西的 URL。
     let Some(base) = viewer_base_url() else {
-        return super::ApiError::validation(
+        return ApiError::validation(
             "viewer",
             "the viewer entry point is not enabled; set MIEN_VIEWER_BASE_URL",
         )
