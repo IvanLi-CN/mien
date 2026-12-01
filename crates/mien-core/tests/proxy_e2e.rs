@@ -53,7 +53,7 @@ use mien_core::{
     runtime::ProxyAttach,
 };
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -231,19 +231,14 @@ impl ServerProcess {
                 "protocol": "trojan",
                 "settings": {"clients": [{"password": credential("password")}]}
             }),
-            // Xray 的 http 入站把认证放进 `accounts` 映射（用户名 → 密码）。
-            // `json!` 不接受计算出来的键，所以这里显式构一个 `Map`。
-            ProxyProtocol::Http => {
-                let mut accounts = Map::new();
-                accounts.insert(
-                    credential("username"),
-                    Value::String(credential("password")),
-                );
-                json!({
-                    "protocol": "http",
-                    "settings": {"accounts": Value::Object(accounts)}
-                })
-            }
+            // HTTP 入站的 `accounts` 是 `[]*conf.HTTPAccount`，不是 proto 里写的
+            // map；`json: cannot unmarshal object into Go struct field` 就是这么来的。
+            ProxyProtocol::Http => json!({
+                "protocol": "http",
+                "settings": {
+                    "accounts": [{"user": credential("username"), "pass": credential("password")}]
+                }
+            }),
             other => panic!("scenario protocol {other:?} has no controlled server"),
         }
     }
