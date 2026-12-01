@@ -491,5 +491,8 @@
   "vmess_traffic_traverses_shared_engine",
   "shadowsocks_traffic_traverses_shared_engine",
   "trojan_traffic_traverses_shared_engine"
+ ],
+ "RT-005": [
+  "restart_container_retains_data_without_orphans"
  ]
 }

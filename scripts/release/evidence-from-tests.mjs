@@ -8,6 +8,12 @@
  * 用法：
  *   node scripts/release/evidence-from-tests.mjs \
  *     --map id-map.json --results rust-results.txt --out release-gate.json
+ *
+ * 可选的结果源（可叠加，来源会记进条目的 command）：
+ *   --results         libtest 输出（`test name ... ok`）
+ *   --node-results    `node --test --test-reporter=tap`
+ *   --ui-results      vitest `--reporter=json`
+ *   --shell-results   容器验收脚本的 `PASS <name>` 行（见 `RT-005`）
  */
 import { readFileSync, writeFileSync } from "node:fs";
 
@@ -62,6 +68,18 @@ if (args["ui-results"]) {
   }
   sources.push("vitest run src/ui");
 }
+
+// 容器验收脚本（`deploy/docker/verify-server.sh`）不是测试框架，但它的每条
+// 断言都输出一行 `PASS <name>`；容器重启这类只在 real image 里成立的门禁
+// （`RT-005`）靠这个源取证。只有 `PASS` 开头才算通过，`FAIL`/`BLOCKED` 不会
+// 被算进去，所以它不会比脚本本身宽松。
+if (args["shell-results"]) {
+  for (const line of readFileSync(args["shell-results"], "utf8").split("\n")) {
+    const match = line.match(/^PASS (.+)$/);
+    if (match) passed.add(match[1].trim());
+  }
+  sources.push("deploy/docker/verify-server.sh (container acceptance)");
+ }
 
 const generatedAt = new Date().toISOString();
 const command = sources.join(" + ");
