@@ -1527,6 +1527,70 @@ pub async fn runtime(state: &AppState, id: &str) -> Result<view::RuntimeView, Ap
     }
 }
 
+/// `GET /api/v1/profiles/{id}/logs?limit=` 的响应体。
+#[derive(Debug, Clone, Serialize)]
+pub struct LogTail {
+    pub lines: Vec<String>,
+    /// 请求的上限；与 `lines.len()` 一起说明是否被截断。
+    pub limit: usize,
+    pub truncated: bool,
+}
+
+/// 日志尾部上限：与 `RuntimeLogs::tail` 的硬上限一致。
+pub const MAX_LOG_LINES: usize = 1000;
+
+/// 读取档案的有界、脱敏日志尾部（`RT-025`）。
+///
+/// 先看内存尾部（进程内仍有运行时），再退回磁盘轮转文件（服务端重启后）。
+/// 两处都为空时返回 `RUNTIME_NOT_FOUND`：档案存在但从没启动过，也没有保留日志。
+///
+/// # Errors
+/// 档案不存在/已删除、limit 越界或存储/IO 错误。
+pub async fn logs(state: &AppState, id: &str, limit: Option<usize>) -> Result<LogTail, ApiError> {
+    let limit = limit.unwrap_or(200);
+    if !(1..=MAX_LOG_LINES).contains(&limit) {
+        return Err(ApiError::validation(
+            "limit",
+            format!("must be between 1 and {MAX_LOG_LINES}"),
+        ));
+    }
+    let repository = repository(state)?;
+    let profile = load_profile(state, id).await?;
+    if profile.status == ProfileStatus::Deleted {
+        return Err(ApiError::profile_deleted());
+    }
+
+    let runtime_id = view::runtime_id(&profile.id);
+    // 进程内没有这条运行时就从磁盘读：服务端重启后内存尾部是空的。
+    let mut lines = state
+        .supervisor()
+        .logs_tail(&runtime_id, limit)
+        .unwrap_or_default();
+
+    if lines.is_empty() {
+        let dir = repository
+            .profile_dir(&profile.id)
+            .map_err(ApiError::from_core)?
+            .join("logs");
+        lines = mien_core::runtime::logs::RuntimeLogs::tail_from_dir(&dir, limit)
+            .map_err(|error| ApiError::storage(&error))?;
+    }
+
+    if lines.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::RuntimeNotFound,
+            "This profile has no runtime logs.",
+        ));
+    }
+    let truncated = lines.len() >= limit;
+    Ok(LogTail {
+        lines,
+        limit,
+        truncated,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // 共享代理引擎
 // ---------------------------------------------------------------------------

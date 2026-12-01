@@ -129,6 +129,37 @@ impl RuntimeLogs {
         writeln!(file, "{line}")
     }
 
+    /// 从磁盘读尾部，不依赖进程内的 `RuntimeLogs` 实例。
+    ///
+    /// 服务端重启后内存尾部为空，但 `<data-root>/profiles/<id>/logs/runtime.jsonl`
+    /// 与轮转文件仍在，日志端点必须仍能回答（`RT-025`）。文件按写入顺序追加，
+    /// 因此老轮转在前、当前文件在后。
+    pub fn tail_from_dir(dir: &std::path::Path, limit: usize) -> std::io::Result<Vec<String>> {
+        let limit = limit.clamp(1, 1000);
+        // 轮转编号越大越老；先读最老，最后读当前文件。
+        let mut lines: VecDeque<String> = VecDeque::new();
+        let mut paths: Vec<PathBuf> = (1..=DEFAULT_ROTATE_KEEP)
+            .rev()
+            .map(|index| dir.join(format!("{LOG_FILE}.{index}")))
+            .collect();
+        paths.push(dir.join(LOG_FILE));
+        for path in paths {
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            for line in text.lines() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                lines.push_back(line.to_owned());
+                if lines.len() > limit {
+                    lines.pop_front();
+                }
+            }
+        }
+        Ok(lines.into_iter().collect())
+    }
+
     /// 超过上限就把当前文件往后挤一位，最老的被删掉。
     ///
     /// 先删最老的再改名，因此磁盘占用永远不超过
