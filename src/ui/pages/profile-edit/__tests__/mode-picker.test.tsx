@@ -62,8 +62,10 @@ describe("ProfileForm mode picker (UI-008)", () => {
     await waitFor(() => expect(screen.getByRole("radio", { name: /^无头/ })).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("radio", { name: /^无头/ }));
-    const note = await screen.findByText(/降低|reduced|保证/i);
-    expect(note).toBeInTheDocument();
+    // 说明可能出现多处（选项提示 + 模式专属提示）；断言至少一处，
+    // 并确认它写明"降低保证"而不是只换个措辞。
+    const notes = await screen.findAllByText(/降低保证/);
+    expect(notes.length).toBeGreaterThan(0);
   });
 
   it("limits pseudo-headful to the user agent and says so", async () => {
@@ -71,8 +73,9 @@ describe("ProfileForm mode picker (UI-008)", () => {
     await waitFor(() => expect(screen.getByRole("radio", { name: /伪有头/ })).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("radio", { name: /伪有头/ }));
-    // 说明只覆盖 UA，不暗示 canvas/WebGL 也被处理。
-    expect(await screen.findByText(/UA|User-Agent/i)).toBeInTheDocument();
+    // 说明只覆盖 UA，且明确不是有头等价。
+    const notes = await screen.findAllByText(/仅 UA|只改 UA|不是有头等价/);
+    expect(notes.length).toBeGreaterThan(0);
   });
 
   it("refuses pseudo-headful when the manifest lacks the UA patch", async () => {
