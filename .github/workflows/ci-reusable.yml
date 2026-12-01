@@ -174,7 +174,21 @@ jobs:
         run: |
           if [[ -f package.json ]]; then
             bun install --frozen-lockfile
-            bunx playwright install --with-deps chromium
+            # Playwright 的浏览器二进制来自 Azure CDN，runner 出网偶发超时。
+            # 默认 30s 连接超时在共享 runner 上不够，且一次失败就让整个 PR 卡住，
+            # 所以放宽超时并重试三次；这不是掩盖失败，下载失败仍然会让 job 红。
+            export PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=120000
+            for attempt in 1 2 3; do
+              if bunx playwright install --with-deps chromium; then
+                break
+              fi
+              if [[ "$attempt" == "3" ]]; then
+                echo 'playwright browser download failed after 3 attempts'
+                exit 1
+              fi
+              echo "playwright install failed (attempt $attempt), retrying"
+              sleep 15
+            done
             bun run test:e2e
           else
             echo 'blocked: package.json missing'; exit 1

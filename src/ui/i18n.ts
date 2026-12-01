@@ -345,6 +345,8 @@ export const resources = {
         empty: "清单没有声明额外限制。",
         issues: "已知缺陷",
       },
+      loading: "读取中…",
+      retry: "重试",
       error: { load: "读取设置失败" },
     },
     activity: {
@@ -720,6 +722,8 @@ export const resources = {
         empty: "The manifest declares no extra limits.",
         issues: "Known issues",
       },
+      loading: "Loading…",
+      retry: "Retry",
       error: { load: "Loading settings failed" },
     },
     activity: {

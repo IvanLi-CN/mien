@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { TransportProvider } from "../../transport/context";
 import type { ControlTransport } from "../../transport/types";
@@ -83,5 +83,43 @@ describe("SettingsPage", () => {
     renderPage(command);
 
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("STORAGE_UNAVAILABLE"));
+  });
+});
+
+describe("SettingsPage states (UI-017)", () => {
+  it("shows a loading line before the facts arrive", async () => {
+    let release: (value: unknown) => void = () => undefined;
+    const pending = new Promise((resolve) => {
+      release = resolve;
+    });
+    const { command } = createCommandMock(async (name) => {
+      if (name === "app_info") return pending;
+      if (name === "kernel_capabilities") return CAPS;
+      throw new Error(`unexpected command: ${name}`);
+    });
+    renderPage(command);
+
+    expect(screen.getByText("读取中…")).toBeInTheDocument();
+    release(INFO);
+    await waitFor(() => expect(screen.queryByText("读取中…")).not.toBeInTheDocument());
+  });
+
+  it("offers a retry that recovers from a failed read", async () => {
+    let attempts = 0;
+    const { command } = createCommandMock(async (name) => {
+      if (name === "app_info") {
+        attempts += 1;
+        if (attempts === 1) throw { code: "STORAGE_UNAVAILABLE", message: "closed" };
+        return INFO;
+      }
+      if (name === "kernel_capabilities") return CAPS;
+      throw new Error(`unexpected command: ${name}`);
+    });
+    renderPage(command);
+
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("STORAGE_UNAVAILABLE"));
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(screen.getByText("0.1.0")).toBeInTheDocument());
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
