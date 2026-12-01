@@ -139,7 +139,7 @@ impl EngineProcess {
                 "proxy engine failed to start",
             )
         })? as i32;
-        let (tx, rx) = mpsc::channel::<String>(128);
+        let (tx, mut rx) = mpsc::channel::<String>(128);
         let recent: Arc<Mutex<VecDeque<String>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(RECENT_LOG_LINES)));
         let keep = recent.clone();
