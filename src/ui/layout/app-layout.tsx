@@ -12,7 +12,12 @@ export function AppLayout() {
         <Nav />
         <LanguagePicker />
       </header>
-      <main className="min-h-0 flex-1 overflow-auto p-4">
+      {/*
+        内容区可滚动，因此必须能被键盘聚焦：否则只用键盘的用户无法翻页
+        （`scrollable-region-focusable`）。`tabIndex=0` 让 Tab 进入这一区，
+        聚焦环由样式提供，不需要额外可见文案。
+      */}
+      <main className="min-h-0 flex-1 overflow-auto p-4" tabIndex={0}>
         <Outlet />
       </main>
     </div>
