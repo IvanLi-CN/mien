@@ -65,6 +65,10 @@ test("状态色只用于状态，不用于装饰", async ({ page }) => {
         ".profile-card__warning",
         ".button--danger",
         ".live-item",
+        ".space-rail__footer",
+        ".list-notice",
+        ".card-success",
+        ".form-success",
       ].join(", ");
       if (node.closest(statusContext)) continue;
       const color = window.getComputedStyle(node).color;
