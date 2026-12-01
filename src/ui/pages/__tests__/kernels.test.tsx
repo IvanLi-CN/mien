@@ -160,7 +160,6 @@ describe("KernelsPage capability manifest (UI-012)", () => {
     const { command } = createCommandMock(async (name) => {
       if (name === "kernels_expectation") return EXPECTATION;
       if (name === "kernels_list") return [];
-      if (name === "kernel_capabilities") return CAPABILITIES;
       if (name === "kernel_capabilities") return { ...CAPS, engine: undefined };
       throw new Error(`unexpected command: ${name}`);
     });
