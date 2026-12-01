@@ -336,7 +336,17 @@ impl ServerProcess {
             api_port,
             log,
         };
-        wait_port(port, "controlled server").await;
+        // 启动失败时把受控节点自己的 stderr 打出来：只报「端口没监听」
+        // 会把配置错误藏起来，这正是 `PROXY-001` 首次变红时的情形。
+        let deadline = tokio::time::Instant::now() + STARTUP_TIMEOUT;
+        while TcpStream::connect(("127.0.0.1", port)).await.is_err() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "controlled server did not listen on 127.0.0.1:{port} within {STARTUP_TIMEOUT:?}; log:\n{}",
+                server.log_text()
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
         server
     }
 
