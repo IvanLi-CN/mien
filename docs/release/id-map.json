@@ -438,5 +438,11 @@
   "kernels passes an axe scan",
   "activity passes an axe scan",
   "settings passes an axe scan"
+ ],
+ "UI-005": [
+  "切换语言后布局层级不变且不溢出",
+  "中文标签没有被强制大写或被截断",
+  "档案语言与时区不跟随界面语言",
+  "标识与度量使用等宽字体"
  ]
 }
