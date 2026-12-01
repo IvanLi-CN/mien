@@ -23,6 +23,7 @@ use super::{
 use crate::RequestId;
 use crate::auth::Principal;
 use crate::state::AppState;
+use mien_core::error::{CoreError, ErrorCode};
 
 /// 档案读操作 scope。
 pub const SCOPE_READ: &str = "profiles.read";
@@ -657,11 +658,13 @@ async fn viewer(
         return error.into_response(&request_id);
     }
     // 默认关闭：没有配置入口就明确不可用，不给一个指不到东西的 URL。
+    // 用 `VIEWER_NOT_AVAILABLE`（404）而不是 422：`ERROR-CODES.md` 把「查看器
+    // 未启用」定义为资源不可操作，422 会让调用方以为是自己的请求写错了。
     let Some(base) = viewer_base_url() else {
-        return ApiError::validation(
-            "viewer",
+        return ApiError::from_core(CoreError::validation(
+            ErrorCode::ViewerNotAvailable,
             "the viewer entry point is not enabled; set MIEN_VIEWER_BASE_URL",
-        )
+        ))
         .into_response(&request_id);
     };
     match super::load_profile(&state, &profile_id).await {

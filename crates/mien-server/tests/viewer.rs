@@ -195,12 +195,18 @@ fn the_viewer_is_closed_until_a_base_url_is_configured() {
             &session,
         )
         .await;
+        // 契约（openapi.yaml 的 profilesViewer 与 ERROR-CODES.md）把「查看器未启用」
+        // 定义为 `VIEWER_NOT_AVAILABLE`（404），不是请求写错的 422。
         assert_eq!(
             response.status(),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "an unconfigured viewer must be refused with a reason"
+            StatusCode::NOT_FOUND,
+            "an unconfigured viewer must be refused as unavailable"
         );
         let body = body_json(response).await;
+        assert_eq!(
+            body["code"], "VIEWER_NOT_AVAILABLE",
+            "the refusal must carry the documented code: {body}"
+        );
         assert!(
             body.to_string().contains("MIEN_VIEWER_BASE_URL"),
             "the error must name what to configure: {body}"

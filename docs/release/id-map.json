@@ -492,5 +492,11 @@
  ],
  "ENGINE-006": [
   "the_engine_argv_is_only_the_config_path"
+ ],
+ "RT-010": [
+  "the_viewer_is_closed_until_a_base_url_is_configured",
+  "a_viewer_link_is_single_use_and_stored_only_as_a_hash",
+  "rt010_viewer_closed_by_default",
+  "start1 isolation_matches_proc_evidence"
  ]
 }
