@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
+import { stubIpc } from "./support";
 
 // PRD-FR-058：核心管理动作在 390px 宽度下仍可完成。
 //
@@ -7,111 +8,6 @@ import { expect, test } from "@playwright/test";
 // 浏览器里量。IPC 由页面内的桩替代，数据是固定夹具，不依赖后端与内核。
 
 const VIEWPORT = { width: 390, height: 844 };
-
-const CAPABILITIES = {
-  kernelVersion: "148.0.7778.215",
-  platform: "macos-arm64",
-  sandboxKind: "seatbelt",
-  headlessChromeUaPatch: true,
-  limitations: [
-    "Host-bound screen size, devicePixelRatio, color depth and font enumeration remain observable.",
-  ],
-  knownIssues: ["#98"],
-  seedDerived: ["canvas"],
-  networkControls: { dohMode: "disabled", ipv6Mode: "block" },
-  platforms: [
-    {
-      platform: "macos",
-      brands: ["Edge", "Opera"],
-      hardwareConcurrency: [12],
-      windowSizes: [
-        { width: 1280, height: 720 },
-        { width: 1440, height: 900 },
-      ],
-      spoofCategories: ["audio", "canvas", "gpu"],
-    },
-  ],
-};
-
-function profile(overrides: Record<string, unknown> = {}) {
-  return {
-    id: "01JPROFILE0000000000000001",
-    name: "Growth",
-    group_id: null,
-    tags: ["growth"],
-    notes: null,
-    fingerprint: {
-      schema_version: 1,
-      seed: 42,
-      platform: "macos",
-      platform_version: "14.5",
-      brand: "Edge",
-      brand_version: "148.0.0.0",
-      hardware_concurrency: 12,
-      languages: ["en-US", "en"],
-      timezone: "America/Los_Angeles",
-      window: { width: 1440, height: 900 },
-      webrtc: { disable_non_proxied_udp: true },
-      network: { doh_mode: "disabled", ipv6_mode: "block" },
-    },
-    kernel_version: "148.0.7778.215",
-    proxy_id: null,
-    mode: "headful",
-    status: "active",
-    isolation: "enforced",
-    direct: true,
-    reduced_assurance: true,
-    limitations: ["Host-bound screen size remains observable."],
-    runtime: {
-      id: "rt-1",
-      state: "running",
-      mode: "headful",
-      direct: true,
-      reduced_assurance: true,
-      isolation: "enforced",
-    },
-    created_at: "2026-01-01T00:00:00Z",
-    updated_at: "2026-01-01T00:00:00Z",
-    ...overrides,
-  };
-}
-
-/** 用页面内的桩替掉 Tauri IPC；不引入 HTTP 后端，结果完全确定。 */
-async function stubIpc(page: Page) {
-  await page.exposeFunction("__mienCall", async (name: string) => {
-    switch (name) {
-      case "kernel_capabilities":
-        return CAPABILITIES;
-      case "profiles_list":
-        return { items: [profile()], nextCursor: null };
-      case "runtime_status":
-        return { state: "running", isolation: "enforced" };
-      case "profiles_delete":
-        return profile({ status: "deleted" });
-      default:
-        return null;
-    }
-  });
-  await page.addInitScript(() => {
-    // 页面内的桩：`isTauri()` 只看 `__TAURI_INTERNALS__` 是否存在，注入时
-    // 需要给 `window` 一个新全局属性，运行时形状由下面的运行时检查保证。
-    const globals = window as Window & {
-      __mienCall?: (name: string, args: unknown) => Promise<unknown>;
-    };
-    Object.defineProperty(globals, "__TAURI_INTERNALS__", {
-      value: {
-        transformCallback: (callback: unknown) => callback,
-        invoke: async (name: string, args: unknown) => {
-          if (typeof globals.__mienCall !== "function") {
-            throw new Error("__mienCall is not installed");
-          }
-          return globals.__mienCall(name, args);
-        },
-      },
-      configurable: true,
-    });
-  });
-}
 
 async function horizontalOverflow(page: Page) {
   return page.evaluate(() => ({

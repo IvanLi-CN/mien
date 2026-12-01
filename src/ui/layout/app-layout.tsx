@@ -12,7 +12,10 @@ export function AppLayout() {
         <Nav />
         <LanguagePicker />
       </header>
-      <main className="min-h-0 flex-1 overflow-auto p-4">
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: 内容区可滚动，必须能被
+          键盘聚焦，否则只用键盘的用户无法翻页（axe `scrollable-region-focusable`，
+          WAI 对可滚动区域也是这样建议的）。 */}
+      <main className="min-h-0 flex-1 overflow-auto p-4" tabIndex={0}>
         <Outlet />
       </main>
     </div>

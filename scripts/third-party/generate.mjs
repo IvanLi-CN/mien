@@ -25,6 +25,9 @@ const frontendAllowed = new Set([
   "CC0-1.0",
   "Unlicense",
   "BlueOak-1.0.0",
+  // `MPL-2.0` 是文件级 copyleft；前端只有 `@axe-core/playwright`（仅测试），
+  // 不进入应用产物。仓库已在 `LICENSES/MPL-2.0.txt` 与 `NOTICE` 登记。
+  "MPL-2.0",
 ]);
 const runtimeAllowed = new Set([
   ...frontendAllowed,

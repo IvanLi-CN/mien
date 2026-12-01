@@ -205,6 +205,7 @@
       "CC0-1.0",
       "ISC",
       "MIT",
+      "MPL-2.0",
       "Unicode-3.0",
       "Unlicense",
       "Zlib"
@@ -233,6 +234,20 @@
     ]
   },
   "components": [
+    {
+      "id": "bun:@axe-core/playwright@4.14.1",
+      "version": "4.14.1",
+      "license": "MPL-2.0",
+      "distribution": "bundled-static-assets",
+      "obligations": "Retain the package license notice and source URL in the release license bundle; unknown expressions fail the PR gate.",
+      "sourceUrl": "https://github.com/dequelabs/axe-core-npm.git",
+      "evidencePaths": [
+        "bun.lock",
+        "package.json",
+        "node_modules/@axe-core/playwright/package.json"
+      ],
+      "policy": "frontend"
+    },
     {
       "id": "bun:@biomejs/biome@2.6.9",
       "version": "2.6.9",
