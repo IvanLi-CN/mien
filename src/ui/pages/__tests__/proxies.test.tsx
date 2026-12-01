@@ -9,9 +9,7 @@ function createTransport(command: ControlTransport["command"]): ControlTransport
 }
 
 /** 记录每次命令的入参，便于断言「导入不落库」。 */
-function createCommandMock(
-  implementation: (name: string, args?: unknown) => Promise<unknown>,
-) {
+function createCommandMock(implementation: (name: string, args?: unknown) => Promise<unknown>) {
   const mock = vi.fn(implementation);
   return { mock, command: mock as unknown as ControlTransport["command"] };
 }
@@ -78,9 +76,7 @@ describe("ProxiesPage share-link import (UI-011)", () => {
     fireEvent.click(screen.getByRole("button", { name: "导入" }));
 
     // 草稿字段进入表单。
-    await waitFor(() =>
-      expect(screen.getByDisplayValue("Tokyo Edge")).toBeInTheDocument(),
-    );
+    await waitFor(() => expect(screen.getByDisplayValue("Tokyo Edge")).toBeInTheDocument());
     expect(screen.getByDisplayValue("edge.example.test")).toBeInTheDocument();
     expect(screen.getByDisplayValue("443")).toBeInTheDocument();
 
@@ -91,9 +87,7 @@ describe("ProxiesPage share-link import (UI-011)", () => {
     expect(commands).not.toContain("proxies_update");
 
     // 只解析、不保存：列表没有被重新读取之外的写入。
-    expect(
-      screen.getByText("已解析为草稿「Tokyo Edge」，确认后保存。"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("已解析为草稿「Tokyo Edge」，确认后保存。")).toBeInTheDocument();
   });
 
   it("never renders a credential value the backend withheld", async () => {
@@ -109,15 +103,15 @@ describe("ProxiesPage share-link import (UI-011)", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "导入" }));
 
-    await waitFor(() =>
-      expect(screen.getByDisplayValue("edge.example.test")).toBeInTheDocument(),
-    );
+    await waitFor(() => expect(screen.getByDisplayValue("edge.example.test")).toBeInTheDocument());
     // 凭据输入框存在但为空：字段名回来了，值没有。
+    // 凭据字段按契约渲染成 password 输入，因此选择器必须跟着它走。
     const credentialInputs = container.querySelectorAll<HTMLInputElement>(
-      ".field input[type='text']",
+      ".field input[type='password']",
     );
     expect(credentialInputs.length).toBeGreaterThan(0);
     for (const input of credentialInputs) {
+      expect(input.value).toBe("");
       expect(input.value).not.toContain("11111111");
     }
   });
