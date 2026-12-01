@@ -746,7 +746,12 @@ async fn proxied_traffic_traverses_shared_engine(name: &str) {
         "accepted tcp:{}:{} [{} -> {}]",
         target.host, echo.port, fixture.server_inbound_tag, fixture.server_outbound_tag
     );
-    let log = wait_for_log(&server, &[&accepted, route_line.as_str()]).await;
+    let log = wait_for_log(
+        &server,
+        &[&accepted, route_line.as_str()],
+        &engine.recent_logs(),
+    )
+    .await;
     assert!(
         log.contains(&accepted),
         "{name}: server log lacks the accepted-connection line {accepted:?}"
@@ -793,7 +798,7 @@ async fn proxied_traffic_traverses_shared_engine(name: &str) {
 }
 
 /// Polls the server log for every needle; a missing needle fails the test.
-async fn wait_for_log(server: &ServerProcess, needles: &[&str]) -> String {
+async fn wait_for_log(server: &ServerProcess, needles: &[&str], engine_logs: &[String]) -> String {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let text = server.log_text();
@@ -802,8 +807,15 @@ async fn wait_for_log(server: &ServerProcess, needles: &[&str]) -> String {
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "controlled server log never showed {needles:?}; tail:\n{}",
-            text.lines().rev().take(20).collect::<Vec<_>>().join("\n")
+            "controlled server log never showed {needles:?}; server tail:\n{}\nengine tail:\n{}",
+            text.lines().rev().take(20).collect::<Vec<_>>().join("\n"),
+            engine_logs
+                .iter()
+                .rev()
+                .take(40)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

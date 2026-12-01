@@ -7,7 +7,7 @@ use crate::error::{CoreError, ErrorCode};
 use crate::runtime::admission::Backoff;
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -49,6 +49,9 @@ struct State {
     outbounds: BTreeMap<OutboundKey, OutboundRef>,
     bindings: BTreeMap<String, RuntimeBinding>,
 }
+/// 引擎输出环形缓冲保留的行数：够看清一次握手失败，又不会无限增长。
+const RECENT_LOG_LINES: usize = 200;
+
 pub struct EngineProcess {
     child: Child,
     group: i32,
@@ -56,7 +59,23 @@ pub struct EngineProcess {
     api_port: u16,
     dir: PathBuf,
     logs: tokio::task::JoinHandle<()>,
+    /// 引擎自身输出的有界环形缓冲。
+    ///
+    /// 引擎把「认证失败」当成一次普通的探测失败，控制面只看得到 `503`；
+    /// 没有这层缓冲，定位就只能靠猜（`PROXY-001` 的 HTTP 出站就是这样耗掉的）。
+    recent: Arc<Mutex<VecDeque<String>>>,
 }
+
+impl EngineProcess {
+    /// 最近的引擎输出，最旧在前；超过 [`RECENT_LOG_LINES`] 行就丢最旧的。
+    pub fn recent_logs(&self) -> Vec<String> {
+        self.recent
+            .lock()
+            .map(|lines| lines.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+}
+
 impl EngineProcess {
     pub async fn start(bin: &Path, digest: &str) -> Result<Self, CoreError> {
         super::gateway::verify_binary_sha256(bin, digest)?;
@@ -121,6 +140,9 @@ impl EngineProcess {
             )
         })? as i32;
         let (tx, mut rx) = mpsc::channel::<String>(128);
+        let recent: Arc<Mutex<VecDeque<String>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(RECENT_LOG_LINES)));
+        let keep = recent.clone();
         let o = child.stdout.take().ok_or_else(|| {
             err(
                 ErrorCode::ProxyEngineStartFailed,
@@ -138,6 +160,17 @@ impl EngineProcess {
         let b = tokio::spawn(async move { pump(e, tx).await });
         let logs = tokio::spawn(async move {
             let _ = tokio::join!(a, b);
+        });
+        let sink = recent.clone();
+        tokio::spawn(async move {
+            while let Some(line) = rx.recv().await {
+                if let Ok(mut lines) = sink.lock() {
+                    if lines.len() == RECENT_LOG_LINES {
+                        lines.pop_front();
+                    }
+                    lines.push_back(line);
+                }
+            }
         });
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let client = loop {
@@ -183,6 +216,7 @@ impl EngineProcess {
             api_port: port,
             dir,
             logs,
+            recent: keep,
         })
     }
     pub fn api(&self) -> Arc<GrpcXrayApi> {
