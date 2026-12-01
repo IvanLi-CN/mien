@@ -79,7 +79,7 @@ if (args["shell-results"]) {
     if (match) passed.add(match[1].trim());
   }
   sources.push("deploy/docker/verify-server.sh (container acceptance)");
- }
+}
 
 const generatedAt = new Date().toISOString();
 const command = sources.join(" + ");
