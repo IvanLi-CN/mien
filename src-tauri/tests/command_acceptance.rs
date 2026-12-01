@@ -863,7 +863,7 @@ fn proxy_crud_never_echoes_credentials() {
 
 /// PRD-FR-060：`vless://` 链接导入后真的落成代理行，凭据只回显字段名。
 #[test]
-fn importing_a_vless_link_lands_a_proxy_row() {
+fn importing_a_vless_link_yields_a_draft_without_persisting() {
     assert_eq!(std::env::consts::OS, "macos");
     let directory = tempfile::tempdir().expect("temporary directory");
     let app = proxy_host(&directory, None);
@@ -880,7 +880,6 @@ fn importing_a_vless_link_lands_a_proxy_row() {
                 .await
                 .expect("import link"),
         );
-        let id = imported["id"].as_str().expect("proxy id").to_owned();
         assert_eq!(imported["kind"], "vless");
         assert_eq!(imported["server"], "edge.example.test");
         assert_eq!(imported["port"], 443);
@@ -894,13 +893,17 @@ fn importing_a_vless_link_lands_a_proxy_row() {
             "the imported view leaked the UUID: {imported:?}"
         );
 
-        // 真的落库：列表能读回同一行。
+        // `UI-011`：导入只生成草稿，不写库——列表必须仍然是空的。
         let listed = json(
             &commands::proxies_list(host.clone(), None, None, None)
                 .await
                 .expect("list"),
         );
-        assert_eq!(listed["items"][0]["id"], id);
+        assert_eq!(
+            listed["items"].as_array().map(Vec::len),
+            Some(0),
+            "importing a share link must not persist a row: {listed:?}"
+        );
         assert!(
             !listed.to_string().contains(uuid),
             "listing must not leak the UUID: {listed:?}"

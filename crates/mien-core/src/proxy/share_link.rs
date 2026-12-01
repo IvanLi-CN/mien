@@ -24,7 +24,7 @@ use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
 };
-use serde::{Serialize, Serializer, ser::SerializeStruct};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 use serde_json::Value;
 
 use crate::error::{CoreError, ErrorCode};
@@ -157,6 +157,36 @@ impl fmt::Debug for ProxyDraft {
             .field("warnings", &self.warnings)
             .field("credentials", &self.credentials)
             .finish()
+    }
+}
+
+/// 导入分享链接的响应：草稿字段 + 从片段推导的名称。
+///
+/// `UI-011` 要求导入「只生成草稿」，所以这里不写库：调用方拿到的是尚未保存的
+/// 字段，用户确认后才走 `proxies_create`。凭据只以字段名出现。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProxyDraftResponse {
+    pub name: String,
+    pub kind: ProxyKind,
+    pub server: String,
+    pub port: u16,
+    pub options: BTreeMap<String, Value>,
+    pub credential_fields: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl ProxyDraftResponse {
+    /// 由草稿与名称组装；不复制任何凭据值。
+    pub fn new(name: impl Into<String>, draft: &ProxyDraft) -> Self {
+        Self {
+            name: name.into(),
+            kind: draft.kind,
+            server: draft.server.clone(),
+            port: draft.port,
+            options: draft.options.clone(),
+            credential_fields: draft.credential_fields.clone(),
+            warnings: draft.warnings.clone(),
+        }
     }
 }
 

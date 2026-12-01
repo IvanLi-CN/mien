@@ -9,6 +9,7 @@ use tauri::State;
 use mien_core::CoreError;
 use mien_core::error::ErrorCode;
 use mien_core::ports::proxy::{ProxyInput, ProxyKind, ProxyPage, ProxyPatch, ProxyView};
+use mien_core::proxy::share_link::ProxyDraftResponse;
 use mien_core::storage::profile::export::{Format, Passphrase};
 
 use crate::state::{
@@ -314,12 +315,12 @@ pub async fn proxies_delete(state: State<'_, AppState>, id: String) -> CommandRe
     Ok(state.delete_proxy(&id).await?)
 }
 
-/// 导入单条分享链接：解析并落地为代理行，不联网、不启动。
+/// 导入单条分享链接：只解析出草稿，不联网、不启动、不写库（`UI-011`）。
 #[tauri::command]
 pub async fn proxies_import_link(
     state: State<'_, AppState>,
     link: String,
-) -> CommandResult<ProxyView> {
+) -> CommandResult<ProxyDraftResponse> {
     Ok(state.import_proxy_link(&link).await?)
 }
 

@@ -198,18 +198,34 @@ export function ProxiesPage() {
     }
   };
 
-  /** 分享链接导入：由后端解析，前端只负责提交原文。 */
+  /**
+   * 分享链接导入：后端只解析出草稿（`UI-011`），这里把字段填进表单，
+   * 用户确认后才走 `proxies_create`。凭据值不回传，因此留空让用户补。
+   */
   const importLink = async () => {
     if (!transport || link.trim() === "") return;
     setError(null);
     setNotice(null);
     try {
-      const created = await transport.command<ProxyView>("proxies_import_link", {
-        link: link.trim(),
+      const draft = await transport.command<{
+        name: string;
+        kind: ProxyKind;
+        server: string;
+        port: number;
+        credential_fields: string[];
+      }>("proxies_import_link", { link: link.trim() });
+      setDraft({
+        id: null,
+        name: draft.name,
+        kind: draft.kind,
+        server: draft.server,
+        port: String(draft.port),
+        credentials: Object.fromEntries(
+          (draft.credential_fields ?? []).map((field) => [field, ""]),
+        ),
       });
-      setNotice(t("saved.imported", { name: created.name }));
       setLink("");
-      await reload();
+      setNotice(t("saved.imported", { name: draft.name }));
     } catch (failure) {
       setError(commandErrorText(failure, t("error.import")));
     }
