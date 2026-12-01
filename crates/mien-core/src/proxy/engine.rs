@@ -139,7 +139,7 @@ impl EngineProcess {
                 "proxy engine failed to start",
             )
         })? as i32;
-        let (tx, mut rx) = mpsc::channel::<String>(128);
+        let (tx, rx) = mpsc::channel::<String>(128);
         let recent: Arc<Mutex<VecDeque<String>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(RECENT_LOG_LINES)));
         let keep = recent.clone();
@@ -182,6 +182,7 @@ impl EngineProcess {
                     "proxy engine is not ready",
                 ));
             }
+            tokio::time::sleep(Duration::from_millis(100)).await;
             if let Some(status) = child.try_wait().map_err(|_| {
                 err(
                     ErrorCode::ProxyEngineApiUnavailable,
@@ -194,7 +195,6 @@ impl EngineProcess {
                     format!("engine exited during startup with {status}"),
                 ));
             }
-            let _ = tokio::time::timeout(Duration::from_millis(100), rx.recv()).await;
             if tokio::net::TcpStream::connect(("127.0.0.1", port))
                 .await
                 .is_ok()
