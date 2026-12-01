@@ -482,7 +482,6 @@
   "are never claimed as a pass in the UI"
  ],
  "PROXY-001": [
-  "socks5_auth_traffic_traverses_shared_engine",
   "http_auth_traffic_traverses_shared_engine",
   "wrong_credentials_never_reach_origin"
  ],

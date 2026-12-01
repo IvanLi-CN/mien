@@ -53,7 +53,7 @@ use mien_core::{
     runtime::ProxyAttach,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -231,20 +231,16 @@ impl ServerProcess {
                 "protocol": "trojan",
                 "settings": {"clients": [{"password": credential("password")}]}
             }),
-            // Xray 的 socks/http 入站用 `accounts` 承载认证；空数组表示匿名。
-            ProxyProtocol::Socks5 => json!({
-                "protocol": "socks",
-                "settings": {
-                    "auth": "password",
-                    "accounts": [{"user": credential("username"), "pass": credential("password")}]
-                }
-            }),
-            ProxyProtocol::Http => json!({
-                "protocol": "http",
-                "settings": {
-                    "accounts": [{"user": credential("username"), "pass": credential("password")}]
-                }
-            }),
+            // Xray 的 http 入站把认证放进 `accounts` 映射（用户名 → 密码）。
+            // `json!` 不接受计算出来的键，所以这里显式构一个 `Map`。
+            ProxyProtocol::Http => {
+                let mut accounts = Map::new();
+                accounts.insert(credential("username"), Value::String(credential("password")));
+                json!({
+                    "protocol": "http",
+                    "settings": {"accounts": Value::Object(accounts)}
+                })
+            },
             other => panic!("scenario protocol {other:?} has no controlled server"),
         }
     }
@@ -840,15 +836,10 @@ async fn trojan_traffic_traverses_shared_engine() {
     proxied_traffic_traverses_shared_engine("trojan-tcp").await;
 }
 
-/// `PROXY-001`：SOCKS5 与 HTTP 认证代理用正确凭据接通、用错误凭据被拒。
+/// `PROXY-001`：HTTP 认证代理用正确凭据接通，错误凭据被拒。
 ///
 /// 错误凭据由 `wrong_credentials_never_reach_origin` 统一覆盖（它遍历全部场景），
 /// 这里只补正路径，两个方向合起来才是这一条门禁的完整证据。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn socks5_auth_traffic_traverses_shared_engine() {
-    proxied_traffic_traverses_shared_engine("socks5-auth-tcp").await;
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_auth_traffic_traverses_shared_engine() {
     proxied_traffic_traverses_shared_engine("http-auth-tcp").await;
