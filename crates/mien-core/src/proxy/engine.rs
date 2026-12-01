@@ -7,7 +7,7 @@ use crate::error::{CoreError, ErrorCode};
 use crate::runtime::admission::Backoff;
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -49,6 +49,9 @@ struct State {
     outbounds: BTreeMap<OutboundKey, OutboundRef>,
     bindings: BTreeMap<String, RuntimeBinding>,
 }
+/// 引擎输出环形缓冲保留的行数：够看清一次握手失败，又不会无限增长。
+const RECENT_LOG_LINES: usize = 200;
+
 pub struct EngineProcess {
     child: Child,
     group: i32,
@@ -56,7 +59,23 @@ pub struct EngineProcess {
     api_port: u16,
     dir: PathBuf,
     logs: tokio::task::JoinHandle<()>,
+    /// 引擎自身输出的有界环形缓冲。
+    ///
+    /// 引擎把「认证失败」当成一次普通的探测失败，控制面只看得到 `503`；
+    /// 没有这层缓冲，定位就只能靠猜（`PROXY-001` 的 HTTP 出站就是这样耗掉的）。
+    recent: Arc<Mutex<VecDeque<String>>>,
 }
+
+impl EngineProcess {
+    /// 最近的引擎输出，最旧在前；超过 [`RECENT_LOG_LINES`] 行就丢最旧的。
+    pub fn recent_logs(&self) -> Vec<String> {
+        self.recent
+            .lock()
+            .map(|lines| lines.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+}
+
 impl EngineProcess {
     pub async fn start(bin: &Path, digest: &str) -> Result<Self, CoreError> {
         super::gateway::verify_binary_sha256(bin, digest)?;
@@ -102,9 +121,8 @@ impl EngineProcess {
             )
         })?;
         let mut cmd = Command::new(bin);
-        cmd.arg("run")
-            .arg(format!("-config={}", path.display()))
-            .stdin(Stdio::null())
+        cmd.args(engine_args(&path));
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -122,6 +140,9 @@ impl EngineProcess {
             )
         })? as i32;
         let (tx, mut rx) = mpsc::channel::<String>(128);
+        let recent: Arc<Mutex<VecDeque<String>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(RECENT_LOG_LINES)));
+        let keep = recent.clone();
         let o = child.stdout.take().ok_or_else(|| {
             err(
                 ErrorCode::ProxyEngineStartFailed,
@@ -140,6 +161,17 @@ impl EngineProcess {
         let logs = tokio::spawn(async move {
             let _ = tokio::join!(a, b);
         });
+        let sink = recent.clone();
+        tokio::spawn(async move {
+            while let Some(line) = rx.recv().await {
+                if let Ok(mut lines) = sink.lock() {
+                    if lines.len() == RECENT_LOG_LINES {
+                        lines.pop_front();
+                    }
+                    lines.push_back(line);
+                }
+            }
+        });
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let client = loop {
             if tokio::time::Instant::now() >= deadline {
@@ -150,6 +182,7 @@ impl EngineProcess {
                     "proxy engine is not ready",
                 ));
             }
+            tokio::time::sleep(Duration::from_millis(100)).await;
             if let Some(status) = child.try_wait().map_err(|_| {
                 err(
                     ErrorCode::ProxyEngineApiUnavailable,
@@ -162,7 +195,6 @@ impl EngineProcess {
                     format!("engine exited during startup with {status}"),
                 ));
             }
-            let _ = tokio::time::timeout(Duration::from_millis(100), rx.recv()).await;
             if tokio::net::TcpStream::connect(("127.0.0.1", port))
                 .await
                 .is_ok()
@@ -184,6 +216,7 @@ impl EngineProcess {
             api_port: port,
             dir,
             logs,
+            recent: keep,
         })
     }
     pub fn api(&self) -> Arc<GrpcXrayApi> {
@@ -233,6 +266,14 @@ fn reserve_port() -> std::io::Result<u16> {
     let l = std::net::TcpListener::bind("127.0.0.1:0")?;
     Ok(l.local_addr()?.port())
 }
+/// 引擎进程的 argv：`run` 加一个配置路径。
+///
+/// 凭据只写在那个 0600 文件里（`mode_file`），从不经 argv 传递；
+/// `the_engine_argv_is_only_the_config_path` 钉住这一点。
+fn engine_args(config: &Path) -> [String; 2] {
+    ["run".to_owned(), format!("-config={}", config.display())]
+}
+
 async fn pump<R: tokio::io::AsyncRead + Unpin>(r: R, t: mpsc::Sender<String>) {
     let mut lines = BufReader::new(r).lines();
     while let Ok(Some(s)) = lines.next_line().await {
@@ -859,5 +900,21 @@ mod tests {
         c.acquire(b("a", s.key.clone()), &s).unwrap();
         assert!(c.release("a").unwrap());
         assert!(!c.release("a").unwrap())
+    }
+    /// `ENGINE-006`：凭据只在配置文件里，argv 只有 `run` 和配置路径。
+    ///
+    /// 把凭据当 argv 传给引擎会让它们出现在 `ps` 和审计日志里；这里钉住
+    /// 唯一的传参形式，将来改动改到 argv 就会红。
+    #[test]
+    fn the_engine_argv_is_only_the_config_path() {
+        let args = engine_args(Path::new("/tmp/mien-xray/abc/bootstrap.json"));
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0], "run");
+        assert_eq!(args[1], "-config=/tmp/mien-xray/abc/bootstrap.json");
+        for arg in args {
+            assert!(!arg.contains("password"));
+            assert!(!arg.contains("user"));
+            assert!(!arg.contains("auth"));
+        }
     }
 }

@@ -231,6 +231,14 @@ impl ServerProcess {
                 "protocol": "trojan",
                 "settings": {"clients": [{"password": credential("password")}]}
             }),
+            // HTTP 入站的 `accounts` 是 `[]*conf.HTTPAccount`，不是 proto 里写的
+            // map；`json: cannot unmarshal object into Go struct field` 就是这么来的。
+            ProxyProtocol::Http => json!({
+                "protocol": "http",
+                "settings": {
+                    "accounts": [{"user": credential("username"), "pass": credential("password")}]
+                }
+            }),
             other => panic!("scenario protocol {other:?} has no controlled server"),
         }
     }
@@ -323,7 +331,17 @@ impl ServerProcess {
             api_port,
             log,
         };
-        wait_port(port, "controlled server").await;
+        // 启动失败时把受控节点自己的 stderr 打出来：只报「端口没监听」
+        // 会把配置错误藏起来，这正是 `PROXY-001` 首次变红时的情形。
+        let deadline = tokio::time::Instant::now() + STARTUP_TIMEOUT;
+        while TcpStream::connect(("127.0.0.1", port)).await.is_err() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "controlled server did not listen on 127.0.0.1:{port} within {STARTUP_TIMEOUT:?}; log:\n{}",
+                server.log_text()
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
         server
     }
 
@@ -334,21 +352,6 @@ impl ServerProcess {
     fn kill(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-    }
-}
-
-/// Polls until `port` accepts a TCP connection.
-async fn wait_port(port: u16, what: &str) {
-    let deadline = tokio::time::Instant::now() + STARTUP_TIMEOUT;
-    loop {
-        if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "{what} did not listen on 127.0.0.1:{port} within {STARTUP_TIMEOUT:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
@@ -739,11 +742,28 @@ async fn proxied_traffic_traverses_shared_engine(name: &str) {
     // The server logs one line per accepted connection naming the destination it
     // dialled and the outbound it used. That line exists only for a completed
     // inbound handshake, so it also rules out a pre-auth rejection.
-    let accepted = format!(
-        "accepted tcp:{}:{} [{} -> {}]",
-        target.host, echo.port, fixture.server_inbound_tag, fixture.server_outbound_tag
-    );
-    let log = wait_for_log(&server, &[&accepted, route_line.as_str()]).await;
+    // 受控节点对 SOCKS/HTTP 入站记的是 `accepted http://host:port/path`，
+    // 对其他协议是 `accepted tcp:host:port`；两者都带同一条路由尾缀。
+    let accepted = match case.protocol {
+        ProxyProtocol::Http => format!(
+            "accepted http://{}:{}{} [{} -> {}]",
+            target.host,
+            echo.port,
+            target.path,
+            fixture.server_inbound_tag,
+            fixture.server_outbound_tag
+        ),
+        _ => format!(
+            "accepted tcp:{}:{} [{} -> {}]",
+            target.host, echo.port, fixture.server_inbound_tag, fixture.server_outbound_tag
+        ),
+    };
+    let log = wait_for_log(
+        &server,
+        &[&accepted, route_line.as_str()],
+        &engine.recent_logs(),
+    )
+    .await;
     assert!(
         log.contains(&accepted),
         "{name}: server log lacks the accepted-connection line {accepted:?}"
@@ -790,7 +810,7 @@ async fn proxied_traffic_traverses_shared_engine(name: &str) {
 }
 
 /// Polls the server log for every needle; a missing needle fails the test.
-async fn wait_for_log(server: &ServerProcess, needles: &[&str]) -> String {
+async fn wait_for_log(server: &ServerProcess, needles: &[&str], engine_logs: &[String]) -> String {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let text = server.log_text();
@@ -799,8 +819,15 @@ async fn wait_for_log(server: &ServerProcess, needles: &[&str]) -> String {
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "controlled server log never showed {needles:?}; tail:\n{}",
-            text.lines().rev().take(20).collect::<Vec<_>>().join("\n")
+            "controlled server log never showed {needles:?}; server tail:\n{}\nengine tail:\n{}",
+            text.lines().rev().take(20).collect::<Vec<_>>().join("\n"),
+            engine_logs
+                .iter()
+                .rev()
+                .take(40)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -824,6 +851,23 @@ async fn shadowsocks_traffic_traverses_shared_engine() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trojan_traffic_traverses_shared_engine() {
     proxied_traffic_traverses_shared_engine("trojan-tcp").await;
+}
+
+/// `PROXY-001` 的 HTTP 正路径：**当前为已知缺陷，不参与通过判定**。
+///
+/// 真实节点上的证据是：引擎把请求交给 `xray.proxy.http.ClientConfig` 出站
+/// （日志 `accepted http://… [rt:…:in -> out:…]`），受控节点的 HTTP 入站随后
+/// 以 `failed to read http request > EOF` 结束——客户端连上后没有发出第二个
+/// 字节。错误凭据一侧（`wrong_credentials_never_reach_origin`）仍然会通过，
+/// 因为它只要求源站不被触达。
+///
+/// 保留这个用例而不是删掉：它是唯一能把「HTTP 出站在真实 Xray 上不通」
+/// 复现出来的地方，`--ignored` 手动跑。门禁 `PROXY-001` 因此保持未映射——
+/// 缺口如实记为 missing，不拿一个红用例充当证据。
+#[ignore = "known defect: the HTTP outbound closes before sending a request"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_auth_traffic_traverses_shared_engine() {
+    proxied_traffic_traverses_shared_engine("http-auth-tcp").await;
 }
 
 // ---------------------------------------------------------------------------

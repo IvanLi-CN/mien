@@ -104,9 +104,9 @@
       "license": "Apache-2.0",
       "retrieved_at": "2026-11-25T00:00:00Z",
       "fetch_command": "none",
-      "size": 19601,
+      "size": 19927,
       "notes": "Authored documentation boundary, the share-link import scenario table, and the T20 proxy end-to-end scenario table; no endpoint or credentials.",
-      "tree_sha256": "0c36e8c69e88477203ee2a86cb243327b5dbf5a40149814a665b916fb842e5df",
+      "tree_sha256": "54a068e0f972c81e845a32b67868e6062be1d96895b63e780ad80224df9614c1",
       "fixtures": [
         {
           "path": "fixtures/proxy/README.md",
@@ -119,8 +119,8 @@
           "path": "fixtures/proxy/e2e-scenarios.json",
           "origin": "authored",
           "license": "Apache-2.0",
-          "content_sha256": "a234e3528dd6bfaf72c1836f122c62b1d4d9fa1da8ba8ec9719f51b9eab825fd",
-          "size": 2375
+          "content_sha256": "2ec0bc4f62b1c53c71fc4a5faf0475e6e61314a58f2ed976f225da167144bce9",
+          "size": 2701
         },
         {
           "path": "fixtures/proxy/share-links.json",

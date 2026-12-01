@@ -467,5 +467,30 @@
  "UI-017": [
   "shows a loading line before the facts arrive",
   "offers a retry that recovers from a failed read"
+ ],
+ "UI-008": [
+  "offers headful, headless and pseudo-headful",
+  "discloses the reduced assurance for headless",
+  "limits pseudo-headful to the user agent and says so",
+  "refuses pseudo-headful when the manifest lacks the UA patch"
+ ],
+ "UI-011": [
+  "fills the form from the draft and never persists it"
+ ],
+ "UI-020": [
+  "never appear in product code",
+  "are never claimed as a pass in the UI"
+ ],
+ "PROXY-003": [
+  "vless_traffic_traverses_shared_engine",
+  "vmess_traffic_traverses_shared_engine",
+  "shadowsocks_traffic_traverses_shared_engine",
+  "trojan_traffic_traverses_shared_engine"
+ ],
+ "RT-005": [
+  "restart_container_retains_data_without_orphans"
+ ],
+ "ENGINE-006": [
+  "the_engine_argv_is_only_the_config_path"
  ]
 }

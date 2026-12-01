@@ -316,6 +316,13 @@ run_restart_check() {
     fi
   fi
 
+  # 固定名的结论行：`evidence-from-tests.mjs --shell-results` 按 `PASS <name>`
+  # 精确匹配映射，带取值的断言行（如 `restart healthz_status: 200`）不适合
+  # 作为稳定的证据名。
+  if [ "$FAILURES" -eq 0 ]; then
+    pass 'restart_container_retains_data_without_orphans'
+  fi
+
   if [ "$FAILURES" -eq 0 ]; then
     say 'RESULT PASS (0 failures)'
     return 0

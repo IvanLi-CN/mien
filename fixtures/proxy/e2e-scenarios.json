@@ -56,6 +56,19 @@
         "password": "e2e-trojan-wrong-password"
       },
       "options": {}
+    },
+    {
+      "name": "http-auth-tcp",
+      "protocol": "http",
+      "credentials": {
+        "username": "e2e-basic-user",
+        "password": "e2e-basic-password"
+      },
+      "rejectedCredentials": {
+        "username": "e2e-basic-user",
+        "password": "e2e-basic-wrong-password"
+      },
+      "options": {}
     }
   ],
   "expect": {
