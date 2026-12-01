@@ -306,14 +306,94 @@
   "explains host-bound screen, font and cross-system limits in place"
  ],
  "UI-009": [
-  "renders only manifest-declared spoof categories and window sizes",
-  "falls back to free-form window fields when the manifest declares no sizes"
+  "focuses the name field on validation failure and does not render credential values"
  ],
  "UI-014": [
-  "\u8981\u6c42\u4e8c\u6b21\u786e\u8ba4\uff0c\u5e76\u8bf4\u660e\u6570\u636e\u76ee\u5f55\u4f1a\u8fdb\u56de\u6536\u7ad9"
+  "要求二次确认，并说明数据目录会进回收站"
  ],
  "UI-022": [
   "calls runtime_start and shows running with the direct-mode disclosure",
   "calls runtime_stop when the runtime is running"
+ ],
+ "ENGINE-003": [
+  "live_xray_duplicate_tags_and_unknown_remove"
+ ],
+ "ENGINE-005": [
+  "dead_node_never_reaches_origin",
+  "wrong_credentials_never_reach_origin"
+ ],
+ "ENGINE-008": [
+  "engine_survives_a_warning_after_the_log_consumer_is_dropped"
+ ],
+ "ENGINE-009": [
+  "live_xray_gateway_and_refcounts"
+ ],
+ "EXPORT-003": [
+  "abort_conflicts_before_writing_and_new_id_keeps_the_source"
+ ],
+ "EXPORT-005": [
+  "startup_reconciliation_removes_only_uncommitted_import_directories",
+  "a_failure_in_a_later_item_rolls_back_every_row_and_directory"
+ ],
+ "EXPORT-006": [
+  "duplicate_redraws_the_seed_and_drops_derived_traits",
+  "repository_copy_regenerates_the_seed_for_both_copy_modes"
+ ],
+ "PROXY-008": [
+  "invalid_kind_and_secret_options_are_rejected"
+ ],
+ "PROXY-012": [
+  "live_xray_vmess_outbound"
+ ],
+ "RT-022": [
+  "pseudo_headful_is_refused_without_the_ua_patch_capability"
+ ],
+ "UI-010": [
+  "renders starting with text and a status dot",
+  "renders running with text and a status dot",
+  "renders stopping with text and a status dot",
+  "renders stopped with text and a status dot",
+  "renders crashed with text and a status dot",
+  "renders failed with text and a status dot"
+ ],
+ "UI-018": [
+  "surfaces a stable error code instead of pretending the runtime started"
+ ],
+ "UI-019": [
+  "renders only manifest-declared spoof categories and window sizes"
+ ],
+ "UI-016": [
+  "disables submit and sends only one command while saving"
+ ],
+ "FP-011": [
+  "network_canary_measures_dns_webrtc_ipv6_and_doh",
+  "network_ipv6_reports_a_blocked_attempt",
+  "network_doh_needs_the_lookups_too_when_the_config_reads_off"
+ ],
+ "ENGINE-004": [
+  "network_canary_measures_dns_webrtc_ipv6_and_doh",
+  "network_classify_dns_accepts_unrelated_queries_as_not_leaked"
+ ],
+ "KERNEL-008": [
+  "only_a_declared_none_manifest_skips_sandbox_verification"
+ ],
+ "PKG-006": [
+  "a complete SBOM passes and reports its package count",
+  "an SBOM missing an apt package fails with the package name",
+  "the shipped exception list is valid and empty"
+ ],
+ "PKG-007": [
+  "CVE exceptions suppress only the named CVE",
+  "a package-scoped CVE exception does not hide the same CVE in another package",
+  "an expired exception fails even when it matches"
+ ],
+ "PKG-009": [
+  "the only trigger is workflow_dispatch with a required release_target",
+  "the publish job exists only to fail closed",
+  "every policy rule is invoked by the workflow"
+ ],
+ "SEC-006": [
+  "the shipped exception list is valid and empty",
+  "an empty SBOM is rejected"
  ]
 }

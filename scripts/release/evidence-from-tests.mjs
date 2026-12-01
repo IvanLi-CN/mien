@@ -21,11 +21,30 @@ const args = Object.fromEntries(
 const map = JSON.parse(readFileSync(args.map, "utf8"));
 const outPath = args.out ?? "release-gate.json";
 
-/** `test name ... ok` → Set(name) */
+// 每个 ID 的证据来自哪一次运行。测试名在不同运行器间可能重名（`ok` 计数、
+// `fullName` 分段），按来源分别记录，写进条目的 `command` 便于复核。
+const sources = [];
+
+/** `test name ... ok`（libtest）→ Set(name) */
 const passed = new Set();
-for (const line of readFileSync(args.results, "utf8").split("\n")) {
-  const match = line.match(/^test (\S+) \.\.\. ok$/);
-  if (match) passed.add(match[1]);
+if (args.results) {
+  for (const line of readFileSync(args.results, "utf8").split("\n")) {
+    const match = line.match(/^test (\S+) \.\.\. ok$/);
+    if (match) passed.add(match[1]);
+  }
+  sources.push("cargo test --workspace --no-fail-fast (src-tauri included)");
+}
+
+// `node --test --test-reporter=tap`: `ok 1 - test name`, suite names prefixed
+// with the file. The mapping uses the bare test name.
+if (args["node-results"]) {
+  for (const line of readFileSync(args["node-results"], "utf8").split("\n")) {
+    const match = line.match(/^ok \d+ - (.+)$/);
+    if (!match) continue;
+    passed.add(match[1].trim());
+    passed.add(match[1].trim().split(" > ").pop());
+  }
+  sources.push("node --test scripts/release/*.test.mjs");
 }
 
 // Vitest reports `suite > test` as `fullName`; the mapping uses the test's own
@@ -38,13 +57,14 @@ if (args["ui-results"]) {
       const full = assertion.fullName ?? assertion.title ?? "";
       passed.add(full);
       passed.add(full.split(" > ").pop());
-      if (assertion.title) passed.add(assertion.title);
+      passed.add(assertion.title);
     }
   }
+  sources.push("vitest run src/ui");
 }
 
 const generatedAt = new Date().toISOString();
-const command = `cargo test --workspace --no-fail-fast  (MIEN_KERNEL_BIN/MIEN_XRAY_BIN set)`;
+const command = sources.join(" + ");
 
 const skeleton = JSON.parse(readFileSync(args.skeleton, "utf8"));
 // GATE-001 要求报告绑定目标提交；没有 --source-sha 时沿用骨架里的值。
