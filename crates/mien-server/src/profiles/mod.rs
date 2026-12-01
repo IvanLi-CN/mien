@@ -1335,7 +1335,7 @@ fn preflight_kernel(state: &AppState, target_version: &str) -> Result<PathBuf, A
         }
     }
     Ok(path)
- }
+}
 
 /// 按版本解析内核可执行文件；`MIEN_KERNEL_BIN` 只覆盖清单钉住的版本。
 fn resolve_kernel_for_version(state: &AppState, version: &str) -> Result<PathBuf, ApiError> {
@@ -1345,27 +1345,23 @@ fn resolve_kernel_for_version(state: &AppState, version: &str) -> Result<PathBuf
             return Ok(path.to_path_buf());
         }
     }
-    [
-        "Chromium.app/Contents/MacOS/Chromium",
-        "Chromium",
-        "chrome",
-    ]
-    .into_iter()
-    .map(|name| {
-        state
-            .data_root()
-            .join("kernels")
-            .join(version)
-            .join(platform_triplet())
-            .join(name)
-    })
-    .find(|candidate| candidate.is_file())
-    .ok_or_else(|| {
-        ApiError::from_core(CoreError::validation(
-            ErrorCode::KernelVersionNotFound,
-            format!("kernel {version} is not installed"),
-        ))
-    })
+    ["Chromium.app/Contents/MacOS/Chromium", "Chromium", "chrome"]
+        .into_iter()
+        .map(|name| {
+            state
+                .data_root()
+                .join("kernels")
+                .join(version)
+                .join(platform_triplet())
+                .join(name)
+        })
+        .find(|candidate| candidate.is_file())
+        .ok_or_else(|| {
+            ApiError::from_core(CoreError::validation(
+                ErrorCode::KernelVersionNotFound,
+                format!("kernel {version} is not installed"),
+            ))
+        })
 }
 
 // ---------------------------------------------------------------------------

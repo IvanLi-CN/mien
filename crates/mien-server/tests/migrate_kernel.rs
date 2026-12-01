@@ -88,7 +88,7 @@ impl Call {
         self.header(header::ORIGIN, "http://127.0.0.1:8787")
     }
 
-    fn json(self, body: Value) -> Self {
+    fn json(mut self, body: Value) -> Self {
         self.body = Some(body.to_string().into_bytes());
         self
     }
@@ -126,46 +126,6 @@ async fn body_json(response: Response) -> Value {
     })
 }
 
-async fn login(app: axum::Router) -> Session {
-    let response = Call::new(Method::POST, "/api/v1/auth/login")
-        .origin()
-        .json(json!({ "password": ADMIN_PASSWORD }))
-        .send(app)
-        .await;
-    assert_eq!(response.status(), StatusCode::OK, "login");
-    let cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("cookie")
-        .split(';')
-        .next()
-        .expect("pair")
-        .split_once('=')
-        .expect("name=value")
-        .1
-        .to_owned();
-    let body = body_json(response).await;
-    let csrf = body["csrf_token"].as_str().expect("csrf").to_owned();
-    Session { cookie, csrf }
-}
-
-fn profile_input(name: &str) -> Value {
-    json!({
-        "name": name,
-        "fingerprint": {
-            "platform": "macos",
-            "platform_version": "14.0.0",
-            "brand": "Chromium",
-            "brand_version": "148.0.0.0",
-            "hardware_concurrency": 8,
-            "languages": ["zh-CN"],
-            "timezone": "Asia/Shanghai",
-            "window": { "width": 1280, "height": 720 },
-        }
-    })
-}
 async fn login(app: axum::Router) -> Session {
     let response = Call::new(Method::POST, "/api/v1/auth/login")
         .origin()
@@ -246,13 +206,16 @@ async fn migrate(
     id: &str,
     version: &str,
 ) -> (StatusCode, Value) {
-    let response = Call::new(Method::POST, &format!("/api/v1/profiles/{id}/migrate-kernel"))
-        .cookie(session)
-        .csrf(session)
-        .origin()
-        .json(json!({ "kernel_version": version }))
-        .send(app)
-        .await;
+    let response = Call::new(
+        Method::POST,
+        &format!("/api/v1/profiles/{id}/migrate-kernel"),
+    )
+    .cookie(session)
+    .csrf(session)
+    .origin()
+    .json(json!({ "kernel_version": version }))
+    .send(app)
+    .await;
     let status = response.status();
     (status, body_json(response).await)
 }

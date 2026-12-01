@@ -16,8 +16,9 @@ use serde_json::{Value, json};
 
 use super::idempotency::{self, Key, Outcome, RequestFingerprint};
 use super::{
-    ApiError, DuplicateInput, MigrateKernelInput, MigrateKernelView, ProfileInput, ProfilePatchInput,
-    accepted, created, no_content, ok, parse_body, parse_list_query, parse_permanent,
+    ApiError, DuplicateInput, MigrateKernelInput, MigrateKernelView, ProfileInput,
+    ProfilePatchInput, accepted, created, no_content, ok, parse_body, parse_list_query,
+    parse_permanent,
 };
 use crate::RequestId;
 use crate::auth::Principal;
