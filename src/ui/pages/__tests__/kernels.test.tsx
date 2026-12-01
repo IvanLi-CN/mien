@@ -48,6 +48,7 @@ describe("KernelsPage", () => {
     const { command } = createCommandMock(async (name) => {
       if (name === "kernels_expectation") return EXPECTATION;
       if (name === "kernels_list") return [];
+      if (name === "kernel_capabilities") return CAPABILITIES;
       throw new Error(`unexpected command: ${name}`);
     });
     renderPage(command);
@@ -61,6 +62,7 @@ describe("KernelsPage", () => {
     const { command } = createCommandMock(async (name) => {
       if (name === "kernels_expectation") return EXPECTATION;
       if (name === "kernels_list") return [UNSIGNED];
+      if (name === "kernel_capabilities") return CAPABILITIES;
       throw new Error(`unexpected command: ${name}`);
     });
     renderPage(command);
@@ -73,6 +75,7 @@ describe("KernelsPage", () => {
     const { command } = createCommandMock(async (name) => {
       if (name === "kernels_expectation") return EXPECTATION;
       if (name === "kernels_list") return [SIGNED];
+      if (name === "kernel_capabilities") return CAPABILITIES;
       throw new Error(`unexpected command: ${name}`);
     });
     renderPage(command);
@@ -85,6 +88,7 @@ describe("KernelsPage", () => {
     const { command } = createCommandMock(async (name) => {
       if (name === "kernels_expectation") return EXPECTATION;
       if (name === "kernels_list") return [];
+      if (name === "kernel_capabilities") return CAPABILITIES;
       throw new Error(`unexpected command: ${name}`);
     });
     renderPage(command);
@@ -107,5 +111,61 @@ describe("KernelsPage", () => {
     renderPage(command);
 
     await waitFor(() => expect(screen.getByText(/KERNEL_UNSUPPORTED/)).toBeInTheDocument());
+  });
+});
+
+const CAPS = {
+  kernelVersion: "148.0.7778.215",
+  platform: "macos-arm64",
+  sandboxKind: "seatbelt",
+  headlessChromeUaPatch: true,
+  limitations: [],
+  knownIssues: ["#98"],
+  seedDerived: ["canvas"],
+  networkControls: { dohMode: "disabled", ipv6Mode: "block" },
+  platforms: [],
+  flags: [{ name: "--window-size", valueType: "string", description: "窗口尺寸" }],
+  engine: {
+    engine: "xray-core",
+    version: "v26.11.9",
+    license: "MPL-2.0",
+    sourceUrl: "https://github.com/XTLS/Xray-core/releases/tag/v26.11.9",
+  },
+};
+
+/** 旧用例只需要"清单可读"，不关心具体字段。 */
+const CAPABILITIES = CAPS;
+
+describe("KernelsPage capability manifest (UI-012)", () => {
+  it("shows the UA patch, known issues, flags and engine provenance", async () => {
+    const { command } = createCommandMock(async (name) => {
+      if (name === "kernels_expectation") return EXPECTATION;
+      if (name === "kernels_list") return [];
+      if (name === "kernel_capabilities") return CAPABILITIES;
+      if (name === "kernel_capabilities") return CAPS;
+      throw new Error(`unexpected command: ${name}`);
+    });
+    renderPage(command);
+
+    await waitFor(() => expect(screen.getByText("能力清单")).toBeInTheDocument());
+    expect(screen.getByText("MPL-2.0")).toBeInTheDocument();
+    expect(screen.getByText(/xray-core v26\.11\.9/)).toBeInTheDocument();
+    expect(screen.getByText(/#98/)).toBeInTheDocument();
+    expect(screen.getByText(/--window-size/)).toBeInTheDocument();
+    // UA 补丁必须翻译成"是/否"，而不是 true/false。
+    expect(screen.queryByText("true")).not.toBeInTheDocument();
+  });
+
+  it("hides the engine block when the manifest cannot be read", async () => {
+    const { command } = createCommandMock(async (name) => {
+      if (name === "kernels_expectation") return EXPECTATION;
+      if (name === "kernels_list") return [];
+      if (name === "kernel_capabilities") return { ...CAPS, engine: undefined };
+      throw new Error(`unexpected command: ${name}`);
+    });
+    renderPage(command);
+
+    await waitFor(() => expect(screen.getByText("能力清单")).toBeInTheDocument());
+    expect(screen.queryByText("MPL-2.0")).not.toBeInTheDocument();
   });
 });

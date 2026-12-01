@@ -2278,6 +2278,17 @@ impl AppState {
             limitations: self.manifest.limitations.clone(),
             known_issues: self.manifest.known_issues.clone(),
             seed_derived: self.manifest.seed_derived.clone(),
+            flags: self
+                .manifest
+                .flags
+                .iter()
+                .map(|(name, spec)| FlagCapabilityView {
+                    name: name.clone(),
+                    value_type: spec.value_type.clone().unwrap_or_default(),
+                    description: spec.description.clone().unwrap_or_default(),
+                })
+                .collect(),
+            engine: mien_core::kernel::admission::engine_provenance(),
             network_controls: NetworkControlView {
                 doh_mode: match self.manifest.network_controls.doh_mode {
                     NetworkDohMode::Disabled => "disabled".to_owned(),
@@ -2355,6 +2366,20 @@ pub struct CapabilityView {
     pub seed_derived: Vec<String>,
     pub network_controls: NetworkControlView,
     pub platforms: Vec<PlatformCapabilitiesView>,
+    /// 清单声明的启动 flag 及其类型/取值；`UI-012` 要求原样展示。
+    pub flags: Vec<FlagCapabilityView>,
+    /// 钉住引擎的许可与来源；清单不可解析时为 `None`，界面隐藏该区块。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<mien_core::kernel::admission::EngineProvenance>,
+}
+
+/// 单个 flag 的清单声明。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlagCapabilityView {
+    pub name: String,
+    pub value_type: String,
+    pub description: String,
 }
 
 /// 网络控制项的清单声明；`unsupported` 表示内核不支持，UI 不得宣传。

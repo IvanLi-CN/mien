@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useTransport } from "../transport/context";
+import type { Capabilities } from "./profiles/capabilities";
 import { commandErrorText } from "./profiles/profile-card";
 
 /** 清单声明的内核期望值；UI 用它说明“该装什么”，不自行猜测版本。 */
@@ -25,6 +26,7 @@ export function KernelsPage() {
   const { t } = useTranslation("kernels");
   const transport = useTransport();
   const [expectation, setExpectation] = useState<Expectation | null>(null);
+  const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
   const [installs, setInstalls] = useState<KernelInstall[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -38,12 +40,14 @@ export function KernelsPage() {
     setLoading(true);
     setError(null);
     try {
-      const [expected, listed] = await Promise.all([
+      const [expected, listed, caps] = await Promise.all([
         transport.command<Expectation>("kernels_expectation"),
         transport.command<KernelInstall[]>("kernels_list"),
+        transport.command<Capabilities>("kernel_capabilities"),
       ]);
       setExpectation(expected);
       setInstalls(listed);
+      setCapabilities(caps);
       setAssetSha256((current) => current || expected.assetSha256);
     } catch (failure) {
       setError(commandErrorText(failure, t("error.load")));
@@ -115,6 +119,45 @@ export function KernelsPage() {
             <dt className="text-muted">{t("expected.asset")}</dt>
             <dd className="break-all font-mono text-xs">{expectation.assetSha256}</dd>
           </dl>
+        </div>
+      )}
+
+      {capabilities && (
+        <div className="flex flex-col gap-2 rounded border border-border p-4 text-sm">
+          <div className="text-muted text-xs">{t("capabilities.label")}</div>
+          <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+            <dt className="text-muted">{t("capabilities.uaPatch")}</dt>
+            <dd className="font-mono">{capabilities.headlessChromeUaPatch ? t("yes") : t("no")}</dd>
+            <dt className="text-muted">{t("capabilities.flags")}</dt>
+            <dd className="font-mono">{capabilities.flags?.length ?? 0}</dd>
+            <dt className="text-muted">{t("capabilities.issues")}</dt>
+            <dd className="font-mono">
+              {capabilities.knownIssues.length ? capabilities.knownIssues.join(" ") : t("none")}
+            </dd>
+            {capabilities.engine && (
+              <>
+                <dt className="text-muted">{t("capabilities.engine")}</dt>
+                <dd className="font-mono">
+                  {capabilities.engine.engine} {capabilities.engine.version}
+                </dd>
+                <dt className="text-muted">{t("capabilities.license")}</dt>
+                <dd className="font-mono">{capabilities.engine.license}</dd>
+                <dt className="text-muted">{t("capabilities.source")}</dt>
+                <dd className="break-all font-mono text-xs">{capabilities.engine.sourceUrl}</dd>
+              </>
+            )}
+          </dl>
+          {capabilities.flags?.length > 0 && (
+            <ul className="mt-1 flex flex-col gap-1 text-xs">
+              {capabilities.flags.map((flag) => (
+                <li className="break-all font-mono" key={flag.name}>
+                  {flag.name}
+                  {flag.valueType ? `: ${flag.valueType}` : ""}
+                  {flag.description ? ` — ${flag.description}` : ""}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 
