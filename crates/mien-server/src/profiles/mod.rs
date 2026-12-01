@@ -1554,7 +1554,6 @@ pub async fn logs(state: &AppState, id: &str, limit: Option<usize>) -> Result<Lo
             format!("must be between 1 and {MAX_LOG_LINES}"),
         ));
     }
-    let repository = repository(state)?;
     let profile = load_profile(state, id).await?;
     if profile.status == ProfileStatus::Deleted {
         return Err(ApiError::profile_deleted());
@@ -1568,12 +1567,15 @@ pub async fn logs(state: &AppState, id: &str, limit: Option<usize>) -> Result<Lo
         .unwrap_or_default();
 
     if lines.is_empty() {
-        let dir = repository
-            .profile_dir(&profile.id)
-            .map_err(ApiError::from_core)?
+        // 路径形状由仓储的 `RT-018` 约定固定；这里直接拼，避免把私有 trait
+        // 方法暴露成公共 API。
+        let dir = state
+            .data_root()
+            .join("profiles")
+            .join(&profile.id.0)
             .join("logs");
         lines = mien_core::runtime::logs::RuntimeLogs::tail_from_dir(&dir, limit)
-            .map_err(|error| ApiError::storage(&error))?;
+            .map_err(|_| ApiError::internal())?;
     }
 
     if lines.is_empty() {
