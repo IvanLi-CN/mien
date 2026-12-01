@@ -4,9 +4,6 @@
 //! `PROFILE_NOT_FOUND`、档案存在但无日志 404 `RUNTIME_NOT_FOUND`、响应不含
 //! 凭据/Cookie/UUID/完整 URL。
 
-use std::future::Future;
-use std::pin::Pin;
-
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::Response;
@@ -88,7 +85,7 @@ impl Call {
         self.header(header::ORIGIN, "http://127.0.0.1:8787")
     }
 
-    fn json(self, body: Value) -> Self {
+    fn json(mut self, body: Value) -> Self {
         self.body = Some(body.to_string().into_bytes());
         self
     }
