@@ -81,6 +81,7 @@ fn main() {
             commands::runtime_start,
             commands::runtime_stop,
             commands::runtime_status,
+            commands::profile_logs,
         ])
         .run(tauri::generate_context!())
         .expect("mien-desktop 启动失败");

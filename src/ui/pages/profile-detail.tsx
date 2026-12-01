@@ -13,6 +13,13 @@ import {
 } from "./profiles/profile-card";
 import { modeKeys, type Profile, profileState } from "./profiles/profile-model";
 
+/** `profile_logs` 的响应：有界、已脱敏的尾部。 */
+type LogTail = {
+  lines: string[];
+  limit: number;
+  truncated: boolean;
+};
+
 export function ProfileNewPage() {
   return <ProfileForm />;
 }
@@ -34,8 +41,12 @@ function ProfileDetail({ id }: { id?: string }) {
   const [pending, setPending] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [logs, setLogs] = useState<LogTail | null>(null);
+  const [logsError, setLogsError] = useState<string | null>(null);
+  const [logsLoading, setLogsLoading] = useState(false);
 
   const [reloadKey, setReloadKey] = useState(0);
+  const [logsKey, setLogsKey] = useState(0);
   /** 重试入口：递增计数即重新触发下面的查询 effect。 */
   const load = () => setReloadKey((value) => value + 1);
 
@@ -80,6 +91,32 @@ function ProfileDetail({ id }: { id?: string }) {
       active = false;
     };
   }, [transport]);
+
+  // `UI-021`：日志来自有界端点；不可用时显示稳定错误码并可重试，不留空白。
+  useEffect(() => {
+    void logsKey;
+    if (!id || !transport) return;
+    let active = true;
+    setLogsLoading(true);
+    setLogsError(null);
+    transport
+      .command<LogTail>("profile_logs", { profileId: id, limit: 200 })
+      .then((tail) => {
+        if (active) setLogs(tail);
+      })
+      .catch((failure) => {
+        if (active) {
+          setLogs(null);
+          setLogsError(commandErrorText(failure, t("logs.error")));
+        }
+      })
+      .finally(() => {
+        if (active) setLogsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [id, transport, t, logsKey]);
 
   if (loading) {
     return (
@@ -251,6 +288,35 @@ function ProfileDetail({ id }: { id?: string }) {
               {t("delete.action")}
             </button>
           </div>
+        </article>
+        <article className="detail-panel" aria-labelledby="logs-heading">
+          <p className="eyebrow">RUNTIME LOGS</p>
+          <h2 id="logs-heading">{t("logs.title")}</h2>
+          <p className="form-lede">{t("logs.lede")}</p>
+          {logsLoading && <p className="text-muted text-sm">{t("logs.loading")}</p>}
+          {!logsLoading && logsError && (
+            <div>
+              <p className="form-error" role="alert">
+                {logsError}
+              </p>
+              <button
+                className="button button--quiet"
+                type="button"
+                onClick={() => setLogsKey((value) => value + 1)}
+              >
+                {t("error.retry")}
+              </button>
+            </div>
+          )}
+          {!logsLoading && !logsError && logs && (
+            <>
+              <p className="text-muted text-xs">
+                {t("logs.bounds", { limit: logs.limit })}
+                {logs.truncated ? ` · ${t("logs.truncated")}` : ""}
+              </p>
+              <pre className="log-tail mono">{logs.lines.join("\n")}</pre>
+            </>
+          )}
         </article>
       </div>
       {confirming && (

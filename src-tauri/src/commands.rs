@@ -13,8 +13,9 @@ use mien_core::proxy::share_link::ProxyDraftResponse;
 use mien_core::storage::profile::export::{Format, Passphrase};
 
 use crate::state::{
-    AppState, CapabilityView, CreateProfileInput, ImportResultView, ProfileFilter, ProfileListView,
-    ProfileView, ProxyCheck, RuntimeStartView, RuntimeStatusView, UpdateProfileInput,
+    AppState, CapabilityView, CreateProfileInput, ImportResultView, LogTailView, ProfileFilter,
+    ProfileListView, ProfileView, ProxyCheck, RuntimeStartView, RuntimeStatusView,
+    UpdateProfileInput,
 };
 
 /// 命令失败载荷：稳定错误码 + 人类可读诊断。
@@ -128,6 +129,16 @@ pub async fn runtime_status(
     profile_id: String,
 ) -> CommandResult<RuntimeStatusView> {
     Ok(state.runtime_status(&profile_id).await?)
+}
+
+/// 档案的有界、脱敏日志尾部（`RT-025` / `UI-021`）。
+#[tauri::command]
+pub async fn profile_logs(
+    state: State<'_, AppState>,
+    profile_id: String,
+    limit: Option<usize>,
+) -> CommandResult<LogTailView> {
+    Ok(state.profile_logs(&profile_id, limit).await?)
 }
 
 #[cfg(test)]

@@ -85,6 +85,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .profile-card h3 { margin: 5px 0 0; font-size: 17px; letter-spacing: -.03em; }
 .profile-status { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 5px 8px; font-size: 10px; white-space: nowrap; }
 .profile-status__dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+/* 日志尾部：等宽、可滚动、保留换行；不用玻璃或霓虹背景。 */
+.log-tail { margin: 10px 0 0; max-height: 320px; overflow: auto; border: 1px solid var(--color-border); border-radius: 10px; background: #0d1016; padding: 10px 12px; color: var(--color-muted); font-size: 11px; line-height: 1.55; white-space: pre-wrap; word-break: break-all; }
+
 .profile-status--running { color: #45d483; background: rgba(69,212,131,.1); }
 .profile-status--starting, .profile-status--stopping { color: #ffb454; background: rgba(255,180,84,.1); }
 .profile-status--crashed, .profile-status--failed { color: #ff6b6b; background: rgba(255,107,107,.1); }

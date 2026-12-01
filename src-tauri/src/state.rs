@@ -326,6 +326,15 @@ pub struct RuntimeStartView {
     pub disclosures: Vec<String>,
 }
 
+/// `profile_logs` 结果：与 HTTP 端点同形的有界尾部。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogTailView {
+    pub lines: Vec<String>,
+    pub limit: usize,
+    pub truncated: bool,
+}
+
 /// `runtime_status` / `runtime_stop` 结果。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1239,6 +1248,42 @@ impl AppState {
         Ok(match self.supervisor.state(&runtime_id) {
             Some(snapshot) => RuntimeStatusView::from_snapshot(&snapshot),
             None => RuntimeStatusView::stopped(),
+        })
+    }
+
+    /// 档案的有界、脱敏日志尾部（`RT-025` / `UI-021`）。
+    ///
+    /// 与 HTTP 端点同源：先看进程内尾部，再退回 `logs/` 下的轮转文件。
+    /// 两处都为空时返回 `NotFound`，由调用方映射成 `RUNTIME_NOT_FOUND`。
+    pub async fn profile_logs(
+        &self,
+        id: &str,
+        limit: Option<usize>,
+    ) -> Result<LogTailView, CoreError> {
+        let limit = limit.unwrap_or(200).clamp(1, 1000);
+        let profile = self.repository.get(&Self::profile_id(id)).await?;
+        let runtime_id = runtime_id(&profile.id.0);
+        let mut lines = match self.supervisor.logs_tail(&runtime_id, limit) {
+            Ok(lines) => lines,
+            Err(_) => Vec::new(),
+        };
+        if lines.is_empty() {
+            let dir = self
+                .data_root
+                .join("profiles")
+                .join(&profile.id.0)
+                .join("logs");
+            lines = mien_core::runtime::logs::RuntimeLogs::tail_from_dir(&dir, limit)
+                .map_err(|_| CoreError::Storage)?;
+        }
+        if lines.is_empty() {
+            return Err(CoreError::NotFound);
+        }
+        let truncated = lines.len() >= limit;
+        Ok(LogTailView {
+            lines,
+            limit,
+            truncated,
         })
     }
 
