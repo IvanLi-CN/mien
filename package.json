@@ -50,6 +50,7 @@
     "zod": "^4"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@biomejs/biome": "^2",
     "@playwright/test": "^1",
     "@redocly/cli": "^2.83.0",
