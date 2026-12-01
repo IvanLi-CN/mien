@@ -39,10 +39,15 @@ export function SettingsPage() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [caps, setCaps] = useState<Capabilities | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
+    void reloadKey;
     if (!transport) return;
     let active = true;
+    setLoading(true);
+    setError(null);
     Promise.all([
       transport.command<AppInfo>("app_info"),
       transport.command<Capabilities>("kernel_capabilities"),
@@ -52,13 +57,16 @@ export function SettingsPage() {
         setInfo(nextInfo);
         setCaps(nextCaps);
       })
+      .finally(() => {
+        if (active) setLoading(false);
+      })
       .catch((failure) => {
         if (active) setError(commandErrorText(failure, t("error.load")));
       });
     return () => {
       active = false;
     };
-  }, [transport, t]);
+  }, [transport, t, reloadKey]);
 
   return (
     <section className="settings-page">
@@ -70,10 +78,20 @@ export function SettingsPage() {
         </div>
       </header>
 
+      {loading && <p className="text-muted text-sm">{t("loading")}</p>}
       {error && (
-        <p className="list-error" role="alert">
-          {error}
-        </p>
+        <div>
+          <p className="list-error" role="alert">
+            {error}
+          </p>
+          <button
+            className="button button--quiet"
+            type="button"
+            onClick={() => setReloadKey((value) => value + 1)}
+          >
+            {t("retry")}
+          </button>
+        </div>
       )}
 
       {info && (
