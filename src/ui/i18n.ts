@@ -288,7 +288,7 @@ export const resources = {
       saved: {
         created: "已新增「{{name}}」。",
         updated: "已更新「{{name}}」。",
-        imported: "已导入「{{name}}」。",
+        imported: "已解析为草稿「{{name}}」，确认后保存。",
         deleted: "已删除「{{name}}」。",
       },
       error: {
@@ -633,7 +633,7 @@ export const resources = {
       saved: {
         created: "Added “{{name}}”.",
         updated: "Updated “{{name}}”.",
-        imported: "Imported “{{name}}”.",
+        imported: "Parsed “{{name}}” as a draft. Save it to keep it.",
         deleted: "Deleted “{{name}}”.",
       },
       error: {

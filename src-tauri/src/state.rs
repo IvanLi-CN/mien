@@ -29,7 +29,7 @@ use mien_core::proxy::keys::{
     Credentials, MuxSettings, OutboundSpec, ProxyConfig, ProxyProtocol, TlsSettings, Transport,
     build_outbound,
 };
-use mien_core::proxy::share_link::{ProxyDraft, parse_share_link};
+use mien_core::proxy::share_link::{ProxyDraft, ProxyDraftResponse, parse_share_link};
 use mien_core::runtime::{
     Isolation, RestartPolicy, RuntimeSnapshot, RuntimeState, RuntimeSupervisor, StartProfile,
 };
@@ -1394,11 +1394,12 @@ impl AppState {
     /// # Errors
     /// 链接为空/过长/协议不支持/参数非法（`PROXY_CONFIG_INVALID`）、
     /// 主密钥不可用或写库失败。
-    pub async fn import_proxy_link(&self, link: &str) -> Result<ProxyView, CoreError> {
+    pub async fn import_proxy_link(&self, link: &str) -> Result<ProxyDraftResponse, CoreError> {
         let draft = parse_share_link(link)?;
-        let input = draft.proxy_input(Self::draft_name(link, &draft))?;
-        let repository = self.proxy_repository()?;
-        repository.create(input).await
+        Ok(ProxyDraftResponse::new(
+            Self::draft_name(link, &draft),
+            &draft,
+        ))
     }
 
     /// 草稿名称：优先链接片段，退化到 `<kind> <host>:<port>`；均不含凭据。
