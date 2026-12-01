@@ -32,6 +32,10 @@ export type Capabilities = {
   seedDerived: string[];
   networkControls: NetworkControls;
   platforms: PlatformCapabilities[];
+  /** 清单声明的启动 flag；`UI-012` 要求原样展示。 */
+  flags: { name: string; valueType: string; description: string }[];
+  /** 钉住引擎的许可与来源；清单不可解析时缺省。 */
+  engine?: { engine: string; version: string; license: string; sourceUrl: string };
 };
 
 /** 档案生命周期筛选；`null` 表示不限。 */

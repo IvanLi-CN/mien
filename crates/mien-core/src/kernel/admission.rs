@@ -881,3 +881,49 @@ mod tests {
         assert_eq!(error.code(), ErrorCode::ValidationFailed);
     }
 }
+
+/// 钉住的协议引擎清单元数据：UI 用它展示许可与来源（`UI-012`）。
+///
+/// 与准入解析分开：准入只关心能力差异，而界面需要的是"这一版从哪来、什么许可"。
+/// 两者读同一份文件，避免出现两份事实。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct EngineProvenance {
+    pub engine: String,
+    pub version: String,
+    pub license: String,
+    pub source_url: String,
+}
+
+const PINNED_ENGINE_MANIFEST_LINUX: &str =
+    include_str!("../../../../docs/contracts/manifests/xray-core-v26.11.9-linux-x86_64.json");
+const PINNED_ENGINE_MANIFEST_MACOS: &str =
+    include_str!("../../../../docs/contracts/manifests/xray-core-v26.11.9-macos-arm64.json");
+
+/// 当前平台钉住的引擎清单原文。
+fn pinned_engine_manifest() -> &'static str {
+    if cfg!(target_os = "macos") {
+        PINNED_ENGINE_MANIFEST_MACOS
+    } else {
+        PINNED_ENGINE_MANIFEST_LINUX
+    }
+}
+
+/// 钉住引擎的许可与来源；解析失败返回 `None`，界面据此隐藏该区块而不是编造。
+#[must_use]
+pub fn engine_provenance() -> Option<EngineProvenance> {
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        engine: String,
+        version: String,
+        license: String,
+        source_url: String,
+    }
+    serde_json::from_str::<Manifest>(pinned_engine_manifest())
+        .ok()
+        .map(|manifest| EngineProvenance {
+            engine: manifest.engine,
+            version: manifest.version,
+            license: manifest.license,
+            source_url: manifest.source_url,
+        })
+}
