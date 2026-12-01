@@ -63,10 +63,17 @@ fn launcher_args(options: &RuntimeOptions, headless: bool) -> Vec<String> {
         .launch_args
         .iter()
         .filter(|arg| {
-            !arg.starts_with("--user-data-dir=")
-                && !arg.starts_with("--remote-debugging-port=")
-                && !arg.starts_with("--use-mock-keychain")
-                && !arg.starts_with("--password-store=")
+            let owned_by_launcher = [
+                "--user-data-dir=",
+                "--remote-debugging-port=",
+                "--use-mock-keychain",
+                "--password-store=",
+                // 下载落地区由 `RT-018` 钉在档案自己的目录里，调用方不得覆盖。
+                "--download-directory=",
+            ];
+            !owned_by_launcher
+                .iter()
+                .any(|prefix| arg.starts_with(prefix))
         })
         .cloned()
         .collect();
@@ -78,6 +85,12 @@ fn launcher_args(options: &RuntimeOptions, headless: bool) -> Vec<String> {
         options.data_dir.join("chrome").display()
     ));
     args.push(format!("--mien-runtime-id={}", options.runtime_id));
+    // `RT-018` 的默认落地区：每个档案自己的 `<data-root>/profiles/<id>/downloads`，
+    // 不允许调用方用 `--download-directory` 把它指到共享目录。
+    args.push(format!(
+        "--download-directory={}",
+        options.data_dir.join("downloads").display()
+    ));
     for flag in LAUNCHER_FLAGS {
         if !args.iter().any(|arg| arg == flag) {
             args.push((*flag).to_owned());
@@ -735,7 +748,11 @@ impl RuntimeRecord {
         probe::verify_kernel(&options.binary, &options.binary_sha256)?;
         std::fs::create_dir_all(options.data_dir.join("chrome"))
             .map_err(|_| spawn_failed("kernel process could not be created"))?;
-        std::fs::create_dir_all(options.data_dir.join("downloads"))
+        // 目录可能由更早的版本建好而没有收紧模式，所以启动时再收一次。
+        let downloads = options.data_dir.join("downloads");
+        std::fs::create_dir_all(&downloads)
+            .map_err(|_| spawn_failed("kernel process could not be created"))?;
+        crate::storage::sqlite::restrict_downloads_dir(&downloads)
             .map_err(|_| spawn_failed("kernel process could not be created"))?;
         self.set_isolation(isolation);
 
@@ -1348,6 +1365,41 @@ mod tests {
                 .count(),
             1,
             "the keychain flag must not be duplicated: {args:?}"
+        );
+    }
+
+    /// `RT-018`: 下载必须落到档案自己的目录，且调用方不能把它指走。
+    #[test]
+    fn every_launch_pins_the_download_directory_to_the_profile() {
+        let mut options = RuntimeOptions::new(
+            "rt-downloads",
+            ProfileId::new(),
+            "/tmp/kernel",
+            "unused",
+            "/data/profiles/01ABC",
+        );
+        // 档案 argv 试图把下载指到共享目录：必须被剔除。
+        options.launch_args = vec!["--download-directory=/tmp/shared".to_owned()];
+
+        let args = launcher_args(&options, false);
+
+        assert!(
+            args.iter()
+                .any(|arg| arg == "--download-directory=/data/profiles/01ABC/downloads"),
+            "each launch must pin downloads to its own profile: {args:?}"
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "--download-directory=/tmp/shared"),
+            "a caller must not redirect downloads to a shared directory: {args:?}"
+        );
+        assert_eq!(
+            args.iter()
+                .filter(|arg| arg.starts_with("--download-directory="))
+                .count(),
+            1,
+            "the download flag must not be duplicated: {args:?}"
         );
     }
 
