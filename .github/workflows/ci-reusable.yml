@@ -112,7 +112,13 @@ jobs:
       - name: Web checks
         shell: bash
         run: |
-          if [[ -f ui/package.json ]]; then cd ui && bun install --frozen-lockfile && bun run typecheck && bun run test && bun run build; else echo 'SKIP web checks: ui/package.json not present (T2 web scaffold pending)'; fi
+          # 前端就在仓库根部（`src/ui`），不是 `ui/`；旧条件永远成立不了，
+          # 让类型检查、单测与构建长期空跑。`--frozen-lockfile` 保证依赖不漂移。
+          test -f package.json
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun run test
+          bun run build
   contracts:
     if: inputs.job == 'all' || inputs.job == 'contracts'
     name: contracts
