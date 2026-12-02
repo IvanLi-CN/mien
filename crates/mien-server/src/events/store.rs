@@ -323,6 +323,12 @@ pub async fn snapshot(
 pub struct LivePage {
     pub floor: i64,
     pub events: Vec<EventRecord>,
+    /// 本周期没能拿到连接，内容不可用。
+    ///
+    /// 池只有 1 个连接，WebSocket 循环每 10ms 轮询一次；等待连接会让写方与读方
+    /// 互相饿死。忙时如实置位，调用方跳过本周期——把它当成「没有 gap、没有事件」
+    /// 会让测试与真实客户端都无法分辨「暂时读不到」和「确实为空」。
+    pub busy: bool,
 }
 
 impl LivePage {
@@ -340,16 +346,26 @@ impl LivePage {
 /// 数据库读取失败或行损坏。
 /// 读一页实时事件。
 ///
-/// 刻意**不开事务**：WebSocket 循环每 10ms 调一次，而 `Transaction::commit()`
-/// 即使对只读事务也会走提交路径，在并发写测试下与写锁互等到 `busy_timeout`
-/// 才放弃。几十次这样的等待就会吃掉调用方的超时预算——`retention_advancing_
-/// past_a_live_cursor_closes_the_socket` 曾在 CI 上因此假失败过两次。
+/// 两个刻意的选择，都是为了这个函数能被 WebSocket 循环每 10ms 调一次：
+///
+/// 1. **不开事务**。`Transaction::commit()` 即使对只读事务也会走提交路径，在并发
+///    写测试下与写锁互等到 `busy_timeout` 才放弃。
+/// 2. **不等待连接**。池默认 `max_connections(1)`；如果这里 `acquire().await`
+///    排队，WebSocket 循环与写入方就会互相饿死，`retention_advancing_past_a_live_
+///    cursor_closes_the_socket` 因此反复假失败。忙的时候如实返回「本周期没有新
+///    页」——下一轮再看，调用方不会把它当成读取失败。
 ///
 /// 三条查询共用同一个连接已经足够：这里要回答的是「floor 是否越过了游标」和
 /// 「游标之后还有哪些事件」，两者之间被新事件插入只会让返回更完整，不会让
 /// gap 判断出错。
 pub async fn live_page(pool: &SqlitePool, after: i64, page: i64) -> Result<LivePage, StoreError> {
-    let mut connection = pool.acquire().await?;
+    let Some(mut connection) = pool.try_acquire() else {
+        return Ok(LivePage {
+            floor: after,
+            events: Vec::new(),
+            busy: true,
+        });
+    };
     let sequence: i64 = sqlx::query_scalar(
         "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'event_log'), 0)",
     )
@@ -371,7 +387,11 @@ pub async fn live_page(pool: &SqlitePool, after: i64, page: i64) -> Result<LiveP
         .iter()
         .map(record_from_row)
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(LivePage { floor, events })
+    Ok(LivePage {
+        floor,
+        events,
+        busy: false,
+    })
 }
 
 fn record_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<EventRecord, StoreError> {

@@ -371,6 +371,9 @@ async fn stream(
             return;
         }
         match store::live_page(&pool, cursor, LIVE_PAGE).await {
+            // 本周期没拿到连接：跳过，不要把它当成读取失败（那会累计
+            // `page_failures` 并在上限时误关连接）。
+            Ok(page) if page.busy => {}
             Ok(page) if page.has_gap(cursor) => {
                 // 保留窗口在连接期间推进到游标之后：绝不静默跳过，明确要求重载快照。
                 let _ = socket
