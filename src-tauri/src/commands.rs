@@ -148,14 +148,34 @@ pub struct AuditFilterInput {
 }
 
 /// 审计事件一页（`UI-013`）。
+///
+/// 返回 `has_more` 与续页游标：界面据此提供「加载更多」，并保证翻页不重复、
+/// 不漏行（游标是 `(created_at, id)` 复合键，见 `storage::audit::list`）。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditPageView {
+    pub rows: Vec<mien_core::storage::audit::AuditRow>,
+    pub has_more: bool,
+    pub cursor: Option<AuditCursorView>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditCursorView {
+    pub created_at: String,
+    pub id: String,
+}
+
+/// 审计事件一页（`UI-013`）。
 #[tauri::command]
 pub async fn audit_events(
     state: State<'_, AppState>,
     filter: Option<AuditFilterInput>,
+    cursor: Option<AuditCursorView>,
     limit: Option<u32>,
-) -> CommandResult<Vec<mien_core::storage::audit::AuditRow>> {
+) -> CommandResult<AuditPageView> {
     let filter = filter.unwrap_or_default();
-    Ok(state
+    let page = state
         .audit_events(
             mien_core::storage::audit::AuditFilter {
                 action: filter.action,
@@ -164,10 +184,23 @@ pub async fn audit_events(
                 from: filter.from,
                 to: filter.to,
             },
-            None,
+            cursor.map(|c| mien_core::storage::audit::AuditCursor {
+                created_at: c.created_at,
+                id: c.id,
+            }),
             limit.unwrap_or(100),
         )
-        .await?)
+        .await?;
+    // 续页游标取本页最后一行；没有更多时不必给。
+    let next = page.rows.last().map(|row| AuditCursorView {
+        created_at: row.created_at.clone(),
+        id: row.id.clone(),
+    });
+    Ok(AuditPageView {
+        rows: page.rows,
+        has_more: page.has_more,
+        cursor: if page.has_more { next } else { None },
+    })
 }
 
 /// 档案的有界、脱敏日志尾部（`RT-025` / `UI-021`）。

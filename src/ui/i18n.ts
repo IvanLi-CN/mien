@@ -365,6 +365,7 @@ export const resources = {
         from: "起始时间",
         to: "结束时间",
         empty: "还没有审计事件。创建、迁移或归档档案后，这里会记录动作与结果。",
+        loadMore: "加载更多",
       },
     },
   },
@@ -744,6 +745,7 @@ export const resources = {
         to: "To",
         empty:
           "No audit events yet. Creating, migrating or archiving a profile records the action and its result here.",
+        loadMore: "Load more",
       },
     },
   },

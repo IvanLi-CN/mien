@@ -26,6 +26,14 @@ type AuditEvent = {
   created_at: string;
 };
 
+type AuditCursor = { createdAt: string; id: string };
+
+type AuditPageView = {
+  rows: AuditEvent[];
+  hasMore: boolean;
+  cursor: AuditCursor | null;
+};
+
 type RuntimeEvent = {
   id: string;
   sequence: number;
@@ -62,6 +70,10 @@ export function ActivityPage() {
   });
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  // 续页游标与「还有更多」：分页必须由服务端说，界面不去猜。
+  const [auditCursor, setAuditCursor] = useState<AuditCursor | null>(null);
+  const [auditHasMore, setAuditHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   const reload = useCallback(async () => {
     if (!transport) return;
@@ -70,11 +82,13 @@ export function ActivityPage() {
       const auditFilter = Object.fromEntries(
         Object.entries(filters).filter(([, value]) => value !== ""),
       );
-      const audited = await transport.command<AuditEvent[]>("audit_events", {
+      const audited = await transport.command<AuditPageView>("audit_events", {
         filter: auditFilter,
         limit: 100,
       });
-      setAudit(audited);
+      setAudit(audited.rows);
+      setAuditCursor(audited.cursor);
+      setAuditHasMore(audited.hasMore);
       // 新事件在前：最新的动作是用户最想确认的那条。
       setEvents([...listed].sort((a, b) => b.sequence - a.sequence));
       setError(null);
@@ -84,6 +98,33 @@ export function ActivityPage() {
       setLoading(false);
     }
   }, [transport, t, filters]);
+
+  // 续页只追加，不重排已有行：滚动位置与已读序号必须稳定。
+  const loadMore = useCallback(async () => {
+    if (!transport || !auditCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const auditFilter = Object.fromEntries(
+        Object.entries(filters).filter(([, value]) => value !== ""),
+      );
+      const next = await transport.command<AuditPageView>("audit_events", {
+        filter: auditFilter,
+        cursor: auditCursor,
+        limit: 100,
+      });
+      // 游标是 `(created_at, id)` 复合键；同一行重放时按 id 去重。
+      setAudit((current) => {
+        const seen = new Set(current.map((row) => row.id));
+        return [...current, ...next.rows.filter((row) => !seen.has(row.id))];
+      });
+      setAuditCursor(next.cursor);
+      setAuditHasMore(next.hasMore);
+    } catch (failure) {
+      setError(commandErrorText(failure, t("error.load")));
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [transport, auditCursor, loadingMore, filters, t]);
 
   useEffect(() => {
     void reload();
@@ -175,6 +216,16 @@ export function ActivityPage() {
               </li>
             ))}
           </ol>
+        )}
+        {auditHasMore && (
+          <button
+            className="button button--quiet"
+            disabled={loadingMore}
+            onClick={() => void loadMore()}
+            type="button"
+          >
+            {loadingMore ? t("loading") : t("audit.loadMore")}
+          </button>
         )}
       </section>
 

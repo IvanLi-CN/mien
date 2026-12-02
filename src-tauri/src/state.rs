@@ -1259,15 +1259,11 @@ impl AppState {
         filter: mien_core::storage::audit::AuditFilter,
         cursor: Option<mien_core::storage::audit::AuditCursor>,
         limit: u32,
-    ) -> Result<Vec<mien_core::storage::audit::AuditRow>, CoreError> {
-        let page = mien_core::storage::audit::list(
-            self.pool(),
-            &filter,
-            cursor.as_ref(),
-            limit.clamp(1, 200),
-        )
-        .await?;
-        Ok(page.rows)
+    ) -> Result<mien_core::storage::audit::AuditPage, CoreError> {
+        // `has_more` 必须回到调用方：界面要据此决定是否给「加载更多」，
+        // 丢掉它就只能靠"这一页是否刚好装满"去猜，最后一页会多给一次按钮。
+        mien_core::storage::audit::list(self.pool(), &filter, cursor.as_ref(), limit.clamp(1, 200))
+            .await
     }
 
     /// 档案的有界、脱敏日志尾部（`RT-025` / `UI-021`）。

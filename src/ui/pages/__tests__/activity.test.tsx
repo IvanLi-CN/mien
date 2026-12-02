@@ -41,7 +41,7 @@ describe("ActivityPage", () => {
   it("renders the empty state when nothing has happened yet", async () => {
     const { command } = createCommandMock(async (name) => {
       if (name === "events_list") return [];
-      if (name === "audit_events") return [];
+      if (name === "audit_events") return { rows: [], hasMore: false, cursor: null };
       throw new Error(`unexpected command: ${name}`);
     });
     renderPage(command);
@@ -62,7 +62,7 @@ describe("ActivityPage", () => {
           event(2, "runtime.running"),
         ];
       }
-      if (name === "audit_events") return [];
+      if (name === "audit_events") return { rows: [], hasMore: false, cursor: null };
       throw new Error(`unexpected command: ${name}`);
     });
     const { container } = renderPage(command);
@@ -83,7 +83,7 @@ describe("ActivityPage", () => {
           event(3, "runtime.stopped"),
         ];
       }
-      if (name === "audit_events") return [];
+      if (name === "audit_events") return { rows: [], hasMore: false, cursor: null };
       throw new Error(`unexpected command: ${name}`);
     });
     const { container } = renderPage(command);
@@ -97,7 +97,7 @@ describe("ActivityPage", () => {
   it("surfaces the stable error code and offers a retry", async () => {
     let attempts = 0;
     const { command } = createCommandMock(async (name) => {
-      if (name === "audit_events") return [];
+      if (name === "audit_events") return { rows: [], hasMore: false, cursor: null };
       if (name === "events_list") {
         attempts += 1;
         if (attempts === 1) throw { code: "EVENT_TICKET_INVALID", message: "bad ticket" };
@@ -136,7 +136,7 @@ describe("ActivityPage audit filters (UI-013)", () => {
       if (name === "events_list") return [];
       if (name === "audit_events") {
         calls.push(args);
-        return audit;
+        return { rows: audit, hasMore: false, cursor: null };
       }
       throw new Error(`unexpected command: ${name}`);
     });
@@ -155,11 +155,69 @@ describe("ActivityPage audit filters (UI-013)", () => {
     expect(screen.getAllByText("profile.kernel_migrated").length).toBeGreaterThan(0);
   });
 
+  it("appends the next page without repeating rows", async () => {
+    // UI-013 的「分页无重复遗漏」：游标由服务端给，续页只追加，
+    // 同一行重放时按 id 去重。
+    const firstRow = {
+      id: "audit-1",
+      actor: "admin",
+      event_type: "page-one-marker",
+      profile_id: "01ABC",
+      action: "page-one-marker",
+      target: "01ABC",
+      result: "ok",
+      request_id: "req-1",
+      metadata: {},
+      created_at: "2026-11-30T10:00:00Z",
+    };
+    const secondRow = {
+      ...firstRow,
+      id: "audit-2",
+      event_type: "page-two-marker",
+      action: "page-two-marker",
+      request_id: "req-2",
+      created_at: "2026-11-29T10:00:00Z",
+    };
+    let page = 0;
+    const { command } = createCommandMock(async (name, args) => {
+      if (name === "events_list") return [];
+      if (name === "audit_events") {
+        const cursor = (args as { cursor?: unknown } | undefined)?.cursor;
+        if (!cursor) {
+          page += 1;
+          return {
+            rows: [firstRow],
+            hasMore: true,
+            cursor: { createdAt: firstRow.created_at, id: firstRow.id },
+          };
+        }
+        // 第二页故意重放第一行，验证按 id 去重。
+        return { rows: [firstRow, secondRow], hasMore: false, cursor: null };
+      }
+      throw new Error(`unexpected command: ${name}`);
+    });
+    renderPage(command);
+
+    // 先等首屏数据落地，再找按钮：`reload` 同时拉 runtime 与 audit 两个源。
+    await waitFor(() => expect(screen.getAllByText("page-one-marker").length).toBeGreaterThan(0));
+    const beforeCount = screen.getAllByText("page-one-marker").length;
+    const more = await screen.findByRole("button", { name: "加载更多" });
+
+    fireEvent.click(more);
+
+    await waitFor(() => {
+      // 去重后第二行出现，且第一行没有变成两条重复。
+      expect(screen.getAllByText("page-two-marker").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("page-one-marker")).toHaveLength(beforeCount);
+    });
+    expect(page).toBe(1);
+    expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull();
+  });
+
   it("shows an explanation instead of a blank audit list", async () => {
     const { command } = createCommandMock(async (name) => {
       if (name === "events_list") return [];
-      if (name === "audit_events") return [];
-      if (name === "audit_events") return [];
+      if (name === "audit_events") return { rows: [], hasMore: false, cursor: null };
       throw new Error(`unexpected command: ${name}`);
     });
     renderPage(command);
