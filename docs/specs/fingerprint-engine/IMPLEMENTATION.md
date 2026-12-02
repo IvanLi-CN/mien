@@ -41,7 +41,7 @@ Verification Status 使用 `pending|pass|fail|blocked`。本表的 `pass` 只表
 | `VER-FP-007` | `pending` | 只断言 `hardware_concurrency=8` 被拒、`12` 通过；缺 0/1/2/4/16/64/256 边界，也没有 `per_platform_values`、仅 `values`、两者皆缺三种清单的 fixture。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-008` | `pending` | `FingerprintSpec::fresh(platform)` 存在；缺“跨系统规格带降低保证标记”与“未确认时拒绝启动”的实现和测试。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-009` | `pending` | `window-size` 缺失、候选越界与 `network_controls` 缺失已被拒（`--lib fingerprint`、fixtures verify）；缺“无效果开关不出现在 UI”和 `sandbox_kind=none` 分支。fixture 根 `fixtures/fingerprint/negative-capabilities.json` |
-| `VER-FP-010` | `pending` | 没有可写的指纹 API 面；宿主绑定字段只读、字体/插件 host-bound 限制说明均未实现。fixture 根 `fixtures/fingerprint/` |
+| `VER-FP-010` | `pending` | 没有可写的指纹 API 面。宿主绑定限制的**表述侧**已有守护：`src/ui/pages/__tests__/host-bound-fields.test.ts` 同时断言「产品代码里不存在『插件/字体/屏幕随种子或画像变化』的说法」和「中英两处 host-bound 声明仍然存在」，防止宣传漂移。仍缺：探针实测 `navigator.plugins`/`mimeTypes`/字体/`screen.*` 的宿主值，以及跨种子差异率统计（该统计本身尚未实现，所以「不包含该字段」暂无对象可验）。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-011` | `pending` | `linux-spoof-toggles` golden 已断言逐类 `--disable-spoofing=audio,canvas,gpu`、省略 `spoof` 即全启用、`font`/`clientrects` 被拒；缺“全部关闭时出现警告”。fixture 根 `fixtures/fingerprint/golden-argv/` |
 | `VER-FP-012` | `pending` | argv 只出现一次 `window-size`、未知凭据字段被拒已断言；未覆盖含空格/引号/Unicode 的路径，也没有“伪造档案字段提供窗口尺寸”的负例。fixture 根 `fixtures/fingerprint/golden-argv/` |
 | `VER-FP-013` | `pending` | 无规格迁移与损坏规格处理路径。fixture 根 `fixtures/fingerprint/` |
