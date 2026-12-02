@@ -5,6 +5,7 @@
 use crate::CoreError;
 
 pub mod audit;
+pub mod cursor;
 pub mod migrations;
 pub mod profile;
 pub mod proxy;
