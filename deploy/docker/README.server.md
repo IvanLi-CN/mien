@@ -16,7 +16,7 @@ the spike's `sleep infinity` for the real server and keeps everything else.
 | `/opt/mien/seccomp/chromium.json` | audit copy only; Docker loads the host-side file                  |
 | `/data`                           | volume: `mien.db`, `secrets/master.key`, per-profile browser dirs |
 
-The base image is `debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e`,
+The base image is `debian@sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f`,
 the same digest `Dockerfile.spike` and `docs/spikes/docker/evidence/run.log`
 used. It is a digest, not a tag, so a rebuild cannot silently change libc under
 the kernel.
