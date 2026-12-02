@@ -547,14 +547,7 @@ pub struct ListQuery {
     pub status: Option<ProfileStatus>,
     pub sort: SortField,
     pub order: SortOrder,
-    pub cursor: Option<Cursor>,
-}
-
-/// 游标：上一页最后一行的排序键与档案标识。
-#[derive(Debug, Clone)]
-pub struct Cursor {
-    pub key: String,
-    pub id: String,
+    pub cursor: Option<crate::query::Cursor>,
 }
 
 /// 解析查询串；未知参数与非法枚举一律 422（`REQ-API-009`）。
@@ -729,7 +722,7 @@ fn encode_cursor(key: &str, id: &str) -> String {
     crate::query::encode_cursor(key, id)
 }
 
-fn decode_cursor(text: &str) -> Result<Cursor, ApiError> {
+fn decode_cursor(text: &str) -> Result<crate::query::Cursor, ApiError> {
     crate::query::decode_cursor(text, |id| validate_ulid(id, "cursor").is_ok())
 }
 
