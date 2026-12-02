@@ -481,17 +481,16 @@
   "never appear in product code",
   "are never claimed as a pass in the UI"
  ],
- "PROXY-003": [
-  "vless_traffic_traverses_shared_engine",
-  "vmess_traffic_traverses_shared_engine",
-  "shadowsocks_traffic_traverses_shared_engine",
-  "trojan_traffic_traverses_shared_engine"
- ],
  "RT-005": [
   "restart_container_retains_data_without_orphans"
  ],
  "ENGINE-006": [
-  "the_engine_argv_is_only_the_config_path"
+  "the_engine_argv_is_only_the_config_path",
+  "credentials_never_serialize",
+  "access_log_redacts_the_ticket_query_parameter",
+  "passphrase_never_reaches_logs_audits_or_events",
+  "credentials_and_urls_never_reach_the_client",
+  "engine_api_is_not_reachable_from_a_lan_address"
  ],
  "RT-010": [
   "the_viewer_is_closed_until_a_base_url_is_configured",
@@ -513,13 +512,9 @@
   "仓库里的发布文档不含禁用表述"
  ],
  "PRD-ACC-002": [
-  "prd_acc_002_docker_first_run_end_to_end",
+  "prd_acc_002_docker_first_run_before_restart",
   "restart_container_retains_data_without_orphans",
   "no_root_processes_besides_init",
   "start1 isolation_matches_proc_evidence"
- ],
- "PROXY-001": [
-  "http_auth_traffic_traverses_shared_engine",
-  "wrong_credentials_never_reach_origin"
  ]
 }

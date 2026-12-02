@@ -55,7 +55,7 @@ flowchart TD
 | `contracts` | JSON Schema 编译与 fixture 校验、OpenAPI 生成差异与 lint、内部 `$ref` 与相对链接/锚点解析、ErrorCode 目录/OpenAPI/events schema 与逐码 HTTP/retryable 映射双向比对、事件 schema 校验、SQLite DDL/迁移测试、`spec_contract_check`、seccomp 与 AppArmor 配置结构/SHA-256 校验与宿主路径加载测试、导入导出 fixture、`cargo run -q -p xtask -- licenses --check` | 对应 `docs/contracts/`、`docs/ERROR-CODES.md`、`docs/specs/`、`docs/DATABASE-SCHEMA.md` 与 `deploy/docker/seccomp/`；seccomp 文件必须与 `PROVENANCE.json` 摘要一致；许可报告漂移、生成差异、未知错误码、映射漂移、断链或任一校验失败均阻断；本任务只给 T1 workflow 补丁建议，不直接修改 workflow |
 | `integration` | 服务端启动、SQLite、档案生命周期、API 鉴权、代理配置与 Xray fixture | 使用真实进程和临时数据目录；不连接外部网络 |
 | `e2e smoke` | Docker `linux/amd64` + Xvfb + Playwright | PR 只跑一条代表性有头启动/停止链路；完整矩阵留在 main 与 release |
-| `proxy e2e` | 下载固定 Xray v26.11.9（校验 sha256）后跑 `cargo test -p mien-core --test proxy_e2e` | 受控节点端到端；未设置 `MIEN_XRAY_BIN` 时测试会 skip，所以这个 job 是 `PROXY-001`/`PROXY-003` 唯一的真实证据来源。`MIEN_ENGINE_LOGLEVEL=debug` 让失败带出引擎自己的原因 |
+| `proxy e2e` | 下载固定 Xray v26.11.9（校验 sha256）后跑 `cargo test -p mien-core --test proxy_e2e` | 受控节点端到端；未设置 `MIEN_XRAY_BIN` 时测试会 skip，所以这个 job 是 `PROXY-002`/`PROXY-004`/`PROXY-005`/`PROXY-006` 唯一的真实证据来源。`PROXY-001`（缺 SOCKS5 出站）与 `PROXY-003`（缺 REALITY/WS/gRPC）不在此列，门禁如实记为缺口。`MIEN_ENGINE_LOGLEVEL=debug` 让失败带出引擎自己的原因 |
 | `required` | 聚合 `needs` 结果 | `if: always()`；任何上游 `failure`、`cancelled` 或意外 `skipped` 都判失败 |
 
 PR 初始阶段不按路径过滤。等基线稳定后可以引入 classifier 减少无关 workload，但 required 聚合 job 必须始终存在并覆盖实际改动域；不能用 paths filter 让 required check 缺席。

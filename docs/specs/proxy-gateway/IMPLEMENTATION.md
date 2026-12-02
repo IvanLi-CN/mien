@@ -45,9 +45,9 @@ export XRAY=/opt/homebrew/bin/xray
 
 | VER | 状态 | 计划命令与 fixture |
 | --- | --- | --- |
-| `VER-PROXY-001` | `pending` | 受控节点 + 真实引擎的端到端已进 CI（`proxy-e2e` job）：VLESS/VMess/Shadowsocks/Trojan 与 **HTTP 认证代理** 正向接通，错误凭据对全部场景都拒绝且不触达源站。HTTP 的失败曾两次被误判为「出站不通」，实际是断言找错了日志形态——节点对 CONNECT 隧道记 `accepted //host:port`，不是 `accepted tcp:` 或 `accepted http://`。仍缺：`socks.ClientConfig` 在 v26.11.9 是空消息，地址与凭据无处安放，`proxy::api` 明确拒绝 `socks` 而非静默降级；HTTPS 未实测；浏览器探针页未覆盖。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-001` | `pending` | 受控节点 + 真实引擎的端到端已进 CI（`proxy-e2e` job）：VLESS/VMess/Shadowsocks/Trojan 正向接通，错误凭据对全部场景都拒绝且不触达源站；**HTTP 认证代理**的正路径也接通（节点对 CONNECT 隧道记 `accepted //host:port`，此前两次误判都是断言找错了日志形态）。仍缺：`socks.ClientConfig` 在 v26.11.9 是空消息，地址与凭据无处安放，`proxy::api` 明确拒绝 `socks` 而非静默降级——`PROXY-001` 因此**不映射任何测试**；HTTPS 未实测；浏览器探针页未覆盖。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-002` | `pending` | 未声明协议/传输、缺失凭据、未知加密方法已有稳定码（`cargo test -p mien-core --lib proxy::api`、`--lib proxy::keys`）；缺错误端口（0/越界）与超长字段用例，代理输入也不拒绝未知字段。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-003` | `pending` | 引用计数共享与释放有单元与真实引擎证据，但“全宿主只有一个引擎”无断言，且 `StartProfile` 先 attach 代理再探测沙箱，不满足“沙箱校验失败时不创建任何代理资源”。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-003` | `pending` | 引用计数共享与释放有单元与真实引擎证据，但“全宿主只有一个引擎”无断言，且 `StartProfile` 先 attach 代理再探测沙箱，不满足“沙箱校验失败时不创建任何代理资源”。另外 `PROXY-003`（VLESS REALITY/WS/gRPC）没有任何测试：`fixtures/proxy/e2e-scenarios.json` 的场景全部是 TCP 传输（`options: {}`），仓库里不存在 REALITY、WS 或 gRPC 的端到端用例，因此该门禁不映射测试，如实记为缺口。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-004` | `pending` | `verify_binary_sha256` 会返回 `PROXY_ENGINE_NOT_FOUND`/`PROXY_ENGINE_CHECKSUM_MISMATCH`，但没有对应测试；“安装阶段校验 `sha256` 与 `asset_sha256` 一致”无实现。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-005` | `pending` | 规则 tag 稳定、同 key 单出站、引导无 direct 出站均已断言（`--test xray_integration`、`--lib proxy::gateway`）；缺“入站协议为 HTTP 且仅监听回环”的断言，也没有未匹配流量的失败关闭实测。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-006` | `pending` | 凭据不序列化、不入库明文（`--lib proxy::keys`、`--test proxy_storage`）；缺 argv/日志/事件的扫描断言，管理 API 的 LSM/防火墙独占策略未实现。fixture 根 `fixtures/proxy/` |
