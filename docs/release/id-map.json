@@ -361,7 +361,13 @@
   "renders stopping with text and a status dot",
   "renders stopped with text and a status dot",
   "renders crashed with text and a status dot",
-  "renders failed with text and a status dot"
+  "renders failed with text and a status dot",
+  "shows all four proof segments without leaving the page",
+  "renders the enforced isolation verdict with its own label",
+  "renders the unsandboxed isolation verdict with its own label",
+  "renders the unknown isolation verdict with its own label",
+  "offers archive for an active profile and restore for an archived one",
+  "swaps archive for restore once the profile is archived"
  ],
  "UI-018": [
   "surfaces a stable error code instead of pretending the runtime started"
