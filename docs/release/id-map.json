@@ -517,5 +517,9 @@
   "restart_container_retains_data_without_orphans",
   "no_root_processes_besides_init",
   "start1 isolation_matches_proc_evidence"
+ ],
+ "PROXY-001": [
+  "http_auth_traffic_traverses_shared_engine",
+  "wrong_credentials_never_reach_origin"
  ]
 }

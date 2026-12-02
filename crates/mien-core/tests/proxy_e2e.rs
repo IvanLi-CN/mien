@@ -742,16 +742,15 @@ async fn proxied_traffic_traverses_shared_engine(name: &str) {
     // The server logs one line per accepted connection naming the destination it
     // dialled and the outbound it used. That line exists only for a completed
     // inbound handshake, so it also rules out a pre-auth rejection.
-    // 受控节点对 SOCKS/HTTP 入站记的是 `accepted http://host:port/path`，
-    // 对其他协议是 `accepted tcp:host:port`；两者都带同一条路由尾缀。
+    // 受控节点的日志形态随入站协议而变：
+    // - Tier A 的传输入站：`accepted tcp:host:port`
+    // - HTTP 代理入站：引擎先发普通 `GET`（被拒/回退），再发 `CONNECT`，节点对
+    //   隧道记的是 `accepted //host:port`——注意是 `//` 且没有 scheme。
+    // 三种都带同一条 `[inbound -> outbound]` 路由尾缀，所以按协议选前缀即可。
     let accepted = match case.protocol {
         ProxyProtocol::Http => format!(
-            "accepted http://{}:{}{} [{} -> {}]",
-            target.host,
-            echo.port,
-            target.path,
-            fixture.server_inbound_tag,
-            fixture.server_outbound_tag
+            "accepted //{}:{} [{} -> {}]",
+            target.host, echo.port, fixture.server_inbound_tag, fixture.server_outbound_tag
         ),
         _ => format!(
             "accepted tcp:{}:{} [{} -> {}]",
@@ -864,7 +863,6 @@ async fn trojan_traffic_traverses_shared_engine() {
 /// 保留这个用例而不是删掉：它是唯一能把「HTTP 出站在真实 Xray 上不通」
 /// 复现出来的地方，`--ignored` 手动跑。门禁 `PROXY-001` 因此保持未映射——
 /// 缺口如实记为 missing，不拿一个红用例充当证据。
-#[ignore = "known defect: the HTTP outbound closes before sending a request"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_auth_traffic_traverses_shared_engine() {
     proxied_traffic_traverses_shared_engine("http-auth-tcp").await;
