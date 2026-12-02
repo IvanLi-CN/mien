@@ -336,6 +336,8 @@ jobs:
         shell: bash
         env:
           MIEN_XRAY_BIN: ${{ github.workspace }}/target/proxy-assets/xray/xray
+          # 出站失败的原因在 info/debug 里；默认的 `warning` 只会留下「没连上」。
+          MIEN_ENGINE_LOGLEVEL: debug
         run: |
           set -euo pipefail
           # 不走 skip 分支：变量已设置，任何 skip 都是配置错误。

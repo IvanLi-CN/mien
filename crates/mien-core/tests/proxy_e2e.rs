@@ -864,7 +864,6 @@ async fn trojan_traffic_traverses_shared_engine() {
 /// 保留这个用例而不是删掉：它是唯一能把「HTTP 出站在真实 Xray 上不通」
 /// 复现出来的地方，`--ignored` 手动跑。门禁 `PROXY-001` 因此保持未映射——
 /// 缺口如实记为 missing，不拿一个红用例充当证据。
-#[ignore = "known defect: the HTTP outbound closes before sending a request"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_auth_traffic_traverses_shared_engine() {
     proxied_traffic_traverses_shared_engine("http-auth-tcp").await;
