@@ -79,13 +79,14 @@ describe("createHttpTransport", () => {
 
     expect(page).toEqual({ items: [], next_cursor: null });
     const [request] = calls;
-    expect(request.init.method).toBe("GET");
-    expect(request.url).toContain("/api/v1/profiles");
-    expect(request.url).toContain("limit=24");
-    expect(request.url).toContain("q=work");
+    expect(request).toBeDefined();
+    expect(request?.init.method).toBe("GET");
+    expect(request?.url).toContain("/api/v1/profiles");
+    expect(request?.url).toContain("limit=24");
+    expect(request?.url).toContain("q=work");
     // 空值不进 query，避免服务端把空串当成过滤条件。
-    expect(request.url).not.toContain("cursor=");
-    expect(request.init.body).toBeUndefined();
+    expect(request?.url).not.toContain("cursor=");
+    expect(request?.init.body).toBeUndefined();
   });
 
   it("fetches the CSRF token once and reuses it for writes", async () => {
