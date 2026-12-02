@@ -238,7 +238,11 @@
  ],
  "API-015": [
   "authorized_commands_create_list_and_report_runtime_state",
-  "proxy_commands_traverse_the_real_ipc_acl"
+  "proxy_commands_traverse_the_real_ipc_acl",
+  "sends a read as GET with query parameters and no body",
+  "sends the declared body for writes and keeps path keys out of it",
+  "surfaces the contract error code instead of a bare status",
+  "reports desktop-only commands instead of firing a doomed request"
  ],
  "API-016": [
   "after_boundaries_and_replay_semantics",

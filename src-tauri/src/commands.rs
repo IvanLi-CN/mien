@@ -164,23 +164,14 @@ pub struct AuditFilterInput {
     pub to: Option<String>,
 }
 
-/// 审计事件一页（`UI-013`）。
+/// 审计事件一页（`UI-013`）：与 `auditList` 契约同形。
 ///
-/// 返回 `has_more` 与续页游标：界面据此提供「加载更多」，并保证翻页不重复、
-/// 不漏行（游标是 `(created_at, id)` 复合键，见 `storage::audit::list`）。
+/// `next_cursor` 是不透明字符串（`hex(created_at \x1f id)`），与 HTTP 端点由
+/// `mien_core::storage::cursor` 生成同一编码，界面在两宿主上翻页行为一致。
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AuditPageView {
-    pub rows: Vec<mien_core::storage::audit::AuditRow>,
-    pub has_more: bool,
-    pub cursor: Option<AuditCursorView>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuditCursorView {
-    pub created_at: String,
-    pub id: String,
+    pub items: Vec<mien_core::storage::audit::AuditRow>,
+    pub next_cursor: Option<String>,
 }
 
 /// 审计事件一页（`UI-013`）。
@@ -188,7 +179,7 @@ pub struct AuditCursorView {
 pub async fn audit_events(
     state: State<'_, AppState>,
     filter: Option<AuditFilterInput>,
-    cursor: Option<AuditCursorView>,
+    cursor: Option<String>,
     limit: Option<u32>,
 ) -> CommandResult<AuditPageView> {
     let filter = filter.unwrap_or_default();
@@ -201,22 +192,37 @@ pub async fn audit_events(
                 from: filter.from,
                 to: filter.to,
             },
-            cursor.map(|c| mien_core::storage::audit::AuditCursor {
-                created_at: c.created_at,
-                id: c.id,
-            }),
+            // 畸形游标按空页处理并不诚实：明确报参数错误，让调用方修请求。
+            cursor
+                .map(|text| {
+                    mien_core::storage::cursor::decode(&text)
+                        .map(|parts| mien_core::storage::audit::AuditCursor {
+                            created_at: parts.key,
+                            id: parts.id,
+                        })
+                        .ok_or_else(|| {
+                            CommandError::from(CoreError::validation(
+                                ErrorCode::ValidationFailed,
+                                "cursor",
+                            ))
+                        })
+                })
+                .transpose()?,
             limit.unwrap_or(100),
         )
         .await?;
-    // 续页游标取本页最后一行；没有更多时不必给。
-    let next = page.rows.last().map(|row| AuditCursorView {
-        created_at: row.created_at.clone(),
-        id: row.id.clone(),
-    });
+    // 续页游标取本页最后一行；没有更多时不给。
+    let next_cursor = page
+        .has_more
+        .then(|| {
+            page.rows
+                .last()
+                .map(|row| mien_core::storage::cursor::encode(&row.created_at, &row.id))
+        })
+        .flatten();
     Ok(AuditPageView {
-        rows: page.rows,
-        has_more: page.has_more,
-        cursor: if page.has_more { next } else { None },
+        items: page.rows,
+        next_cursor,
     })
 }
 

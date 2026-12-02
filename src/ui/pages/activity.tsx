@@ -26,12 +26,15 @@ type AuditEvent = {
   created_at: string;
 };
 
-type AuditCursor = { createdAt: string; id: string };
-
+/**
+ * 契约 `auditList` 的一页（`UI-013`）。
+ *
+ * `next_cursor` 是不透明字符串，由服务端与桌面端用同一份 codec 生成；
+ * 界面不尝试解析它，只原样回传。
+ */
 type AuditPageView = {
-  rows: AuditEvent[];
-  hasMore: boolean;
-  cursor: AuditCursor | null;
+  items: AuditEvent[];
+  next_cursor: string | null;
 };
 
 type RuntimeEvent = {
@@ -71,14 +74,18 @@ export function ActivityPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   // 续页游标与「还有更多」：分页必须由服务端说，界面不去猜。
-  const [auditCursor, setAuditCursor] = useState<AuditCursor | null>(null);
+  const [auditCursor, setAuditCursor] = useState<string | null>(null);
   const [auditHasMore, setAuditHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
 
   const reload = useCallback(async () => {
     if (!transport) return;
     try {
-      const listed = await transport.command<RuntimeEvent[]>("events_list");
+      // 运行时事件只存在于桌面宿主；服务端没有对等端点（契约里只有审计与
+      // 事件频道）。降级成空列表，让审计部分照常显示，而不是整页报错。
+      const listed = await transport
+        .command<RuntimeEvent[]>("events_list")
+        .catch(() => [] as RuntimeEvent[]);
       const auditFilter = Object.fromEntries(
         Object.entries(filters).filter(([, value]) => value !== ""),
       );
@@ -86,9 +93,9 @@ export function ActivityPage() {
         filter: auditFilter,
         limit: 100,
       });
-      setAudit(audited.rows);
-      setAuditCursor(audited.cursor);
-      setAuditHasMore(audited.hasMore);
+      setAudit(audited.items);
+      setAuditCursor(audited.next_cursor);
+      setAuditHasMore(audited.next_cursor !== null);
       // 新事件在前：最新的动作是用户最想确认的那条。
       setEvents([...listed].sort((a, b) => b.sequence - a.sequence));
       setError(null);
@@ -115,10 +122,10 @@ export function ActivityPage() {
       // 游标是 `(created_at, id)` 复合键；同一行重放时按 id 去重。
       setAudit((current) => {
         const seen = new Set(current.map((row) => row.id));
-        return [...current, ...next.rows.filter((row) => !seen.has(row.id))];
+        return [...current, ...next.items.filter((row) => !seen.has(row.id))];
       });
-      setAuditCursor(next.cursor);
-      setAuditHasMore(next.hasMore);
+      setAuditCursor(next.next_cursor);
+      setAuditHasMore(next.next_cursor !== null);
     } catch (failure) {
       setError(commandErrorText(failure, t("error.load")));
     } finally {

@@ -13,9 +13,6 @@ use crate::profiles::ApiError;
 /// 游标原文上限，防止任意超长输入参与解码。
 pub const CURSOR_MAX_LEN: usize = 512;
 
-/// 游标内的字段分隔符（US，不会出现在时间戳或 ULID 中）。
-const CURSOR_SEPARATOR: u8 = 0x1f;
-
 /// 一个分页游标：上一页最后一行的排序键与决胜 id。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
@@ -90,12 +87,11 @@ pub fn parse_limit(
 }
 
 /// 编码游标：`hex(key \\x1f id)`。
+///
+/// 字节格式由 [`mien_core::storage::cursor`] 定义：桌面端必须生成同一种编码，
+/// 否则同一个界面在两个宿主上翻页行为不同。
 pub fn encode_cursor(key: &str, id: &str) -> String {
-    let mut bytes = Vec::with_capacity(key.len() + id.len() + 1);
-    bytes.extend_from_slice(key.as_bytes());
-    bytes.push(CURSOR_SEPARATOR);
-    bytes.extend_from_slice(id.as_bytes());
-    hex_encode(&bytes)
+    mien_core::storage::cursor::encode(key, id)
 }
 
 /// 解码游标；畸形输入是 422。
@@ -104,20 +100,17 @@ pub fn encode_cursor(key: &str, id: &str) -> String {
 /// （档案与审计都用 ULID 形态）。
 pub fn decode_cursor(text: &str, validate_id: impl Fn(&str) -> bool) -> Result<Cursor, ApiError> {
     let invalid = || ApiError::validation("cursor", "is not a valid page cursor");
-    if text.is_empty() || text.len() > CURSOR_MAX_LEN {
+    if text.len() > CURSOR_MAX_LEN {
         return Err(invalid());
     }
-    let bytes = hex_decode(text).ok_or_else(invalid)?;
-    let text = String::from_utf8(bytes).map_err(|_| invalid())?;
-    let (key, id) = text
-        .split_once(CURSOR_SEPARATOR as char)
-        .ok_or_else(invalid)?;
-    if key.is_empty() || !validate_id(id) {
+    let parts = mien_core::storage::cursor::decode(text).ok_or_else(invalid)?;
+    // 键的形态由调用方判定（档案与审计都用 ULID），共享层只保证字节可解。
+    if !validate_id(&parts.id) {
         return Err(invalid());
     }
     Ok(Cursor {
-        key: key.to_owned(),
-        id: id.to_owned(),
+        key: parts.key,
+        id: parts.id,
     })
 }
 

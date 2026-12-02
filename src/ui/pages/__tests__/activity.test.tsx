@@ -41,7 +41,7 @@ describe("ActivityPage", () => {
   it("renders the empty state when nothing has happened yet", async () => {
     const { command } = createCommandMock(async (name) => {
       if (name === "events_list") return [];
-      if (name === "audit_events") return { rows: [], hasMore: false, cursor: null };
+      if (name === "audit_events") return { items: [], next_cursor: null };
       throw new Error(`unexpected command: ${name}`);
     });
     renderPage(command);
@@ -62,7 +62,7 @@ describe("ActivityPage", () => {
           event(2, "runtime.running"),
         ];
       }
-      if (name === "audit_events") return { rows: [], hasMore: false, cursor: null };
+      if (name === "audit_events") return { items: [], next_cursor: null };
       throw new Error(`unexpected command: ${name}`);
     });
     const { container } = renderPage(command);
@@ -83,7 +83,7 @@ describe("ActivityPage", () => {
           event(3, "runtime.stopped"),
         ];
       }
-      if (name === "audit_events") return { rows: [], hasMore: false, cursor: null };
+      if (name === "audit_events") return { items: [], next_cursor: null };
       throw new Error(`unexpected command: ${name}`);
     });
     const { container } = renderPage(command);
@@ -95,23 +95,56 @@ describe("ActivityPage", () => {
   });
 
   it("surfaces the stable error code and offers a retry", async () => {
+    // 错误路径必须用真正会失败的源来驱动：`events_list` 是桌面专属命令，
+    // 在服务端失败属于正常降级，不该让整页报错。
     let attempts = 0;
     const { command } = createCommandMock(async (name) => {
-      if (name === "audit_events") return { rows: [], hasMore: false, cursor: null };
-      if (name === "events_list") {
+      if (name === "events_list") return [];
+      if (name === "audit_events") {
         attempts += 1;
-        if (attempts === 1) throw { code: "EVENT_TICKET_INVALID", message: "bad ticket" };
-        return [];
+        if (attempts === 1) throw { code: "STORAGE_BUSY", message: "database is busy" };
+        return { items: [], next_cursor: null };
       }
       throw new Error(`unexpected command: ${name}`);
     });
     renderPage(command);
 
-    await waitFor(() =>
-      expect(screen.getByRole("alert")).toHaveTextContent("EVENT_TICKET_INVALID"),
-    );
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("STORAGE_BUSY"));
     fireEvent.click(screen.getByRole("button", { name: "刷新" }));
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  });
+
+  it("degrades to the audit list when the desktop-only event feed is absent", async () => {
+    const { command } = createCommandMock(async (name) => {
+      if (name === "events_list") {
+        throw { code: "COMMAND_UNSUPPORTED", message: "desktop-only" };
+      }
+      if (name === "audit_events") {
+        return {
+          items: [
+            {
+              id: "a1",
+              actor: "admin",
+              event_type: "profile.created",
+              profile_id: "01ABC",
+              action: "profile.created",
+              target: "01ABC",
+              result: "success",
+              request_id: "req-1",
+              metadata: {},
+              created_at: "2026-11-30T10:00:00Z",
+            },
+          ],
+          next_cursor: null,
+        };
+      }
+      throw new Error(`unexpected command: ${name}`);
+    });
+    renderPage(command);
+
+    // 审计部分照常显示，且不因为一个宿主专属命令缺失就弹错误。
+    await waitFor(() => expect(screen.getAllByText("profile.created").length).toBeGreaterThan(0));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
 
@@ -136,7 +169,7 @@ describe("ActivityPage audit filters (UI-013)", () => {
       if (name === "events_list") return [];
       if (name === "audit_events") {
         calls.push(args);
-        return { rows: audit, hasMore: false, cursor: null };
+        return { items: audit, next_cursor: null };
       }
       throw new Error(`unexpected command: ${name}`);
     });
@@ -186,13 +219,13 @@ describe("ActivityPage audit filters (UI-013)", () => {
         if (!cursor) {
           page += 1;
           return {
-            rows: [firstRow],
-            hasMore: true,
-            cursor: { createdAt: firstRow.created_at, id: firstRow.id },
+            items: [firstRow],
+            // 游标是不透明字符串；界面只负责原样回传。
+            next_cursor: "cursor-page-1",
           };
         }
         // 第二页故意重放第一行，验证按 id 去重。
-        return { rows: [firstRow, secondRow], hasMore: false, cursor: null };
+        return { items: [firstRow, secondRow], next_cursor: null };
       }
       throw new Error(`unexpected command: ${name}`);
     });
@@ -217,7 +250,7 @@ describe("ActivityPage audit filters (UI-013)", () => {
   it("shows an explanation instead of a blank audit list", async () => {
     const { command } = createCommandMock(async (name) => {
       if (name === "events_list") return [];
-      if (name === "audit_events") return { rows: [], hasMore: false, cursor: null };
+      if (name === "audit_events") return { items: [], next_cursor: null };
       throw new Error(`unexpected command: ${name}`);
     });
     renderPage(command);
