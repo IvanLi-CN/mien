@@ -739,11 +739,11 @@ if start_once 'restart-prepare'; then
   say "restart_prepare state_file=$STATE_FILE profile_id=$PROFILE_ID isolation=$isolation_now"
 fi
 
-# `PRD-ACC-002` 的首次部署链路：容器非 root、登录、创建档案、Xvfb 有头启动，
-# 全部都在本阶段走过；数据卷保留由后续 `docker restart` + `check` 阶段证明。
-# 单独一条固定名比让读者自己把五条断言拼起来更可靠。
+# `PRD-ACC-002` 的前半段：容器非 root、登录、创建档案、Xvfb 有头启动。
+# 名字刻意不带 `end_to_end`：数据卷在重启后保留由 `check` 阶段的
+# `restart_container_retains_data_without_orphans` 证明，两者合起来才完整。
 if [ "$FAILURES" -eq 0 ]; then
-  pass 'prd_acc_002_docker_first_run_end_to_end'
+  pass 'prd_acc_002_docker_first_run_before_restart'
 fi
 
 # ---------------------------------------------------------------------------

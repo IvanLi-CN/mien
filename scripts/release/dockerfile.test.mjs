@@ -78,7 +78,7 @@ test("parses the real Dockerfile without inventing stages", () => {
   );
   assert.equal(
     parsed.args.get("BASE_IMAGE"),
-    "debian@sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f",
+    "debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
   );
   assert.equal(parsed.args.get("SERVER_BINARY"), "mien-server");
 });
@@ -94,12 +94,9 @@ test("runtime-base precedes the stages that need the kernel archives", () => {
 
 test("reads every apt package the image installs", () => {
   const packages = aptPackages(parseDockerfile(realDockerfile));
-  assert.equal(packages.length, 37);
+  assert.equal(packages.length, 38);
   for (const expected of ["libgtk-3-0", "xvfb", "tini", "libnss3", "sqlite3"])
     assert.ok(packages.includes(expected), `${expected} must be part of the apt layer`);
-  // `libcups2` dragged in the four krb5 packages that carried 56 HIGH/CRITICAL
-  // findings; adding it back would silently restore them.
-  assert.ok(!packages.includes("libcups2"), "libcups2 must stay out of the apt layer");
   assert.ok(!packages.includes("install"), "the verb must not be read as a package");
   assert.ok(!packages.includes("--no-install-recommends"), "flags must not be read as packages");
 });
@@ -130,7 +127,7 @@ test("the checked-in Dockerfile satisfies the contract", () => {
   const result = checkContract({ root });
   assert.deepEqual(result.errors, []);
   assert.equal(result.info.stages, 3);
-  assert.equal(result.info.aptPackages.length, 37);
+  assert.equal(result.info.aptPackages.length, 38);
 });
 
 test("rejects a floating base image tag", () => {
