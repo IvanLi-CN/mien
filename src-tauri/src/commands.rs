@@ -61,6 +61,7 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
 /// 不必靠"字段缺失"去猜。
 #[derive(Debug, Serialize)]
 pub struct DesktopDeploymentView {
+    /// 与 HTTP 契约同名的 snake_case，前端只需一套类型。
     pub host_kind: &'static str,
 }
 
