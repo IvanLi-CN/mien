@@ -511,5 +511,11 @@
   "所需类别与 TEST-PLAN.md:295 的六类一致",
   "仓库里的两份文档都真的通过检查",
   "仓库里的发布文档不含禁用表述"
+ ],
+ "PRD-ACC-002": [
+  "prd_acc_002_docker_first_run_end_to_end",
+  "restart_container_retains_data_without_orphans",
+  "no_root_processes_besides_init",
+  "start1 isolation_matches_proc_evidence"
  ]
 }
