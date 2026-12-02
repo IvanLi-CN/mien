@@ -94,9 +94,12 @@ test("runtime-base precedes the stages that need the kernel archives", () => {
 
 test("reads every apt package the image installs", () => {
   const packages = aptPackages(parseDockerfile(realDockerfile));
-  assert.equal(packages.length, 38);
+  assert.equal(packages.length, 37);
   for (const expected of ["libgtk-3-0", "xvfb", "tini", "libnss3", "sqlite3"])
     assert.ok(packages.includes(expected), `${expected} must be part of the apt layer`);
+  // `libcups2` dragged in the four krb5 packages that carried 56 HIGH/CRITICAL
+  // findings; adding it back would silently restore them.
+  assert.ok(!packages.includes("libcups2"), "libcups2 must stay out of the apt layer");
   assert.ok(!packages.includes("install"), "the verb must not be read as a package");
   assert.ok(!packages.includes("--no-install-recommends"), "flags must not be read as packages");
 });
@@ -127,7 +130,7 @@ test("the checked-in Dockerfile satisfies the contract", () => {
   const result = checkContract({ root });
   assert.deepEqual(result.errors, []);
   assert.equal(result.info.stages, 3);
-  assert.equal(result.info.aptPackages.length, 38);
+  assert.equal(result.info.aptPackages.length, 37);
 });
 
 test("rejects a floating base image tag", () => {
