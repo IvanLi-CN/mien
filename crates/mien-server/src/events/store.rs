@@ -323,6 +323,12 @@ pub async fn snapshot(
 pub struct LivePage {
     pub floor: i64,
     pub events: Vec<EventRecord>,
+    /// 本周期没能拿到连接，内容不可用。
+    ///
+    /// 池只有 1 个连接，WebSocket 循环每 10ms 轮询一次；等待连接会让写方与读方
+    /// 互相饿死。忙时如实置位，调用方跳过本周期——把它当成「没有 gap、没有事件」
+    /// 会让测试与真实客户端都无法分辨「暂时读不到」和「确实为空」。
+    pub busy: bool,
 }
 
 impl LivePage {
@@ -357,6 +363,7 @@ pub async fn live_page(pool: &SqlitePool, after: i64, page: i64) -> Result<LiveP
         return Ok(LivePage {
             floor: after,
             events: Vec::new(),
+            busy: true,
         });
     };
     let sequence: i64 = sqlx::query_scalar(
@@ -380,7 +387,11 @@ pub async fn live_page(pool: &SqlitePool, after: i64, page: i64) -> Result<LiveP
         .iter()
         .map(record_from_row)
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(LivePage { floor, events })
+    Ok(LivePage {
+        floor,
+        events,
+        busy: false,
+    })
 }
 
 fn record_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<EventRecord, StoreError> {

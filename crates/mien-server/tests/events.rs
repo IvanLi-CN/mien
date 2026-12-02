@@ -756,7 +756,16 @@ fn retention_advancing_past_a_live_cursor_closes_the_socket() {
         }
 
         // 先确认保留窗口真的越过了游标：否则失败会归咎于 socket 逻辑，掩盖裁剪问题。
-        let page = store::live_page(&pool, 0, 64).await.expect("live page");
+        // `live_page` 在连接被占用时返回 `busy`，那不是数据；重试到拿到真实页。
+        let mut page = store::live_page(&pool, 0, 64).await.expect("live page");
+        for _ in 0..100 {
+            if !page.busy {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            page = store::live_page(&pool, 0, 64).await.expect("live page");
+        }
+        assert!(!page.busy, "live_page stayed busy for 500ms");
         assert!(
             page.has_gap(0),
             "retention must have moved past cursor 0; floor={} events={}",
