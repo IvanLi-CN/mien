@@ -510,5 +510,10 @@
   "restart_container_retains_data_without_orphans",
   "no_root_processes_besides_init",
   "start1 isolation_matches_proc_evidence"
+ ],
+ "UI-013": [
+  "sends the typed filters to the audit command",
+  "shows an explanation instead of a blank audit list",
+  "appends the next page without repeating rows"
  ]
 }
