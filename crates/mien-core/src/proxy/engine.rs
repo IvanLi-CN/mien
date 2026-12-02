@@ -158,11 +158,11 @@ impl EngineProcess {
         let tx2 = tx.clone();
         let a = tokio::spawn(async move { pump(o, tx2).await });
         let b = tokio::spawn(async move { pump(e, tx).await });
+        // 收尾任务同时负责 drain 与环形缓冲：`stop()` 只 abort 这一个 handle，
+        // 不存在没人持有的 spawn。子进程退出时 `tx` 全部 drop，`rx` 随之关闭。
+        let sink = recent.clone();
         let logs = tokio::spawn(async move {
             let _ = tokio::join!(a, b);
-        });
-        let sink = recent.clone();
-        tokio::spawn(async move {
             while let Some(line) = rx.recv().await {
                 if let Ok(mut lines) = sink.lock() {
                     if lines.len() == RECENT_LOG_LINES {
