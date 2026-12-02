@@ -14,10 +14,11 @@ type NetworkControl = {
 
 /** 部署形状；只有服务端会带 `limits` 与端口。 */
 type Deployment = {
-  hostKind: "server" | "desktop";
-  viewerEnabled?: boolean;
-  localHttpPort?: number | null;
-  limits?: { maxConcurrentRuns: number; maxBodyBytes: number; viewerTtlSeconds: number };
+  /** 契约 `DeploymentSettings` 用 snake_case（HTTP JSON 形状）。 */
+  host_kind: "server" | "desktop";
+  viewer_enabled?: boolean;
+  local_http_port?: number | null;
+  limits?: { max_concurrent_runs: number; max_body_bytes: number; viewer_ttl_seconds: number };
 };
 
 /** 契约 `Token`：明文只在创建响应出现，列表只有前缀。 */
@@ -223,7 +224,7 @@ export function SettingsPage() {
 
   // Token 列表只在服务端存在；桌面端没有 token store，也没有 HTTP 面。
   useEffect(() => {
-    if (!transport || deployment?.hostKind !== "server") return;
+    if (!transport || deployment?.host_kind !== "server") return;
     let active = true;
     transport
       .command<Token[]>("tokens_list")
@@ -236,7 +237,7 @@ export function SettingsPage() {
     return () => {
       active = false;
     };
-  }, [transport, t, deployment?.hostKind]);
+  }, [transport, t, deployment?.host_kind]);
 
   return (
     <section className="settings-page">
@@ -309,7 +310,7 @@ export function SettingsPage() {
             </dl>
           </article>
 
-          {deployment?.hostKind === "server" && (
+          {deployment?.host_kind === "server" && (
             <TokenPanel
               issued={issued}
               name={tokenName}
@@ -333,30 +334,33 @@ export function SettingsPage() {
           )}
 
           {/* 服务端专属：桌面端没有 HTTP 面，也就没有这些限制可谈。 */}
-          {deployment?.hostKind === "server" && deployment.limits && (
+          {deployment?.host_kind === "server" && deployment.limits && (
             <article className="settings-panel">
               <h2>{t("deployment.title")}</h2>
               <p className="settings-note">{t("deployment.note")}</p>
-              {!deployment.viewerEnabled && (
+              {!deployment.viewer_enabled && (
                 <p className="settings-meta">{t("deployment.viewerOff")}</p>
               )}
               <dl className="fact-list">
                 <Fact
                   label={t("deployment.viewer")}
-                  value={deployment.viewerEnabled ? t("yes") : t("no")}
+                  value={deployment.viewer_enabled ? t("yes") : t("no")}
                 />
                 <Fact
                   label={t("deployment.port")}
-                  value={String(deployment.localHttpPort ?? "—")}
+                  value={String(deployment.local_http_port ?? "—")}
                 />
                 <Fact
                   label={t("deployment.concurrent")}
-                  value={String(deployment.limits.maxConcurrentRuns)}
+                  value={String(deployment.limits.max_concurrent_runs)}
                 />
-                <Fact label={t("deployment.body")} value={String(deployment.limits.maxBodyBytes)} />
+                <Fact
+                  label={t("deployment.body")}
+                  value={String(deployment.limits.max_body_bytes)}
+                />
                 <Fact
                   label={t("deployment.viewerTtl")}
-                  value={String(deployment.limits.viewerTtlSeconds)}
+                  value={String(deployment.limits.viewer_ttl_seconds)}
                 />
               </dl>
             </article>

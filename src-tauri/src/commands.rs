@@ -60,7 +60,6 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
 /// 只回 `hostKind`，因为其余三项都是服务端专属；前端据此整块隐藏，
 /// 不必靠"字段缺失"去猜。
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DesktopDeploymentView {
     pub host_kind: &'static str,
 }

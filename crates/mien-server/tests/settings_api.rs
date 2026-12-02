@@ -192,20 +192,20 @@ fn a_listening_host_reports_the_server_shape_and_its_port() {
             .await;
         assert_eq!(response.status(), StatusCode::OK);
         let body = body_json(response).await;
-        assert_eq!(body["hostKind"], "server");
-        assert_eq!(body["localHttpPort"], 8787);
+        assert_eq!(body["host_kind"], "server");
+        assert_eq!(body["local_http_port"], 8787);
         // 未配置入口时必须明确 false，而不是省略字段。
-        assert_eq!(body["viewerEnabled"], false);
+        assert_eq!(body["viewer_enabled"], false);
         // 限制来自真实常量，不是随手写的数字。
         assert_eq!(
-            body["limits"]["maxConcurrentRuns"],
+            body["limits"]["max_concurrent_runs"],
             mien_core::runtime::DEFAULT_MAX_CONCURRENT_RUNTIMES
         );
         assert_eq!(
-            body["limits"]["maxBodyBytes"],
+            body["limits"]["max_body_bytes"],
             mien_server::profiles::MAX_BODY_BYTES
         );
-        assert_eq!(body["limits"]["viewerTtlSeconds"], 60);
+        assert_eq!(body["limits"]["viewer_ttl_seconds"], 60);
     });
     drop(guard);
 }
@@ -224,8 +224,8 @@ fn a_host_without_a_listener_reports_desktop_and_no_port() {
             .send(app)
             .await;
         let body = body_json(response).await;
-        assert_eq!(body["hostKind"], "desktop");
-        assert!(body["localHttpPort"].is_null(), "{body}");
+        assert_eq!(body["host_kind"], "desktop");
+        assert!(body["local_http_port"].is_null(), "{body}");
     });
     drop(guard);
 }
@@ -243,7 +243,7 @@ fn configuring_the_viewer_entry_turns_the_flag_on() {
             .send(app)
             .await;
         let body = body_json(response).await;
-        assert_eq!(body["viewerEnabled"], true);
+        assert_eq!(body["viewer_enabled"], true);
     });
     unsafe { std::env::remove_var("MIEN_VIEWER_BASE_URL") };
     drop(guard);

@@ -24,14 +24,9 @@ function renderPage(command: ControlTransport["command"]) {
 const INFO = { name: "Mien", version: "0.1.0", schemaVersion: 3 };
 
 /** 桌面宿主：没有 HTTP 面，服务端专属块整块隐藏。 */
-const DESKTOP = { hostKind: "desktop" };
 
 /** 服务端宿主：带端口、查看器开关与部署限制。 */
 const SERVER = {
-  hostKind: "server",
-  viewerEnabled: false,
-  localHttpPort: 8787,
-  limits: { maxConcurrentRuns: 10, maxBodyBytes: 262144, viewerTtlSeconds: 60 },
 };
 
 const CAPS = {
