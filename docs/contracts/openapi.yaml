@@ -23,6 +23,7 @@ tags:
 - name: kernels
 - name: engines
 - name: tokens
+- name: settings
 - name: audit
 - name: events
 - name: contract
@@ -1175,6 +1176,27 @@ paths:
         '409':
           "$ref": "#/components/responses/Conflict"
       x-required-scope: engines.manage
+  "/api/v1/settings":
+    get:
+      tags:
+      - settings
+      operationId: settingsGet
+      security:
+      - cookieAuth: []
+      - bearerAuth: []
+      description: 部署只读状态。查看器由 MIEN_VIEWER_BASE_URL 控制；未配置时 viewer_enabled 为 false，签发端点返回 404。
+      responses:
+        '200':
+          description: 当前部署限制与可选能力
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DeploymentSettings"
+        '401':
+          "$ref": "#/components/responses/Unauthorized"
+        '403':
+          "$ref": "#/components/responses/Forbidden"
+      x-required-scope: profiles.read
   "/api/v1/tokens":
     get:
       tags:
@@ -2760,6 +2782,51 @@ components:
           - string
           - 'null'
           format: date-time
+    DeploymentSettings:
+      type: object
+      additionalProperties: false
+      required:
+      - host_kind
+      - viewer_enabled
+      - local_http_port
+      - limits
+      properties:
+        host_kind:
+          type: string
+          enum:
+          - server
+          - desktop
+          description: 该 UI 所连宿主；桌面端不提供 Token、查看器与部署项。
+        viewer_enabled:
+          type: boolean
+          description: MIEN_VIEWER_BASE_URL 是否已配置；关闭时查看器端点返回 VIEWER_NOT_AVAILABLE。
+        local_http_port:
+          type:
+          - integer
+          - 'null'
+          minimum: 1
+          maximum: 65535
+          description: 服务端监听的回环端口；桌面端为 null，不暴露本地 HTTP 面。
+        limits:
+          type: object
+          additionalProperties: false
+          required:
+          - max_concurrent_runs
+          - max_body_bytes
+          - viewer_ttl_seconds
+          properties:
+            max_concurrent_runs:
+              type: integer
+              minimum: 1
+              description: 并发运行档案上限（PRD-FR-029）；排队而不是拒绝。
+            max_body_bytes:
+              type: integer
+              minimum: 1
+              description: 单个请求体上限，超出返回 422。
+            viewer_ttl_seconds:
+              type: integer
+              minimum: 1
+              description: 查看器一次性票据的有效秒数。
     TokenInput:
       type: object
       additionalProperties: false

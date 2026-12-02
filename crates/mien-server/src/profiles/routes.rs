@@ -638,6 +638,11 @@ fn viewer_base_url() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// 查看器是否已启用；`GET /api/v1/settings` 与 `POST .../viewer` 共用这一判定。
+pub fn viewer_enabled() -> bool {
+    viewer_base_url().is_some()
+}
+
 #[derive(serde::Serialize)]
 struct ViewerSession {
     url: String,

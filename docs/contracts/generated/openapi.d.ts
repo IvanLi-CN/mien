@@ -494,6 +494,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 部署只读状态。查看器由 MIEN_VIEWER_BASE_URL 控制；未配置时 viewer_enabled 为 false，签发端点返回 404。 */
+        get: operations["settingsGet"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tokens": {
         parameters: {
             query?: never;
@@ -993,6 +1010,25 @@ export interface components {
             last_used_at?: string | null;
             /** Format: date-time */
             revoked_at?: string | null;
+        };
+        DeploymentSettings: {
+            /**
+             * @description 该 UI 所连宿主；桌面端不提供 Token、查看器与部署项。
+             * @enum {string}
+             */
+            host_kind: "server" | "desktop";
+            /** @description MIEN_VIEWER_BASE_URL 是否已配置；关闭时查看器端点返回 VIEWER_NOT_AVAILABLE。 */
+            viewer_enabled: boolean;
+            /** @description 服务端监听的回环端口；桌面端为 null，不暴露本地 HTTP 面。 */
+            local_http_port: number | null;
+            limits: {
+                /** @description 并发运行档案上限（PRD-FR-029）；排队而不是拒绝。 */
+                max_concurrent_runs: number;
+                /** @description 单个请求体上限，超出返回 422。 */
+                max_body_bytes: number;
+                /** @description 查看器一次性票据的有效秒数。 */
+                viewer_ttl_seconds: number;
+            };
         };
         /** @description 创建时授予的 scope 不得超出创建者；否则返回 FORBIDDEN_SCOPE */
         TokenInput: {
@@ -2564,6 +2600,28 @@ export interface operations {
                 };
             };
             409: components["responses"]["Conflict"];
+        };
+    };
+    settingsGet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前部署限制与可选能力 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentSettings"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
         };
     };
     tokensList: {
