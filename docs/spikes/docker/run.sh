@@ -38,7 +38,7 @@ CHROMIUM_URL=https://github.com/adryfish/fingerprint-chromium/releases/download/
 CHROMIUM_SHA=70d239830332e5820aa34dfcb284161cac0429eee25da642830afe04bda717f4
 XRAY_URL=https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip
 XRAY_SHA=b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
-BASE_DIGEST=sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+BASE_DIGEST=sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f
 
 echo "arch=$(uname -m)"
 [ "$(uname -m)" = x86_64 ] || { echo 'blocked architecture_not_linux_amd64'; exit 2; }

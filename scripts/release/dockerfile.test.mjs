@@ -78,7 +78,7 @@ test("parses the real Dockerfile without inventing stages", () => {
   );
   assert.equal(
     parsed.args.get("BASE_IMAGE"),
-    "debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+    "debian@sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f",
   );
   assert.equal(parsed.args.get("SERVER_BINARY"), "mien-server");
 });

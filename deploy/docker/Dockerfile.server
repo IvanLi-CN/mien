@@ -1,13 +1,18 @@
 # syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Mien production server image: control plane, static UI and the shared Xvfb display.
 #
-# Base image: debian:bookworm-slim, pinned by digest. The digest is the one already
-# used by `Dockerfile.spike` and recorded in `docs/spikes/docker/evidence/run.log`
-# (base_digest=sha256:e67ee…). It was re-resolved against
-# `registry-1.docker.io/v2/library/debian/manifests/bookworm-slim`, which returns
-# `sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e`.
-# Pinning by digest, not tag, keeps a rebuild from silently changing the C
-# library underneath the kernel.
+# Base image: debian:bookworm-slim, pinned by digest.
+#
+# The pin was refreshed from `sha256:e67eeead…` (Debian 12.15) to the current
+# `bookworm-slim` amd64 digest. `security-exceptions.yaml` is intentionally empty,
+# so every HIGH/CRITICAL finding in the base layer blocks `package-smoke`; the old
+# digest carried 186 of them. Refreshing the digest is the cheap fix that does not
+# touch product behaviour — `build.sh` re-checks the binary's GLIBC floor against
+# whatever the image actually provides, so a regression fails the build instead of
+# shipping.
+#
+# Pinning by digest, not tag, keeps a rebuild from silently changing the C library
+# underneath the kernel.
 #
 # The server binary and the static UI are built outside this file and staged in,
 # because building Rust in-image would need a full toolchain and network access:
@@ -20,7 +25,7 @@
 # The base reference is an argument only so a rate-limited or air-gapped build
 # can point at a registry mirror that serves the *same* digest. The default is
 # the pinned Docker Hub reference; changing it to a tag would defeat the pin.
-ARG BASE_IMAGE=debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+ARG BASE_IMAGE=debian@sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f
 
 # Runtime base: the pinned distribution plus every apt package the image ships.
 # It is a named stage, not a separate image, so a build can target it
