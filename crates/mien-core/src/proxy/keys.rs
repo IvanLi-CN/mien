@@ -150,6 +150,24 @@ impl ProxyConfig {
                 return Err(config_error("HYSTERIA2_TLS_REQUIRED"));
             }
         }
+        if self.protocol == ProxyProtocol::Wireguard {
+            // `REQ-PROXY-006`：WireGuard 的隧道内 DNS 必须存在且是 IP 字面量。
+            // 缺了它就只能退回本机解析，目标域名会在本地泄漏；给一个主机名则
+            // 把解析又推给一个还没建立的隧道。两种情况都必须拒绝配置，而不是
+            // 静默降级成本地 DNS 或 freedom 出站。
+            let dns = self
+                .options
+                .get("dns")
+                .map(String::as_str)
+                .unwrap_or_default()
+                .trim();
+            if dns.is_empty() {
+                return Err(config_error("WIREGUARD_DNS_REQUIRED"));
+            }
+            if dns.parse::<std::net::IpAddr>().is_err() {
+                return Err(config_error("WIREGUARD_DNS_MUST_BE_AN_IP_LITERAL"));
+            }
+        }
         Ok(())
     }
 }
@@ -612,6 +630,49 @@ mod tests {
         assert!(spec.stream_settings.get("hysteriaSettings").is_some());
         assert!(spec.stream_settings.get("tlsSettings").is_some());
         assert_eq!(spec.settings["auth"], "secret");
+    }
+
+    /// `PROXY-030`：WireGuard 的隧道内 DNS 只接受 IP 字面量。
+    ///
+    /// 缺 DNS 时只能退回本机解析（目标域名在本地泄漏），给主机名时又把解析推给
+    /// 一个尚未建立的隧道；两种都必须拒绝，不能静默降级成本地 DNS 或 freedom。
+    #[test]
+    fn wireguard_requires_an_ip_literal_dns() {
+        let base = ProxyConfig {
+            protocol: ProxyProtocol::Wireguard,
+            ..config()
+        };
+        let missing = outbound_key(&base, b"master").unwrap_err();
+        assert_eq!(missing.code_str(), "PROXY_CONFIG_INVALID");
+        assert!(missing.to_string().contains("WIREGUARD_DNS_REQUIRED"));
+
+        let hostname = ProxyConfig {
+            options: [("dns".to_string(), "resolver.example".to_string())]
+                .into_iter()
+                .collect(),
+            ..base.clone()
+        };
+        let refused = outbound_key(&hostname, b"master").unwrap_err();
+        assert_eq!(refused.code_str(), "PROXY_CONFIG_INVALID");
+        assert!(
+            refused
+                .to_string()
+                .contains("WIREGUARD_DNS_MUST_BE_AN_IP_LITERAL"),
+            "{refused}"
+        );
+
+        for literal in ["10.0.0.1", "192.0.2.53", "2001:db8::53"] {
+            let valid = ProxyConfig {
+                options: [("dns".to_string(), literal.to_string())]
+                    .into_iter()
+                    .collect(),
+                ..base.clone()
+            };
+            assert!(
+                outbound_key(&valid, b"master").is_ok(),
+                "{literal} must be accepted as a tunnel DNS"
+            );
+        }
     }
 
     #[test]

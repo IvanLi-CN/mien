@@ -27,6 +27,8 @@
 - 非代理 UDP 的高级关闭不存在对应 argv 开关（仓库中无 `--disable-non-proxied-udp`），`VER-PROXY-010` 无法闭合。
 - 代理页面仍是占位 `<Surface task="T9-C">`，清单驱动的协议/传输选择与升级差异比较未实现。
 - Tier B（Hysteria2/WireGuard）只有配置校验，没有端到端；HTTP/HTTPS/SOCKS5 basic tier 同样未实测。
+  - WireGuard 的隧道内 DNS 现在在 `ProxyConfig::validate` 里强制：缺失为 `WIREGUARD_DNS_REQUIRED`，非 IP 字面量为 `WIREGUARD_DNS_MUST_BE_AN_IP_LITERAL`，两者都是 `PROXY_CONFIG_INVALID`（`--lib proxy::keys` 的 `wireguard_requires_an_ip_literal_dns`）。这覆盖了 `PROXY-030` 里唯一能自动判定的硬要求；`PROXY-030` 本身按 Tier B 只记录、不进 `id-map.json`，否则门禁会把一条非门禁项报成 `pass`。
+  - 出站装配仍拒绝 `wireguard`：仓库没有对应 proto，`proxy::api` 以 `OUTBOUND_PROTOCOL_NOT_IMPLEMENTED` 明确拒绝，不静默降级。
 - 管理 API 的 LSM/防火墙独占策略、服务端沙箱与直连门禁（`MIEN_ALLOW_DIRECT_EGRESS`）都未实现。
 - 注意启动顺序：`StartProfile::start` 先 `proxy.attach(...)` 再做沙箱探测，失败时靠 `detach` 回滚；这与“沙箱校验失败时不创建任何代理资源”不同，`VER-PROXY-003` 因此不能判 pass。
 
