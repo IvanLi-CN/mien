@@ -104,6 +104,60 @@ describe("KernelsPage", () => {
     expect(install).toBeEnabled();
   });
 
+  it("asks for confirmation and spells out that bindings stay and the pool resets", async () => {
+    const calls: Array<{ name: string; args?: unknown }> = [];
+    let listCalls = 0;
+    const { command } = createCommandMock(async (name, args) => {
+      calls.push({ name, args });
+      if (name === "kernels_expectation") return EXPECTATION;
+      if (name === "kernels_list") {
+        listCalls += 1;
+        // 切换成功后列表重读一次，让「设为默认」按钮消失。
+        return listCalls === 1 ? [UNSIGNED] : [{ ...UNSIGNED, active: true }];
+      }
+      if (name === "kernel_capabilities") return CAPABILITIES;
+      if (name === "kernel_activate") return { ...UNSIGNED, active: true };
+      throw new Error(`unexpected command: ${name}`);
+    });
+    renderPage(command);
+
+    const button = await screen.findByRole("button", { name: "设为默认" });
+    fireEvent.click(button);
+
+    // 对话框必须同时说明"已有档案不动"与"连接池重置"，这是该行的核心要求。
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("已有档案仍绑定原版本");
+    expect(dialog).toHaveTextContent("重置共享的出站连接池");
+    // 未确认前不得发生切换。
+    expect(calls.some((call) => call.name === "kernel_activate")).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "确认切换" }));
+
+    await waitFor(() => {
+      const activate = calls.find((call) => call.name === "kernel_activate");
+      expect(activate?.args).toEqual({ version: "148.0.7778.215" });
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("cancels the switch without calling activate", async () => {
+    const calls: string[] = [];
+    const { command } = createCommandMock(async (name) => {
+      calls.push(name);
+      if (name === "kernels_expectation") return EXPECTATION;
+      if (name === "kernels_list") return [UNSIGNED];
+      if (name === "kernel_capabilities") return CAPABILITIES;
+      throw new Error(`unexpected command: ${name}`);
+    });
+    renderPage(command);
+
+    fireEvent.click(await screen.findByRole("button", { name: "设为默认" }));
+    fireEvent.click(await screen.findByRole("button", { name: "取消" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(calls).not.toContain("kernel_activate");
+  });
+
   it("reports a stable error code when the manifest cannot be read", async () => {
     const { command } = createCommandMock(async () => {
       throw { code: "KERNEL_UNSUPPORTED", message: "manifest unavailable" };

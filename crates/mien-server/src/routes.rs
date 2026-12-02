@@ -38,6 +38,11 @@ pub fn proxy_routes() -> Router<AppState> {
     crate::proxies::routes::routes()
 }
 
+/// 内核目录端点：列出已装内核与切换新档案默认内核。
+pub fn kernel_routes() -> Router<AppState> {
+    crate::kernels::routes()
+}
+
 /// 事件频道（T25）：一次性票据与 WebSocket 升级。
 ///
 /// 升级端点在认证门禁中属于公开白名单，因为它自己校验 Origin 与票据/Cookie，

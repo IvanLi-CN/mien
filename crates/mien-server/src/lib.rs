@@ -9,6 +9,7 @@ pub mod auth;
 pub mod discovery;
 pub mod events;
 pub mod health;
+pub mod kernels;
 pub mod profiles;
 pub mod proxies;
 pub mod query;
@@ -51,6 +52,7 @@ pub fn router(state: AppState) -> Router {
         .merge(routes::token_routes())
         .merge(routes::profile_routes())
         .merge(routes::proxy_routes())
+        .merge(routes::kernel_routes())
         .merge(routes::event_routes())
         .merge(audit::routes())
         // 兜底先判定 API 面，再尝试静态文件与 SPA 入口（`REQ-API-004`）。

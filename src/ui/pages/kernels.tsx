@@ -34,6 +34,8 @@ export function KernelsPage() {
   const [busy, setBusy] = useState(false);
   const [executable, setExecutable] = useState("");
   const [assetSha256, setAssetSha256] = useState("");
+  /** 待确认切换的版本；非空时显示确认对话框。 */
+  const [pendingVersion, setPendingVersion] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     if (!transport) return;
@@ -96,6 +98,30 @@ export function KernelsPage() {
       await reload();
     } catch (failure) {
       setError(commandErrorText(failure, t("error.record")));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /**
+   * 切换新档案默认内核。
+   *
+   * 契约规定它只影响"新档案默认值"，所以确认文案必须说清两件事：已有档案
+   * 仍绑定旧版本，需要逐个 `migrate-kernel`；运行中的共享引擎连接池会被重置。
+   */
+  const confirmActivate = async () => {
+    if (!transport || !pendingVersion || busy) return;
+    const version = pendingVersion;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await transport.command<KernelInstall>("kernel_activate", { version });
+      setNotice(t("activate.success", { version }));
+      setPendingVersion(null);
+      await reload();
+    } catch (failure) {
+      setError(commandErrorText(failure, t("error.activate")));
     } finally {
       setBusy(false);
     }
@@ -222,21 +248,68 @@ export function KernelsPage() {
                   </span>
                 </div>
                 <div className="break-all font-mono text-muted text-xs">{install.path}</div>
-                {!signed && (
-                  <button
-                    className="self-start rounded border border-border px-2 py-1 text-xs"
-                    disabled={busy}
-                    onClick={() => void recordExecutable(install.version)}
-                    type="button"
-                  >
-                    {t("list.recordDigest")}
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {!signed && (
+                    <button
+                      className="self-start rounded border border-border px-2 py-1 text-xs"
+                      disabled={busy}
+                      onClick={() => void recordExecutable(install.version)}
+                      type="button"
+                    >
+                      {t("list.recordDigest")}
+                    </button>
+                  )}
+                  {!install.active && (
+                    <button
+                      className="self-start rounded border border-border px-2 py-1 text-xs"
+                      disabled={busy}
+                      onClick={() => setPendingVersion(install.version)}
+                      type="button"
+                    >
+                      {t("list.makeDefault")}
+                    </button>
+                  )}
+                </div>
               </li>
             );
           })}
         </ul>
       </section>
+
+      {pendingVersion && (
+        <div
+          aria-labelledby="kernel-activate-title"
+          aria-modal="true"
+          className="flex flex-col gap-3 rounded border border-border bg-surface p-4"
+          role="dialog"
+        >
+          <h2 className="font-medium" id="kernel-activate-title">
+            {t("activate.title")}
+          </h2>
+          <p className="text-sm">{t("activate.body", { version: pendingVersion })}</p>
+          {/* 两条边界必须同时可见：已有档案不动，连接池会被重置。 */}
+          <p className="text-muted text-xs">{t("activate.bindings")}</p>
+          <p className="text-muted text-xs">{t("activate.pool")}</p>
+          <div className="flex items-center gap-2">
+            <button
+              className="rounded bg-accent px-3 py-1 text-sm"
+              disabled={busy}
+              onClick={() => void confirmActivate()}
+              type="button"
+            >
+              {busy ? t("form.working") : t("activate.confirm")}
+            </button>
+            <button
+              className="rounded border border-border px-3 py-1 text-sm"
+              disabled={busy}
+              onClick={() => setPendingVersion(null)}
+              type="button"
+            >
+              {t("activate.cancel")}
+            </button>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

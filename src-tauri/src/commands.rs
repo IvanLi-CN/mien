@@ -319,6 +319,16 @@ pub async fn kernel_record_executable(
     Ok(install.into())
 }
 
+/// 切换新档案默认内核；不动已有档案绑定。
+#[tauri::command]
+pub async fn kernel_activate(
+    state: State<'_, AppState>,
+    version: String,
+) -> CommandResult<KernelInstallView> {
+    let install = state.activate_kernel(&version).await?;
+    Ok(install.into())
+}
+
 /// 复制档案：新种子、新数据目录。
 #[tauri::command]
 pub async fn profiles_duplicate(
