@@ -12,6 +12,7 @@ use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use mien_core::error::{CoreError, ErrorCode};
 use mien_core::kernel::installs;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -52,48 +53,38 @@ struct KernelView {
 }
 
 impl KernelView {
-    fn from_record(record: &installs::KernelInstallRecord) -> Self {
-        // 清单是安装时校验过的，正常不会坏；坏行退化为空集合，避免整页 500。
-        let manifest: Option<mien_core::fingerprint::capability::CapabilityManifest> =
-            serde_json::from_str(&record.manifest_json).ok();
-        let (
-            flags,
-            headless_chrome_ua_patch,
-            known_issues,
-            limitations,
-            sandbox_kind,
-            network_controls,
-        ) = match manifest {
-            Some(manifest) => (
-                json!(manifest.flags),
-                manifest.headless_chrome_ua_patch,
-                manifest.known_issues,
-                manifest.limitations,
-                manifest.sandbox_kind,
-                json!(manifest.network_controls),
-            ),
-            None => (
-                json!({}),
-                false,
-                Vec::new(),
-                Vec::new(),
-                "unknown".to_owned(),
-                json!({}),
-            ),
-        };
-        Self {
+    /// 从安装记录构造契约 `Kernel`。
+    ///
+    /// 清单在登记时已由 `manifest_json` 校验并序列化，这里若解析失败说明库内
+    /// 数据损坏。此时不能编造 `sandbox_kind`：契约是枚举，而 `none` 会被读成
+    /// "无沙箱"，属于错误的安全承诺。宁可让这一页失败。
+    ///
+    /// # Errors
+    /// `manifest_json` 不是合法能力清单。
+    fn from_record(record: &installs::KernelInstallRecord) -> Result<Self, CoreError> {
+        let manifest: mien_core::fingerprint::capability::CapabilityManifest =
+            serde_json::from_str(&record.manifest_json).map_err(|_| {
+                CoreError::validation(
+                    ErrorCode::StorageIntegrityFailed,
+                    format!(
+                        "kernel {} on {} has an unreadable manifest",
+                        record.version, record.platform
+                    ),
+                )
+            })?;
+        Ok(Self {
             version: record.version.clone(),
             platform: record.platform.clone(),
             active: record.active,
-            flags,
-            headless_chrome_ua_patch,
-            known_issues,
-            limitations,
+            flags: json!(manifest.flags),
+            headless_chrome_ua_patch: manifest.headless_chrome_ua_patch,
+            known_issues: manifest.known_issues,
+            limitations: manifest.limitations,
             asset_sha256: record.asset_sha256.clone(),
             binary_sha256: record.binary_sha256.clone(),
-            sandbox_kind,
-            network_controls,
-        }
+            sandbox_kind: manifest.sandbox_kind,
+            network_controls: json!(manifest.network_controls),
+        })
     }
 }
 
@@ -120,7 +111,13 @@ async fn list(
     };
     match installs::list(pool).await {
         Ok(records) => {
-            let view: Vec<KernelView> = records.iter().map(KernelView::from_record).collect();
+            let mut view = Vec::with_capacity(records.len());
+            for record in &records {
+                match KernelView::from_record(record) {
+                    Ok(entry) => view.push(entry),
+                    Err(error) => return ApiError::from_core(error).into_response(&request_id),
+                }
+            }
             ok(&view)
         }
         Err(error) => ApiError::from_core(error).into_response(&request_id),
