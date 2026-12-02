@@ -55,11 +55,14 @@ flowchart TD
 | `contracts` | JSON Schema 编译与 fixture 校验、OpenAPI 生成差异与 lint、内部 `$ref` 与相对链接/锚点解析、ErrorCode 目录/OpenAPI/events schema 与逐码 HTTP/retryable 映射双向比对、事件 schema 校验、SQLite DDL/迁移测试、`spec_contract_check`、seccomp 与 AppArmor 配置结构/SHA-256 校验与宿主路径加载测试、导入导出 fixture、`cargo run -q -p xtask -- licenses --check` | 对应 `docs/contracts/`、`docs/ERROR-CODES.md`、`docs/specs/`、`docs/DATABASE-SCHEMA.md` 与 `deploy/docker/seccomp/`；seccomp 文件必须与 `PROVENANCE.json` 摘要一致；许可报告漂移、生成差异、未知错误码、映射漂移、断链或任一校验失败均阻断；本任务只给 T1 workflow 补丁建议，不直接修改 workflow |
 | `integration` | 服务端启动、SQLite、档案生命周期、API 鉴权、代理配置与 Xray fixture | 使用真实进程和临时数据目录；不连接外部网络 |
 | `e2e smoke` | Docker `linux/amd64` + Xvfb + Playwright | PR 只跑一条代表性有头启动/停止链路；完整矩阵留在 main 与 release |
+| `proxy e2e` | 下载固定 Xray v26.11.9（校验 sha256）后跑 `cargo test -p mien-core --test proxy_e2e` | 受控节点端到端；未设置 `MIEN_XRAY_BIN` 时测试会 skip，所以这个 job 是 `PROXY-001`/`PROXY-003` 唯一的真实证据来源。`MIEN_ENGINE_LOGLEVEL=debug` 让失败带出引擎自己的原因 |
 | `required` | 聚合 `needs` 结果 | `if: always()`；任何上游 `failure`、`cancelled` 或意外 `skipped` 都判失败 |
 
 PR 初始阶段不按路径过滤。等基线稳定后可以引入 classifier 减少无关 workload，但 required 聚合 job 必须始终存在并覆盖实际改动域；不能用 paths filter 让 required check 缺席。
 
 `ci-main.yml` 复用同一套验证，但增加完整 e2e、镜像证据（SBOM + 漏洞扫描）、容量 smoke 和 macOS 打包 smoke。main 失败不回滚已合并代码，但阻断后续 release。
+
+`e2e smoke` 在 `CI Main` 上会跑容器验收（`deploy/docker/verify-server.sh`）。容器内创建 user namespace 受宿主策略限制：Ubuntu 24.04 默认 `kernel.apparmor_restrict_unprivileged_userns=1`，该 job 先尝试放开再探测。仍不可用时明确输出 `BLOCKED userns=unavailable` 并以 0 退出——这时产品行为是正确的（fail-closed 拒绝启动未进 namespace 的 Chromium），被阻断的是「在托管 runner 上验证 namespace sandbox」这件事本身，日志会写明哪些断言没有执行。要覆盖这些断言需要允许嵌套 user namespace 的 runner。
 
 ### 3.1 镜像 SBOM 与漏洞扫描
 
