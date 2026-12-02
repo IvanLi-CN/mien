@@ -55,6 +55,23 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
     }
 }
 
+/// 部署形状（`UI-017`）：桌面端没有 Token、查看器与部署限制。
+///
+/// 只回 `hostKind`，因为其余三项都是服务端专属；前端据此整块隐藏，
+/// 不必靠"字段缺失"去猜。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopDeploymentView {
+    pub host_kind: &'static str,
+}
+
+#[tauri::command]
+pub fn deployment_settings() -> DesktopDeploymentView {
+    DesktopDeploymentView {
+        host_kind: "desktop",
+    }
+}
+
 /// 档案分页列表；`status` 过滤生命周期状态，省略时列出全部。
 #[tauri::command]
 pub async fn profiles_list(

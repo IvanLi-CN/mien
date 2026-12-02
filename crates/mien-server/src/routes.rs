@@ -43,6 +43,11 @@ pub fn kernel_routes() -> Router<AppState> {
     crate::kernels::routes()
 }
 
+/// 部署只读状态（`UI-017`）。
+pub fn settings_routes() -> Router<AppState> {
+    crate::settings::routes()
+}
+
 /// 事件频道（T25）：一次性票据与 WebSocket 升级。
 ///
 /// 升级端点在认证门禁中属于公开白名单，因为它自己校验 Origin 与票据/Cookie，

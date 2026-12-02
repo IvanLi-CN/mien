@@ -306,6 +306,12 @@ pub const ROUTES: &[RouteScope] = &[
     },
     RouteScope {
         method: "GET",
+        path: "/api/v1/settings",
+        operation: "settingsGet",
+        scope: TokenScope::ProfilesRead,
+    },
+    RouteScope {
+        method: "GET",
         path: "/api/v1/tokens",
         operation: "tokensList",
         scope: TokenScope::TokensManage,

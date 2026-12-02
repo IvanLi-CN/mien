@@ -521,5 +521,12 @@
   "hides the engine block when the manifest cannot be read",
   "asks for confirmation and spells out that bindings stay and the pool resets",
   "cancels the switch without calling activate"
+ ],
+ "UI-017": [
+  "shows a loading line before the facts arrive",
+  "offers a retry that recovers from a failed read",
+  "hides every server-only block on a desktop host",
+  "shows the deployment limits and the token panel on a server host",
+  "reveals the plaintext once and revokes a token afterwards"
  ]
 }

@@ -23,6 +23,17 @@ function renderPage(command: ControlTransport["command"]) {
 
 const INFO = { name: "Mien", version: "0.1.0", schemaVersion: 3 };
 
+/** 桌面宿主：没有 HTTP 面，服务端专属块整块隐藏。 */
+const DESKTOP = { hostKind: "desktop" };
+
+/** 服务端宿主：带端口、查看器开关与部署限制。 */
+const SERVER = {
+  hostKind: "server",
+  viewerEnabled: false,
+  localHttpPort: 8787,
+  limits: { maxConcurrentRuns: 10, maxBodyBytes: 262144, viewerTtlSeconds: 60 },
+};
+
 const CAPS = {
   kernelVersion: "148.0.7778.215",
   platform: "macos-arm64",
@@ -39,6 +50,7 @@ describe("SettingsPage", () => {
     const { command } = createCommandMock(async (name) => {
       if (name === "app_info") return INFO;
       if (name === "kernel_capabilities") return CAPS;
+      if (name === "deployment_settings") return DESKTOP;
       throw new Error(`unexpected command: ${name}`);
     });
     renderPage(command);
@@ -57,6 +69,7 @@ describe("SettingsPage", () => {
     const { command } = createCommandMock(async (name) => {
       if (name === "app_info") return INFO;
       if (name === "kernel_capabilities") return CAPS;
+      if (name === "deployment_settings") return DESKTOP;
       throw new Error(`unexpected command: ${name}`);
     });
     renderPage(command);
@@ -69,6 +82,7 @@ describe("SettingsPage", () => {
     const { command } = createCommandMock(async (name) => {
       if (name === "app_info") return INFO;
       if (name === "kernel_capabilities") return { ...CAPS, limitations: [], knownIssues: [] };
+      if (name === "deployment_settings") return DESKTOP;
       throw new Error(`unexpected command: ${name}`);
     });
     renderPage(command);
@@ -95,6 +109,7 @@ describe("SettingsPage states (UI-017)", () => {
     const { command } = createCommandMock(async (name) => {
       if (name === "app_info") return pending;
       if (name === "kernel_capabilities") return CAPS;
+      if (name === "deployment_settings") return DESKTOP;
       throw new Error(`unexpected command: ${name}`);
     });
     renderPage(command);
@@ -102,6 +117,90 @@ describe("SettingsPage states (UI-017)", () => {
     expect(screen.getByText("读取中…")).toBeInTheDocument();
     release(INFO);
     await waitFor(() => expect(screen.queryByText("读取中…")).not.toBeInTheDocument());
+  });
+
+  it("hides every server-only block on a desktop host", async () => {
+    const { command } = createCommandMock(async (name) => {
+      if (name === "app_info") return INFO;
+      if (name === "kernel_capabilities") return CAPS;
+      if (name === "deployment_settings") return DESKTOP;
+      // 桌面端不应请求 Token 列表；这里让任何额外命令直接失败。
+      throw new Error(`unexpected command: ${name}`);
+    });
+    renderPage(command);
+
+    await waitFor(() => expect(screen.getByText("0.1.0")).toBeInTheDocument());
+    expect(screen.queryByText("部署")).not.toBeInTheDocument();
+    expect(screen.queryByText("API Token")).not.toBeInTheDocument();
+  });
+
+  it("shows the deployment limits and the token panel on a server host", async () => {
+    const { command } = createCommandMock(async (name) => {
+      if (name === "app_info") return INFO;
+      if (name === "kernel_capabilities") return CAPS;
+      if (name === "deployment_settings") return SERVER;
+      if (name === "tokens_list") return [];
+      throw new Error(`unexpected command: ${name}`);
+    });
+    renderPage(command);
+
+    await waitFor(() => expect(screen.getByText("部署")).toBeInTheDocument());
+    expect(screen.getByText("8787")).toBeInTheDocument();
+    expect(screen.getByText("10")).toBeInTheDocument();
+    // 未配置查看器时必须给出解释，而不是只写一个"否"。
+    expect(screen.getByText(/MIEN_VIEWER_BASE_URL/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("还没有创建任何 Token。")).toBeInTheDocument());
+  });
+
+  it("reveals the plaintext once and revokes a token afterwards", async () => {
+    const calls: Array<{ name: string; args?: unknown }> = [];
+    let listed = false;
+    const { command } = createCommandMock(async (name, args) => {
+      calls.push({ name, args });
+      if (name === "app_info") return INFO;
+      if (name === "kernel_capabilities") return CAPS;
+      if (name === "deployment_settings") return SERVER;
+      if (name === "tokens_list") {
+        listed = true;
+        return [];
+      }
+      if (name === "tokens_create") {
+        return {
+          id: "tok-1",
+          name: "ci-pipeline",
+          prefix: "mien_abc",
+          scopes: ["profiles.read"],
+          created_at: "2026-12-03T00:00:00Z",
+          last_used_at: null,
+          revoked_at: null,
+          token: "mien_abc_secret_plaintext",
+        };
+      }
+      if (name === "tokens_revoke") return null;
+      throw new Error(`unexpected command: ${name}`);
+    });
+    renderPage(command);
+
+    await waitFor(() => expect(listed).toBe(true));
+    fireEvent.change(screen.getByPlaceholderText("例如 ci-pipeline"), {
+      target: { value: "ci-pipeline" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "生成" }));
+
+    // 明文只在创建响应出现，界面必须立刻展示并说明"只显示一次"。
+    await waitFor(() => expect(screen.getByText("mien_abc_secret_plaintext")).toBeInTheDocument());
+    expect(screen.getByText(/只显示一次/)).toBeInTheDocument();
+
+    // 关掉一次性提示后，明文不再出现在列表里。
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    await waitFor(() =>
+      expect(screen.queryByText("mien_abc_secret_plaintext")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText("mien_abc")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+    await waitFor(() => expect(screen.getByText("已撤销")).toBeInTheDocument());
+    expect(calls.some((call) => call.name === "tokens_revoke")).toBe(true);
   });
 
   it("offers a retry that recovers from a failed read", async () => {
@@ -113,6 +212,7 @@ describe("SettingsPage states (UI-017)", () => {
         return INFO;
       }
       if (name === "kernel_capabilities") return CAPS;
+      if (name === "deployment_settings") return DESKTOP;
       throw new Error(`unexpected command: ${name}`);
     });
     renderPage(command);

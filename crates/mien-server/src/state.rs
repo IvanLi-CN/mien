@@ -335,6 +335,9 @@ struct Inner {
     events: Arc<crate::events::EventRuntime>,
     /// 静态 Web UI 根目录；启动时解析一次，目录缺失时为 `None`。
     web_dist: Option<crate::web::WebRoot>,
+    /// 服务端监听的端口；`None` 表示该宿主不监听（桌面端），
+    /// `GET /api/v1/settings` 据此把 `local_http_port` 报成 `null`。
+    listen_port: Option<u16>,
 }
 
 impl AppState {
@@ -392,6 +395,7 @@ impl AppState {
                 // 默认目录只在启动路径（[`AppState::open`]）解析；直接从池构造的
                 // 宿主与测试不隐式依赖工作目录里是否存在 `dist/`。
                 web_dist: None,
+                listen_port: None,
             }),
         }
     }
@@ -403,6 +407,18 @@ impl AppState {
         Self {
             inner: Arc::new(inner),
         }
+    }
+
+    /// 记录服务端监听的端口。
+    ///
+    /// 桌面宿主没有 HTTP 面，保持 `None`：`UI-017` 要求桌面端不暴露本地端口。
+    pub fn with_listen_port(self, port: u16) -> Self {
+        self.with_mut(|inner| inner.listen_port = Some(port))
+    }
+
+    /// 服务端回环监听端口；`None` 表示此宿主不监听 HTTP。
+    pub fn listen_port(&self) -> Option<u16> {
+        self.inner.listen_port
     }
 
     /// 替换安全策略（Origin 校验与 `Secure` Cookie）。

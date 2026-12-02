@@ -54,6 +54,14 @@ fn main() -> ExitCode {
             }
         };
 
+        // 绑定后才知道真实端口（`MIEN_BIND=...:0` 时由内核分配）。
+        // `with_listen_port` 只复制 Arc，代价可忽略，换掉一份带端口的状态即可。
+        let listen_port = listener
+            .local_addr()
+            .map(|address| address.port())
+            .unwrap_or(config.bind.port());
+        let state = state.with_listen_port(listen_port);
+
         tracing::info!(
             bind = %config.bind,
             public_url = config.public_url.as_deref().unwrap_or("none"),
