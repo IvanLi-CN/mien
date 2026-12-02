@@ -338,15 +338,25 @@ impl LivePage {
 ///
 /// # Errors
 /// 数据库读取失败或行损坏。
+/// 读一页实时事件。
+///
+/// 刻意**不开事务**：WebSocket 循环每 10ms 调一次，而 `Transaction::commit()`
+/// 即使对只读事务也会走提交路径，在并发写测试下与写锁互等到 `busy_timeout`
+/// 才放弃。几十次这样的等待就会吃掉调用方的超时预算——`retention_advancing_
+/// past_a_live_cursor_closes_the_socket` 曾在 CI 上因此假失败过两次。
+///
+/// 三条查询共用同一个连接已经足够：这里要回答的是「floor 是否越过了游标」和
+/// 「游标之后还有哪些事件」，两者之间被新事件插入只会让返回更完整，不会让
+/// gap 判断出错。
 pub async fn live_page(pool: &SqlitePool, after: i64, page: i64) -> Result<LivePage, StoreError> {
-    let mut transaction = pool.begin().await?;
+    let mut connection = pool.acquire().await?;
     let sequence: i64 = sqlx::query_scalar(
         "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'event_log'), 0)",
     )
-    .fetch_one(&mut *transaction)
+    .fetch_one(&mut *connection)
     .await?;
     let earliest: Option<i64> = sqlx::query_scalar("SELECT min(sequence) FROM event_log")
-        .fetch_one(&mut *transaction)
+        .fetch_one(&mut *connection)
         .await?;
     let floor = earliest.map_or(sequence, |value| value - 1);
     let rows = sqlx::query(
@@ -355,13 +365,12 @@ pub async fn live_page(pool: &SqlitePool, after: i64, page: i64) -> Result<LiveP
     )
     .bind(after)
     .bind(page.max(1))
-    .fetch_all(&mut *transaction)
+    .fetch_all(&mut *connection)
     .await?;
     let events = rows
         .iter()
         .map(record_from_row)
         .collect::<Result<Vec<_>, _>>()?;
-    transaction.commit().await?;
     Ok(LivePage { floor, events })
 }
 
