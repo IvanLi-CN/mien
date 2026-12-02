@@ -462,18 +462,6 @@
   "marks a truncated tail",
   "shows the stable error code and a retry when the endpoint fails"
  ],
- "UI-012": [
-  "shows the UA patch, known issues, flags and engine provenance",
-  "hides the engine block when the manifest cannot be read"
- ],
- "UI-013": [
-  "sends the typed filters to the audit command",
-  "shows an explanation instead of a blank audit list"
- ],
- "UI-017": [
-  "shows a loading line before the facts arrive",
-  "offers a retry that recovers from a failed read"
- ],
  "UI-008": [
   "offers headful, headless and pseudo-headful",
   "discloses the reduced assurance for headless",
