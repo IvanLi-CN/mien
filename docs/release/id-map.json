@@ -498,5 +498,18 @@
   "a_viewer_link_is_single_use_and_stored_only_as_a_hash",
   "rt010_viewer_closed_by_default",
   "start1 isolation_matches_proc_evidence"
+ ],
+ "PKG-003": [
+  "真实格式的签名通过验证",
+  "没有签名直接拒绝",
+  "负载被改动后拒绝",
+  "降级与同版本都拒绝",
+  "key id 不匹配时拒绝",
+  "平台条目缺失时报错而不是静默通过"
+ ],
+ "PKG-008": [
+  "所需类别与 TEST-PLAN.md:295 的六类一致",
+  "仓库里的两份文档都真的通过检查",
+  "仓库里的发布文档不含禁用表述"
  ]
 }
