@@ -742,8 +742,15 @@ async fn proxied_traffic_traverses_shared_engine(name: &str) {
     // The server logs one line per accepted connection naming the destination it
     // dialled and the outbound it used. That line exists only for a completed
     // inbound handshake, so it also rules out a pre-auth rejection.
+    // 受控节点的日志形态随入站协议而变：
+    // - Tier A 的传输入站：`accepted tcp:host:port`
+    // - HTTP 代理入站：引擎先发普通 `GET`（被拒/回退），再发 `CONNECT`，节点对
+    //   隧道记的是 `accepted //host:port`——注意是 `//` 且没有 scheme。
+    // 三种都带同一条 `[inbound -> outbound]` 路由尾缀，所以按协议选前缀即可。
     let accepted = match case.protocol {
         ProxyProtocol::Http => format!(
+            "accepted //{}:{} [{} -> {}]",
+            target.host, echo.port, fixture.server_inbound_tag, fixture.server_outbound_tag
         ),
         _ => format!(
             "accepted tcp:{}:{} [{} -> {}]",
