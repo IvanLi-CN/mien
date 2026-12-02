@@ -9,15 +9,25 @@ pub fn bootstrap_config(api_port: u16) -> Result<Value, CoreError> {
     // `warning` 会吞掉出站失败的原因（引擎把一次失败的握手记在 info/debug 里），
     // 诊断代理问题时可以设 `MIEN_ENGINE_LOGLEVEL=debug` 打开；默认仍保持安静，
     // 因为它同时决定日志体积。
-    let level = std::env::var("MIEN_ENGINE_LOGLEVEL")
-        .ok()
-        .filter(|value| {
-            matches!(
+    let level = match std::env::var("MIEN_ENGINE_LOGLEVEL") {
+        Ok(value)
+            if matches!(
                 value.as_str(),
                 "debug" | "info" | "warning" | "error" | "none"
-            )
-        })
-        .unwrap_or_else(|| "warning".into());
+            ) =>
+        {
+            value
+        }
+        Ok(value) => {
+            // 不静默丢弃：写错的级别会让诊断失效，而失败原因恰恰是日志。
+            tracing::warn!(
+                value,
+                "MIEN_ENGINE_LOGLEVEL is not one of debug/info/warning/error/none; using warning"
+            );
+            "warning".into()
+        }
+        Err(_) => "warning".into(),
+    };
     let mut c = json!({"log":{"loglevel": level},"api":{"tag":"api","services":["HandlerService","RoutingService"]},"inbounds":[{"tag":"api","listen":"127.0.0.1","port":api_port,"protocol":"dokodemo-door","settings":{"address":"127.0.0.1","network":"tcp"}}],"outbounds":[{"tag":"block","protocol":"blackhole"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]}});
     if api_port == 0 {
         c["inbounds"][0]["port"] = json!(0)

@@ -340,11 +340,10 @@ impl LivePage {
     }
 }
 
-/// 实时衔接：读取 `sequence > after` 的一页事件，同时给出当前 `floor`。
+/// 读一页实时事件：`sequence > after` 的行，加当前 `floor`。
 ///
 /// # Errors
 /// 数据库读取失败或行损坏。
-/// 读一页实时事件。
 ///
 /// 两个刻意的选择，都是为了这个函数能被 WebSocket 循环每 10ms 调一次：
 ///
