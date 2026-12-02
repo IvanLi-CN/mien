@@ -2282,7 +2282,8 @@ fn resolve_kernel(
     Ok((path, sha256))
 }
 
-fn platform_triplet() -> &'static str {
+/// 当前宿主的平台三元组；内核安装与引擎准入都按它选记录。
+pub(crate) fn platform_triplet() -> &'static str {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         "macos-arm64"
     } else if cfg!(target_os = "macos") {

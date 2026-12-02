@@ -61,6 +61,7 @@ fn main() {
             commands::kernel_install,
             commands::kernel_capabilities,
             commands::kernel_record_executable,
+            commands::kernel_activate,
             commands::profiles_list,
             commands::profiles_get,
             commands::profiles_create,

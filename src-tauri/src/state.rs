@@ -753,6 +753,35 @@ impl AppState {
         })
     }
 
+    /// 切换新档案默认内核（`UI-012` 的切换确认落到这里）。
+    ///
+    /// 只改 `active` 标记，不动任何档案绑定：绑定只能经 `migrate-kernel` 逐个迁移。
+    ///
+    /// # Errors
+    ///
+    /// 该版本在当前平台没有安装记录，或写库失败。
+    pub async fn activate_kernel(
+        &self,
+        version: &str,
+    ) -> Result<mien_core::kernel::installs::KernelInstallRecord, CoreError> {
+        let pool = self.repository.pool();
+        let platform = self.manifest.platform.as_str();
+        let record = mien_core::kernel::installs::lookup(pool, version, platform)
+            .await?
+            .ok_or_else(|| {
+                CoreError::validation(
+                    ErrorCode::KernelVersionNotFound,
+                    format!("kernel {version} is not installed for {platform}"),
+                )
+            })?;
+        let activated = mien_core::kernel::installs::KernelInstallRecord {
+            active: true,
+            ..record
+        };
+        mien_core::kernel::installs::record(pool, &activated).await?;
+        Ok(activated)
+    }
+
     fn kernel_candidates(&self, profile: &Profile) -> Vec<PathBuf> {
         if let Some(path) = &self.kernel_bin {
             return vec![path.clone()];
