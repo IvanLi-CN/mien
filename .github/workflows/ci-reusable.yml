@@ -270,7 +270,7 @@ jobs:
             sleep 1
           done
           docker exec -e MIEN_PUBLIC_URL=http://127.0.0.1:18787 \
-            mien-accept verify-server.sh
+            mien-accept verify-server.sh | tee "$GITHUB_WORKSPACE/container-acceptance.txt"
           # `RT-005`：容器重启后 `/data` 必须保留、状态回到终态且没有孤儿进程。
           # prepare 阶段留了一行 `running` 探针，重启命令只能从外部容器发出，
           # 所以这里先 `docker restart`，再让同一个脚本跑 `check` 阶段。
@@ -282,9 +282,11 @@ jobs:
             [ "$i" = 60 ] && { echo 'container never became healthy after restart' >&2; docker logs mien-accept; exit 1; }
             sleep 1
           done
+          # 追加而不是覆盖：`PRD-ACC-002` 的汇总结论来自 full 阶段，
+          # `RT-005` 的来自 check 阶段，两份 `PASS` 行都要留在同一个证据文件里。
           docker exec -e MIEN_PUBLIC_URL=http://127.0.0.1:18787 \
             -e MIEN_VERIFY_PHASE=check \
-            mien-accept verify-server.sh | tee "$GITHUB_WORKSPACE/container-acceptance.txt"
+            mien-accept verify-server.sh | tee -a "$GITHUB_WORKSPACE/container-acceptance.txt"
           # `RT-005` 的证据只来自上面这份真实容器输出；`PASS` 行被
           # `evidence-from-tests.mjs --shell-results` 消费。
       - name: Upload container acceptance log
