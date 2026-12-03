@@ -879,11 +879,14 @@ fn dns_stub_answers_canary_names_and_denies_the_rest() {
 }
 
 /// 在真实内核上测量 DNS canary、WebRTC 候选、IPv6 出口与 DoH 状态，并与声明对账。
-#[cfg(target_os = "macos")]
+///
+/// 断言的是「观测与声明一致」，不是某个平台的固定结果：没有公网 IPv6 的主机
+/// 得到 `Inconclusive`，有则必须与 `ipv6_mode=block` 对账；因此这条用例在
+/// Linux 上也成立，并在那里多一条证据 —— 页面解析若打到本地桩，DNS 判定会
+/// 从 macOS 的 `Inconclusive` 变成 `Leaked`/`NotLeaked`，那比跳过更强。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn network_canary_measures_dns_webrtc_ipv6_and_doh() {
     let Some(binary) = kernel() else { return };
-    assert_eq!(std::env::consts::OS, "macos", "the canary is macOS-only");
     let digest = sha256(&binary);
     println!("kernel sha256={digest}");
 
