@@ -530,5 +530,15 @@
  ],
  "RT-015": [
   "three_modes_launch_with_explicit_guarantees"
+ ],
+ "PROXY-016": [
+  "network_canary_measures_dns_webrtc_ipv6_and_doh"
+ ],
+ "PROXY-017": [
+  "network_canary_measures_dns_webrtc_ipv6_and_doh"
+ ],
+ "PROXY-018": [
+  "network_canary_measures_dns_webrtc_ipv6_and_doh",
+  "network_canary_control_inverts_doh_state"
  ]
 }
