@@ -16,6 +16,13 @@ const CAPABILITIES = {
   limitations: [],
   knownIssues: [],
   seedDerived: [],
+  traitClasses: {
+    explicit: [],
+    derived: [],
+    hostBound: ["screen", "devicePixelRatio", "fonts", "plugins"],
+    mustBeHostBound: ["screen", "devicePixelRatio", "fonts", "plugins"],
+    seedDifferenceKeys: [],
+  },
   networkControls: { dohMode: "disabled", ipv6Mode: "block" },
   platforms: [
     {

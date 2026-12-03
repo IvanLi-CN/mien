@@ -176,6 +176,13 @@ const CAPS = {
   limitations: [],
   knownIssues: ["#98"],
   seedDerived: ["canvas"],
+  traitClasses: {
+    explicit: [],
+    derived: [],
+    hostBound: ["screen", "devicePixelRatio", "fonts", "plugins"],
+    mustBeHostBound: ["screen", "devicePixelRatio", "fonts", "plugins"],
+    seedDifferenceKeys: [],
+  },
   networkControls: { dohMode: "disabled", ipv6Mode: "block" },
   platforms: [],
   flags: [{ name: "--window-size", valueType: "string", description: "窗口尺寸" }],

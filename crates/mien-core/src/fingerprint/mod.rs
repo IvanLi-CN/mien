@@ -12,6 +12,7 @@
 
 pub mod argv;
 pub mod capability;
+pub mod classify;
 #[cfg(test)]
 mod golden_tests;
 pub mod json;
@@ -26,6 +27,10 @@ pub use argv::{
     NetworkControls, PSEUDO_HEADFUL_LIMITATION, build_launch_argv, build_launch_argv_for_mode,
 };
 pub use capability::{CapabilityManifest, load_pinned_manifest};
+pub use classify::{
+    Classification, HostBoundRecord, TraitClass, classify, classify_observed,
+    excluded_from_seed_difference, record_host_bound, seed_difference_denominator,
+};
 pub use json::parse_spec_json;
 pub use spec::{
     FingerprintSpec, NetworkDowngrade, validate_spec, validate_spec_acknowledged,

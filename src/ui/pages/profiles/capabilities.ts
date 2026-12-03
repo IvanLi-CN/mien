@@ -30,6 +30,17 @@ export type Capabilities = {
   limitations: string[];
   knownIssues: string[];
   seedDerived: string[];
+  /**
+   * `REQ-FP-016` 的三类归因。UI 只能把这些当作事实来源，不能自己另判一遍：
+   * 宿主绑定字段不得宣传成"随画像变化"，也不得计入跨种子差异率。
+   */
+  traitClasses: {
+    explicit: string[];
+    derived: string[];
+    hostBound: string[];
+    mustBeHostBound: string[];
+    seedDifferenceKeys: string[];
+  };
   networkControls: NetworkControls;
   platforms: PlatformCapabilities[];
   /** 清单声明的启动 flag；`UI-012` 要求原样展示。 */

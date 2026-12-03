@@ -1191,6 +1191,33 @@ fn profile_filters_and_kernel_capabilities_reach_the_command_payload() {
                     .is_some_and(|text| text.contains("devicePixelRatio"))),
             "host-bound screen limitations must be declared to the UI"
         );
+
+        // REQ-FP-016 / FP-013：三类归因随清单一起下发，插件必须是 host-bound，
+        // 且不在跨种子差异率的键集合里。UI 与测试报告读的是同一份事实。
+        let classes = &capabilities["traitClasses"];
+        let host_bound = classes["hostBound"].as_array().expect("hostBound");
+        assert!(
+            host_bound.iter().any(|entry| entry == "plugins"),
+            "navigator.plugins must be classified host-bound: {classes}"
+        );
+        assert!(
+            host_bound.iter().any(|entry| entry == "screen")
+                && host_bound.iter().any(|entry| entry == "devicePixelRatio")
+                && host_bound.iter().any(|entry| entry == "fonts"),
+            "screen, devicePixelRatio and fonts must be host-bound: {classes}"
+        );
+        let seed_keys = classes["seedDifferenceKeys"]
+            .as_array()
+            .expect("seedDifferenceKeys");
+        assert!(
+            !seed_keys.iter().any(|entry| entry == "plugins"),
+            "plugins must never count toward the seed difference rate: {classes}"
+        );
+        let derived = classes["derived"].as_array().expect("derived");
+        assert!(
+            derived.iter().any(|entry| entry == "canvas"),
+            "canvas is seed-derived and must appear there: {classes}"
+        );
     });
 }
 

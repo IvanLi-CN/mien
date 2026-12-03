@@ -2322,6 +2322,7 @@ impl AppState {
             limitations: self.manifest.limitations.clone(),
             known_issues: self.manifest.known_issues.clone(),
             seed_derived: self.manifest.seed_derived.clone(),
+            trait_classes: trait_classes_view(&self.manifest),
             flags: self
                 .manifest
                 .flags
@@ -2408,6 +2409,9 @@ pub struct CapabilityView {
     pub limitations: Vec<String>,
     pub known_issues: Vec<String>,
     pub seed_derived: Vec<String>,
+    /// `REQ-FP-016`：探针可观测特征的归因。UI 与测试报告都读这一份，
+    /// 避免两处各写一遍、各自漂移。
+    pub trait_classes: TraitClassesView,
     pub network_controls: NetworkControlView,
     pub platforms: Vec<PlatformCapabilitiesView>,
     /// 清单声明的启动 flag 及其类型/取值；`UI-012` 要求原样展示。
@@ -2415,6 +2419,49 @@ pub struct CapabilityView {
     /// 钉住引擎的许可与来源；清单不可解析时为 `None`，界面隐藏该区块。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine: Option<mien_core::kernel::admission::EngineProvenance>,
+}
+
+/// 从清单构建三类归因视图。
+///
+/// 只列能归类的键：派生取自 `seed_derived` 与判据点名的派生集，宿主绑定取自
+/// 判据点名的固定集合。归不进任何一类的键不出现 —— 报告不该假装它归过类。
+fn trait_classes_view(manifest: &mien_core::fingerprint::CapabilityManifest) -> TraitClassesView {
+    use mien_core::fingerprint::classify;
+
+    let mut explicit = Vec::new();
+    let mut derived = Vec::new();
+    let mut host_bound = Vec::new();
+    for name in classify::OBSERVED_TRAITS {
+        match classify::classify(name, &manifest.seed_derived) {
+            Some(classify::TraitClass::Explicit) => explicit.push((*name).to_owned()),
+            Some(classify::TraitClass::Derived) => derived.push((*name).to_owned()),
+            Some(classify::TraitClass::HostBound) => host_bound.push((*name).to_owned()),
+            None => {}
+        }
+    }
+    TraitClassesView {
+        seed_difference_keys: explicit.iter().chain(derived.iter()).cloned().collect(),
+        explicit,
+        derived,
+        host_bound,
+        must_be_host_bound: classify::HOST_BOUND_TRAITS
+            .iter()
+            .map(|entry| (*entry).to_owned())
+            .collect(),
+    }
+}
+
+/// `REQ-FP-016` 的三类归因视图：UI 与测试报告共用同一份事实。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraitClassesView {
+    pub explicit: Vec<String>,
+    pub derived: Vec<String>,
+    pub host_bound: Vec<String>,
+    /// 判据点名、必须始终落在 host-bound 的字段（`navigator.plugins` 等）。
+    pub must_be_host_bound: Vec<String>,
+    /// 跨种子差异率的分母只含这些键；宿主绑定字段不在其中。
+    pub seed_difference_keys: Vec<String>,
 }
 
 /// 单个 flag 的清单声明。
