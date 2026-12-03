@@ -80,7 +80,7 @@ ps -axo command | grep "mien-runtime-id=rt-" | grep -v grep | wc -l
 ## 结论边界
 
 - 只覆盖 macOS arm64 有头内核；Linux/Docker 的准入与退避未在本 spike 测量。
-- 峰值 RSS 不含内核子进程，也不是 24 小时浸泡值；内存压力下的准入拒绝（`INSUFFICIENT_RESOURCES`）
+- 峰值 RSS 不含内核子进程，也不覆盖长时间运行；内存压力下的准入拒绝（`INSUFFICIENT_RESOURCES`）
   尚未实现，只有并发上限。
 - 共享引擎崩溃后的重建窗口（`1s,2s,4s,8s`、原端口恢复）有单元测试与 `EngineController::rebuild`
   实现，但本机没有 `MIEN_XRAY_BIN`，端到端未实测；`docs/spikes/xray/README.md` 记录了引擎侧的强杀/重建实测。

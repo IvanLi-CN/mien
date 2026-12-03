@@ -44,7 +44,7 @@ shasum -a 256 fixtures/.cache/xray/unpack/xray
 1. `XRAY-MAPPING.md` 已正确描述 Xray 原生 CRUD 不是幂等：重复 Add 会返回错误、未知 Remove 也会返回错误；网关必须按 tag 读取/列举后复用，并把已存在/未知删除映射为成功。`run.sh` 记录了原始错误，未把 CLI 错误冒充成 Xray 原生幂等。
 2. 映射将 Hysteria2 简写为 `hysteria` outbound，但端到端配置还需要 Hysteria transport（`network: hysteria`、`hysteriaSettings`）及 TLS 字段；实现层不能只填 outbound settings。
 3. 映射中的 mux 示例 `concurrency: 8` 在 v26.11.9 API 回读为 `concurrency: 128`，说明 Xray 会对该字段归一化；实现和 key 规范化需要采用实际生效值或明确版本策略。
-4. 本 spike 未覆盖 Hysteria2 受控 UDP 服务端连通、WireGuard、重建失败 teardown 状态机、API 页面探测和长期 RSS/FD 浸泡；这些保持 blocked，不得以本报告替代。
+4. 本 spike 未覆盖 Hysteria2 受控 UDP 服务端连通、WireGuard、重建失败 teardown 状态机、API 页面探测和长时间 RSS/FD 变化；这些保持 blocked，不得以本报告替代。
 
 ## 证据
 
