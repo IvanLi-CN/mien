@@ -434,3 +434,54 @@ fn fake_profile() -> mien_core::domain::profile::Profile {
         deletion_error: None,
     }
 }
+
+/// `RT-023`：控制面重启前留下的非终态行必须对账，且只清算自己能归属的进程。
+///
+/// 判据点名了 `starting` 与 `stopping`，而此前只有 `running` 被覆盖。这里把两种
+/// 状态都种进去，内核进程都已不存在：两者都必须结算为终态、清空 pid/pgid、删掉
+/// `runtime.json`，并且不碰同一数据根下的其他行。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn non_terminal_rows_settle_without_a_live_kernel() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+
+    // 一个绝不存在的 PID：对账不会找到可归属进程，走「内核已退出」分支。
+    let dead_pid = 4_000_000_u32;
+    let binary = Path::new("/nonexistent/mien-kernel");
+    seed(&root, "rt-starting", binary, dead_pid, "starting");
+    seed(&root, "rt-stopping", binary, dead_pid, "stopping");
+    // 对照组：终态行不该被改写。
+    seed(&root, "rt-stopped", binary, dead_pid, "stopped");
+
+    let supervisor = RuntimeSupervisor::new(&root);
+    let outcomes = supervisor.reconcile().await.expect("reconcile");
+
+    let by_id = |id: &str| {
+        outcomes
+            .iter()
+            .find(|row| row.runtime_id == id)
+            .unwrap_or_else(|| panic!("{id} missing from {}", outcomes.len()))
+    };
+
+    for id in ["rt-starting", "rt-stopping"] {
+        let row = by_id(id);
+        assert!(
+            row.state.is_terminal(),
+            "{id} must settle to a terminal state, got {:?}",
+            row.state
+        );
+        assert_eq!(row.pid, None, "{id} must drop its pid");
+        assert_eq!(row.pgid, None, "{id} must drop its pgid");
+        assert!(
+            !root.join(id).join("runtime.json").exists(),
+            "{id} metadata must be removed once settled"
+        );
+    }
+
+    assert_eq!(
+        by_id("rt-stopped").state,
+        mien_core::runtime::RuntimeState::Stopped,
+        "a terminal row must not be rewritten"
+    );
+}
