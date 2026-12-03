@@ -554,5 +554,10 @@
  ],
  "FP-010": [
   "device_memory_records_what_the_kernel_actually_reported"
+ ],
+ "FP-009": [
+  "canvas_sub_region_difference_is_recorded_not_hidden",
+  "webgl_readback_is_compared_separately_from_canvas",
+  "an_unreadable_probe_is_not_mistaken_for_a_comparison"
  ]
 }

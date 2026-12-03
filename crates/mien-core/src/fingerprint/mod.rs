@@ -16,6 +16,7 @@ pub mod classify;
 #[cfg(test)]
 mod golden_tests;
 pub mod json;
+pub mod readback;
 pub mod spec;
 #[cfg(test)]
 mod tests;
@@ -32,6 +33,7 @@ pub use classify::{
     excluded_from_seed_difference, record_host_bound, seed_difference_denominator,
 };
 pub use json::parse_spec_json;
+pub use readback::{ReadbackRecord, ReadbackVerdict};
 pub use spec::{
     FingerprintSpec, NetworkDowngrade, validate_spec, validate_spec_acknowledged,
     validate_spec_with_manifest,
