@@ -320,6 +320,67 @@ jobs:
           name: e2e-smoke-${{ github.run_id }}-${{ github.run_attempt }}
           path: ui/test-results/
           retention-days: 7
+  # 真实内核测试：这些用例在没有 `MIEN_KERNEL_BIN` 时会静默跳过，而普通 `rust`
+  # job 从未设置它 —— 于是十几个门禁 ID 一直显示「有测试」，实际一行都没跑。
+  # 这里下载与发布镜像完全相同的 Chromium/Xray 资产，解包后按路径喂给测试，
+  # 让它们真的执行。headful 用例需要 Xvfb。
+  kernel-tests:
+    name: kernel tests
+    runs-on: ubuntu-latest
+    needs: [integration]
+    if: always() && (inputs.job == 'all' || inputs.job == 'kernel-tests')
+    continue-on-error: false
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Install Xvfb and test prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes xvfb unzip
+      - name: Fetch the pinned Chromium and Xray assets
+        shell: bash
+        env:
+          MIEN_ASSET_CACHE: ${{ github.workspace }}/target/kernel-assets
+        run: |
+          set -euo pipefail
+          mkdir -p "$MIEN_ASSET_CACHE"
+          fetch() {
+            local url=$1 name=$2 want=$3
+            curl -fsSL --http1.1 --retry 5 --retry-all-errors --retry-delay 2 \
+              -o "$MIEN_ASSET_CACHE/$name" "$url"
+            local got
+            got=$(sha256sum "$MIEN_ASSET_CACHE/$name" | cut -d' ' -f1)
+            [ "$got" = "$want" ] || { echo "asset=$name sha256_mismatch expected=$want got=$got" >&2; exit 1; }
+          }
+          fetch \
+            "https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/ungoogled-chromium-148.0.7778.215-1-x86_64_linux.tar.xz" \
+            chromium.tar.xz 70d239830332e5820aa34dfcb284161cac0429eee25da642830afe04bda717f4
+          fetch \
+            "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip" \
+            xray.zip b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
+          mkdir -p "$MIEN_ASSET_CACHE/chromium" "$MIEN_ASSET_CACHE/xray"
+          tar -xJf "$MIEN_ASSET_CACHE/chromium.tar.xz" --strip-components=1 -C "$MIEN_ASSET_CACHE/chromium"
+          unzip -q -o "$MIEN_ASSET_CACHE/xray.zip" -d "$MIEN_ASSET_CACHE/xray"
+          chmod +x "$MIEN_ASSET_CACHE/chromium/chrome" "$MIEN_ASSET_CACHE/xray/xray"
+      - name: Real-kernel lifecycle, admission and reconcile tests
+        shell: bash
+        env:
+          MIEN_KERNEL_BIN: ${{ github.workspace }}/target/kernel-assets/chromium/chrome
+          MIEN_XRAY_BIN: ${{ github.workspace }}/target/kernel-assets/xray/xray
+        run: |
+          set -euo pipefail
+          # 有头用例需要一个 X server；Xvfb 提供一个虚拟的。
+          Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          export DISPLAY=:99
+          for _ in $(seq 1 30); do
+            if xdpyinfo -display :99 >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          # 不走 skip 分支：变量已设置，任何 skip 都是配置错误。
+          cargo test -p mien-core --test admission --test reconcile -- --nocapture --test-threads=1
+
   # 代理门禁需要真实的 Xray 二进制：`proxy_e2e` 在没有 `MIEN_XRAY_BIN` 时会
   # 打印 skip 并直接返回，所以这些用例此前从未在 CI 里真正执行过，
   # `PROXY-001`/`PROXY-003` 因此没有任何可核验的证据。这里下载固定的

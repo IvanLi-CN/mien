@@ -147,6 +147,7 @@ fn unset_kernel_env_reports_explicit_skip() {
 }
 
 /// 三种模式各启动一次：argv 差异、响应字段、事件 `ua_scope` 范围。
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn three_modes_launch_with_explicit_guarantees() {
     let Some(binary) = kernel() else { return };

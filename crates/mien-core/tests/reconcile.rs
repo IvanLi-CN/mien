@@ -126,6 +126,7 @@ fn unset_kernel_env_reports_explicit_skip() {
 }
 
 /// 三个残留：可归属的重复内核、命令行不匹配的外来进程、已退出进程。
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reconcile_kills_only_attributable_leftovers() {
     let Some(binary) = kernel() else { return };

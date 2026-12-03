@@ -492,5 +492,8 @@
   "hides every server-only block on a desktop host",
   "shows the deployment limits and the token panel on a server host",
   "reveals the plaintext once and revokes a token afterwards"
+ ],
+ "PERF-004": [
+  "listing_one_hundred_profiles_returns_the_first_page_within_the_budget"
  ]
 }

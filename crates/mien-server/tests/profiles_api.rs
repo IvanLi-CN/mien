@@ -1281,3 +1281,44 @@ fn real_kernel_start_reports_running_and_stops_cleanly() {
         String::from_utf8_lossy(&still_running.stdout).trim()
     );
 }
+
+// ---------------------------------------------------------------------------
+// 列表首屏性能（PERF-004）
+// ---------------------------------------------------------------------------
+
+/// `PERF-004`：100 个档案时列表首屏不超过 500 毫秒。
+///
+/// 这条断言对共享 runner 的机器抖动不敏感 —— 一个 100 行的 SQLite 查询即使
+/// 慢十倍也远低于 500ms，只有真正的 N+1 或全表扫描才会撞线。上限因此写成
+/// 契约值，不做平台放宽。
+#[test]
+fn listing_one_hundred_profiles_returns_the_first_page_within_the_budget() {
+    let (_dir, state) = state();
+    let rt = runtime();
+    rt.block_on(async move {
+        let app = router(state);
+        let session = login(app.clone()).await;
+        for index in 0..100 {
+            create_profile(app.clone(), &session, &format!("perf-{index:03}")).await;
+        }
+
+        let started = std::time::Instant::now();
+        let response = Call::new(Method::GET, "/api/v1/profiles?limit=50&sort=name&order=asc")
+            .cookie(&session)
+            .send(app.clone())
+            .await;
+        let elapsed = started.elapsed();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(
+            body["items"].as_array().expect("items").len(),
+            50,
+            "a page must honour its limit"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "PERF-004: first page of 100 profiles took {elapsed:?}, budget is 500ms"
+        );
+    });
+}

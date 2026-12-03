@@ -187,6 +187,7 @@ async fn close_through_cdp(port: u16) -> bool {
 
 /// 用户点红色按钮（关闭最后一个窗口）后，主进程在 macOS 上仍然存活；
 /// Mien 必须识别"没有渲染进程了"并结束运行时（REQ-RUNTIME-021）。
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn closing_the_last_window_ends_the_runtime() {
     let Some(binary) = kernel() else { return };
@@ -234,6 +235,7 @@ async fn closing_the_last_window_ends_the_runtime() {
 }
 
 /// 关窗后必须是 `stopped`，且不得重开。
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn closing_a_real_window_does_not_reopen_it() {
     let Some(binary) = kernel() else { return };
