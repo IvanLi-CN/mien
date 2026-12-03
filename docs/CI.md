@@ -56,7 +56,7 @@ flowchart TD
 | `integration` | 服务端启动、SQLite、档案生命周期、API 鉴权、代理配置与 Xray fixture | 使用真实进程和临时数据目录；不连接外部网络 |
 | `e2e smoke` | Docker `linux/amd64` + Xvfb + Playwright | PR 只跑一条代表性有头启动/停止链路；完整矩阵留在 main 与 release |
 | `proxy e2e` | 下载固定 Xray v26.11.9（校验 sha256）后跑 `cargo test -p mien-core --test proxy_e2e` | 受控节点端到端；未设置 `MIEN_XRAY_BIN` 时测试会 skip，所以这个 job 是 `PROXY-002`/`PROXY-004`/`PROXY-005`/`PROXY-006` 唯一的真实证据来源。`PROXY-001`（缺 SOCKS5 出站）与 `PROXY-003`（缺 REALITY/WS/gRPC）不在此列，门禁如实记为缺口。`MIEN_ENGINE_LOGLEVEL=debug` 让失败带出引擎自己的原因 |
-| `kernel tests` | 下载固定 Chromium 与 Xray 资产后跑 `cargo test -p mien-core --test admission --test reconcile` | 真实内核的准入与对账。需要能读 `/proc/1/ns/*` 才能让产品判定 namespace sandbox；读不到时输出 `BLOCKED sandbox-probe=unavailable` 并以 0 退出，job 显示通过但一条内核用例都没跑 |
+| `kernel tests` | 下载固定 Chromium 与 Xray 资产后跑 `cargo test -p mien-core --test admission --test reconcile` | 真实内核的准入与对账。产品判定 namespace sandbox 以浏览器进程自己的 `/proc/<pid>/ns` 为基准；探测读不到 `/proc/self/ns/*` 时输出 `BLOCKED sandbox-probe=unavailable` 并以 0 退出。绿色 job 不等于证据存在，要以日志里的 `sandbox-probe=` 为准 |
 | `required` | 聚合 `needs` 结果 | `if: always()`；任何上游 `failure`、`cancelled` 或意外 `skipped` 都判失败；`needs` 必须恰好是八个校验 job（含 `kernel-tests`），集合变化本身即失败 |
 
 PR 初始阶段不按路径过滤。等基线稳定后可以引入 classifier 减少无关 workload，但 required 聚合 job 必须始终存在并覆盖实际改动域；不能用 paths filter 让 required check 缺席。
@@ -65,9 +65,11 @@ PR 初始阶段不按路径过滤。等基线稳定后可以引入 classifier �
 
 `e2e smoke` 在 `CI Main` 上会跑容器验收（`deploy/docker/verify-server.sh`）。容器内创建 user namespace 受宿主策略限制：Ubuntu 24.04 默认 `kernel.apparmor_restrict_unprivileged_userns=1`，该 job 先尝试放开再探测。仍不可用时明确输出 `BLOCKED userns=unavailable` 并以 0 退出——这时产品行为是正确的（fail-closed 拒绝启动未进 namespace 的 Chromium），被阻断的是「在托管 runner 上验证 namespace sandbox」这件事本身，日志会写明哪些断言没有执行。要覆盖这些断言需要允许嵌套 user namespace 的 runner。
 
-`kernel tests` 是同一个模式，但影响面更大。它先尝试放开 AppArmor 与 userns 开关，再探测 `/proc/1/ns/user` 与 `/proc/1/ns/pid` 是否可读；读不到就输出 `BLOCKED sandbox-probe=unavailable` 并以 0 退出。结果是 job 在 GitHub 上显示绿色，而 `admission` 与 `reconcile` 一条都没执行。这两个测试套件覆盖真实内核的准入上限、崩溃重启、控制面对账；凡以它们为证据的门禁在 BLOCKED 的 runner 上都没有真实证据。
+`kernel tests` 是同一个模式，但影响面更大。它先尝试放开 AppArmor 与 userns 开关，再探测 `/proc/self/ns/user` 与 `/proc/self/ns/pid` 是否可读；读不到就输出 `BLOCKED sandbox-probe=unavailable` 并以 0 退出，此时 `admission` 与 `reconcile` 一条都不会执行。
 
-判定一条门禁是否真的被跑到，不能看 job 结论，要看日志里是 `sandbox-probe=available` 还是 `BLOCKED`。在能读 `/proc/1/ns/*` 的 runner 上跑之前，凡以 `admission`/`reconcile` 为证据的门禁都应保持未映射，而不是靠 job 的绿色推断。
+早期版本以 PID 1 的 `/proc/1/ns/*` 作为探测基准，而那组文件属于 init、非特权进程读不到，于是每个托管 runner 都判成 `BLOCKED`。产品侧同样以 PID 1 为基准判定「子进程是否离开初始化命名空间」，判据实际问的是「是否离开*浏览器进程*的命名空间」，PID 1 只是代理。现在两处都改用 `/proc/<root_pid>/ns`，与判据一致，也不需要特权。
+
+判定一条门禁是否真的被跑到，不能看 job 结论，要看日志里是 `sandbox-probe=available` 还是 `BLOCKED`。在探测通过、`admission`/`reconcile` 真跑过之前，凡以 `admission`/`reconcile` 为证据的门禁都应保持未映射，而不是靠 job 的绿色推断。
 
 ### 3.1 镜像 SBOM 与漏洞扫描
 

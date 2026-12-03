@@ -58,13 +58,22 @@ pub fn probe_macos_sandbox(manifest_sandbox_kind: &str) -> Result<Isolation, Cor
 
 /// Linux: confirm Chromium's namespace sandbox on the running tree.
 ///
-/// The browser process stays in the container namespaces; sandboxed zygotes and
-/// renderers live in a private user and pid namespace with a seccomp filter. One
-/// such descendant is the evidence. Any failure to read `/proc` is `Unknown`,
-/// which callers must treat as fail-closed.
+/// The browser process stays in the namespaces it was started in; sandboxed
+/// zygotes and renderers live in a private user and pid namespace with a seccomp
+/// filter. One such descendant is the evidence. Any failure to read `/proc` is
+/// `Unknown`, which callers must treat as fail-closed.
+///
+/// The baseline is the browser process itself, not PID 1. What the criterion
+/// asks is whether a descendant left *the browser's* namespaces; PID 1 was only
+/// ever a stand-in for that, and it is unreadable to an unprivileged process on
+/// a containerized runner (`/proc/1/ns/*` belongs to init), which made every
+/// such host report `Unknown` and refuse to start. Reading `/proc/<root_pid>/ns`
+/// needs no privileges beyond owning the process, so it answers the same
+/// question on every host.
 #[cfg(target_os = "linux")]
 pub fn probe_linux_isolation(root_pid: u32) -> Isolation {
-    let (Some(init_user), Some(init_pid)) = (ns_link(1, "user"), ns_link(1, "pid")) else {
+    let (Some(init_user), Some(init_pid)) = (ns_link(root_pid, "user"), ns_link(root_pid, "pid"))
+    else {
         return Isolation::Unknown;
     };
     for pid in descendants(root_pid) {
@@ -301,6 +310,30 @@ mod tests {
         if let Some(mode) = seccomp_mode(std::process::id()) {
             assert!(mode <= 2, "unexpected seccomp mode {mode}");
         }
+    }
+
+    /// 基准必须是**本进程**的命名空间，而不是 PID 1。
+    ///
+    /// PID 1 的 `/proc/1/ns/*` 属于 init，非特权进程读不到；曾经用它作基准，
+    /// 结果每个容器化 runner 都判成 `Unknown` 并 fail-closed 拒绝启动，真内核
+    /// 用例从来没有跑起来过。这里断言自读成功，锁住「不返回 Unknown」。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn isolation_baseline_is_readable_from_an_unprivileged_process() {
+        let pid = std::process::id();
+        assert!(
+            ns_link(pid, "user").is_some() && ns_link(pid, "pid").is_some(),
+            "an unprivileged process must be able to read its own ns links; \
+             if this fails, the probe cannot establish a baseline and will \
+             fail closed on every host"
+        );
+        // 自读得到基准后，本进程没有离开自己的命名空间也没有 seccomp 过滤，
+        // 所以结论只能是 `Unsandboxed`，不能是 `Unknown`。
+        assert_ne!(
+            probe_linux_isolation(pid),
+            Isolation::Unknown,
+            "a readable baseline must never degrade to Unknown"
+        );
     }
 
     /// 只数渲染进程：它消失而主进程还在，就是"用户关掉了最后一个窗口"。
