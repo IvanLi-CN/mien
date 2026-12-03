@@ -515,5 +515,10 @@
   "the_pinned_engine_manifest_declares_mpl_and_a_versioned_source",
   "the_mpl_slot_carries_the_full_licence_text",
   "the_notice_entry_matches_the_pinned_manifest"
+ ],
+ "ENGINE-007": [
+  "the_pinned_engine_manifest_declares_mpl_and_a_versioned_source",
+  "the_mpl_slot_carries_the_full_licence_text",
+  "the_notice_entry_matches_the_pinned_manifest"
  ]
 }
