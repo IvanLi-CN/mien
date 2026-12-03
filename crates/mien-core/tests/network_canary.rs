@@ -16,6 +16,7 @@
 
 // macOS 专属用例在 Linux 上被 `#[cfg]` 排除后，它们专用的辅助函数会显得未使用。
 #![allow(dead_code)]
+#![allow(unused_imports)]
 
 use std::{
     io::Write as _,
