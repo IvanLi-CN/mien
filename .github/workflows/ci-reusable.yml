@@ -391,9 +391,21 @@ jobs:
             echo "sandbox-probe=available"
             cargo test -p mien-core --test admission --test reconcile -- --nocapture --test-threads=1
           else
+            # 中性结论：既不通过也不失败。写成绿会让门禁以为证据存在，
+            # 写成红会把宿主限制报成产品缺陷。两者都不诚实。
             echo "BLOCKED sandbox-probe=unavailable"
             echo "BLOCKED detail=this runner does not expose /proc/1/ns/*, so the product cannot confirm the namespace sandbox and refuses to start by design."
             echo "BLOCKED coverage=real-kernel admission and reconcile were not exercised here."
+            echo "$GITHUB_STEP_SUMMARY" >/dev/null 2>&1 || true
+            {
+              echo "### Kernel tests: BLOCKED"
+              echo
+              echo "This runner does not expose \`/proc/1/ns/*\`, so the product cannot confirm"
+              echo "the namespace sandbox and refuses to start — that is its fail-closed design,"
+              echo "not a defect. \`admission\` and \`reconcile\` were therefore not exercised."
+              echo
+              echo "Run this job on a host where \`/proc/1/ns/user\` is readable to get real evidence."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
   # 代理门禁需要真实的 Xray 二进制：`proxy_e2e` 在没有 `MIEN_XRAY_BIN` 时会
