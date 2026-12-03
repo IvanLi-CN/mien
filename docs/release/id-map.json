@@ -551,5 +551,8 @@
   "the_spike_evidence_records_the_four_host_bound_fields",
   "probe_output_is_split_into_the_three_classes",
   "explains host-bound screen, font and cross-system limits in place"
+ ],
+ "FP-010": [
+  "device_memory_records_what_the_kernel_actually_reported"
  ]
 }
