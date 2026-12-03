@@ -64,6 +64,11 @@ jobs:
         run: bun run test:release-workflow
       - name: Release rehearsal over fixtures (PKG-009)
         run: node scripts/release/rehearsal.mjs
+      - name: macOS signing manifest and entitlement guardrails (PKG-001)
+        # 这一步用 stub 替换 codesign/hdiutil，因此不需要 macOS runner。它锁住的是
+        # 最容易悄悄坏掉的部分：清单必须覆盖每个可执行文件、JIT entitlement 只能
+        # 给对角色、未分类文件必须阻断。真实 .app 的签名与校验仍需要 macOS 构建链路。
+        run: bash scripts/release/selftest.sh
       - name: Reproducibility record extractor syntax
         env:
           PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pycache
