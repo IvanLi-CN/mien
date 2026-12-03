@@ -395,7 +395,10 @@ jobs:
           # job 假绿，也不把环境限制报成产品失败。
           if [ -r /proc/self/ns/user ] && [ -r /proc/self/ns/pid ]; then
             echo "sandbox-probe=available"
-            cargo test -p mien-core --test admission --test reconcile -- --nocapture --test-threads=1
+            # `mode_matrix` 的三种模式用例需要真实内核；不在这里跑的话，它
+            # 在 `rust` job 里因缺少 `MIEN_KERNEL_BIN` 静默返回却被记成 ok。
+            cargo test -p mien-core --test admission --test reconcile --test mode_matrix \
+              -- --nocapture --test-threads=1
           else
             # 中性结论：既不通过也不失败。写成绿会让门禁以为证据存在，
             # 写成红会把宿主限制报成产品缺陷。两者都不诚实。

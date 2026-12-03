@@ -117,7 +117,8 @@ impl Fixture {
             binary_sha256: digest.to_owned(),
             manifest: &manifest,
             data_root: self.root.clone(),
-            sandbox_kind: "seatbelt".into(),
+            // 见测试头注释：模式矩阵不验证沙箱。
+            sandbox_kind: "none".into(),
             proxy: None,
             stop_timeout: Duration::from_secs(5),
             restart: mien_core::runtime::RestartPolicy::none(),
@@ -151,11 +152,13 @@ fn unset_kernel_env_reports_explicit_skip() {
 }
 
 /// 三种模式各启动一次：argv 差异、响应字段、事件 `ua_scope` 范围。
-#[cfg(target_os = "macos")]
+///
+/// 断言的都字段与 argv，与平台无关。把宿主的沙箱声明为 `none` 后，这条用例
+/// 在不允许 Chromium 建命名空间的 CI runner 上也能跑 —— 它要证明的是模式
+/// 不被改写、`ua_scope` 只在伪有头出现，不是沙箱生效。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn three_modes_launch_with_explicit_guarantees() {
     let Some(binary) = kernel() else { return };
-    assert_eq!(std::env::consts::OS, "macos", "the slice is macOS-only");
     let digest = sha256(&binary);
     let fixture = Fixture::new();
 
