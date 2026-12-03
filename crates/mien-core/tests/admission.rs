@@ -43,6 +43,11 @@ fn options(binary: &Path, data_dir: &Path, runtime_id: &str, sha: &str) -> Runti
         data_dir,
     );
     options.direct = true;
+    // 这组测试测的是并发准入，不是沙箱。清单里声明 `sandbox_kind: none` 是
+    // 「该产物没有沙箱」的正式说法，产品据此不再要求命名空间证据 —— 与
+    // `reconcile` 里的假内核同一处理。真实 Chromium 的沙箱由 `kernel tests`
+    // 之外的路径保证；在 `--no-sandbox` 下要求它反而自相矛盾。
+    options.manifest_sandbox_kind = "none".into();
     options.launch_args = vec![
         "--window-size=800,600".into(),
         "--no-first-run".into(),

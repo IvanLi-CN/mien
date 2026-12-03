@@ -377,7 +377,9 @@ async fn real_kernel_reconciles_after_control_plane_restart() {
         binary_sha256: sha,
         manifest: &manifest,
         data_root: root.clone(),
-        sandbox_kind: "seatbelt".into(),
+        // 这条用例验证控制面重启后的对账，不是沙箱。宿主是否允许 Chromium 建
+        // 自己的命名空间取决于 runner；声明 `none` 让焦点留在接管与清理上。
+        sandbox_kind: "none".into(),
         proxy: None,
         stop_timeout: Duration::from_secs(5),
         restart: RestartPolicy::none(),
