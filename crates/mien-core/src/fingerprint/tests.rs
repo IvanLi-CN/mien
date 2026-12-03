@@ -110,6 +110,76 @@ fn rejects_unsafe_network_settings_with_stable_codes() {
     );
 }
 
+/// `FP-006` 的参数层：逐类关闭只列出被关闭的类别，不牵动其他类别。
+///
+/// 判据要的「对应探针变化」需要真实内核；这里钉住的是它前面那一步 ——
+/// `--disable-spoofing` 只带被关闭的类别，关闭一类不会顺手带上另一类，
+/// 也不会在没有任何类别关闭时凭空出现。
+#[test]
+fn disable_spoofing_lists_exactly_the_categories_switched_off() {
+    let caps = manifest();
+    let path = std::path::Path::new("/synthetic/profile");
+    let flag_of = |spec: &FingerprintSpec| {
+        build_launch_argv(spec, &caps, path)
+            .expect("plan")
+            .argv
+            .into_iter()
+            .find(|arg| arg.starts_with("--disable-spoofing"))
+    };
+
+    // 没关任何类别：这个参数根本不出现。
+    assert_eq!(flag_of(&valid_spec()), None);
+
+    // 只关 audio。
+    let mut audio = valid_spec();
+    audio.spoof = Some(Spoof {
+        audio: Some(false),
+        ..Spoof::default()
+    });
+    assert_eq!(
+        flag_of(&audio).as_deref(),
+        Some("--disable-spoofing=audio"),
+        "closing audio must not drag canvas or gpu along"
+    );
+
+    // 只关 canvas。
+    let mut canvas = valid_spec();
+    canvas.spoof = Some(Spoof {
+        canvas: Some(false),
+        ..Spoof::default()
+    });
+    assert_eq!(
+        flag_of(&canvas).as_deref(),
+        Some("--disable-spoofing=canvas")
+    );
+
+    // 关两类：按 manifest 顺序列出，不多不少。
+    let mut both = valid_spec();
+    both.spoof = Some(Spoof {
+        audio: Some(false),
+        canvas: Some(false),
+        ..Spoof::default()
+    });
+    assert_eq!(
+        flag_of(&both).as_deref(),
+        Some("--disable-spoofing=audio,canvas")
+    );
+
+    // 显式 `true` 是「保持开启」，不该出现。
+    let mut keeping = valid_spec();
+    keeping.spoof = Some(Spoof {
+        audio: Some(true),
+        canvas: Some(true),
+        gpu: Some(true),
+        ..Spoof::default()
+    });
+    assert_eq!(
+        flag_of(&keeping),
+        None,
+        "explicitly keeping a category spoofed must not emit the flag"
+    );
+}
+
 #[test]
 fn argv_is_deterministic_and_network_controls_are_explicit_but_not_flags() {
     let spec = valid_spec();

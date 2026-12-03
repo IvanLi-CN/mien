@@ -527,5 +527,8 @@
  ],
  "RT-004": [
   "real_kernel_reconciles_after_control_plane_restart"
+ ],
+ "RT-015": [
+  "three_modes_launch_with_explicit_guarantees"
  ]
 }
