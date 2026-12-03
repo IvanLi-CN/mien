@@ -42,6 +42,13 @@ const CAPS = {
   limitations: ["canvas 音频尚不可伪造"],
   knownIssues: ["font-list"],
   seedDerived: ["platform"],
+  traitClasses: {
+    explicit: [],
+    derived: [],
+    hostBound: ["screen", "devicePixelRatio", "fonts", "plugins"],
+    mustBeHostBound: ["screen", "devicePixelRatio", "fonts", "plugins"],
+    seedDifferenceKeys: [],
+  },
   networkControls: { dohMode: "blocked", ipv6Mode: "block" },
 };
 

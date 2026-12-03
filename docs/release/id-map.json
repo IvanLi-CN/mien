@@ -540,5 +540,16 @@
  "PROXY-018": [
   "network_canary_measures_dns_webrtc_ipv6_and_doh",
   "network_canary_control_inverts_doh_state"
+ ],
+ "FP-013": [
+  "the_shipped_manifest_classifies_plugin_fields_as_host_bound",
+  "plugins_never_count_toward_the_seed_difference_rate",
+  "are never described as following the seed or persona",
+  "are still disclosed as host-bound in both locales"
+ ],
+ "FP-007": [
+  "the_spike_evidence_records_the_four_host_bound_fields",
+  "probe_output_is_split_into_the_three_classes",
+  "explains host-bound screen, font and cross-system limits in place"
  ]
 }
