@@ -1118,7 +1118,16 @@ impl RuntimeSupervisor {
                 return reconciled_snapshot(metadata, RuntimeState::Stopping);
             }
         }
-        reconciled_snapshot(metadata, RuntimeState::Crashed)
+        // 终态行不该被对账改写。正常停止会删掉 `runtime.json`，所以走到这里
+        // 说明文件是异常残留；把它改成 `crashed` 等于凭空造一次崩溃，而原先
+        // 记下的 `stopped`/`failed` 才是真实结论。非终态行没有内核可归属时
+        // 才结算为 `crashed`。
+        let settled = if metadata.state.is_terminal() {
+            metadata.state
+        } else {
+            RuntimeState::Crashed
+        };
+        reconciled_snapshot(metadata, settled)
     }
 }
 
