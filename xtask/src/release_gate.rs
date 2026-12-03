@@ -1,7 +1,7 @@
 //! GATE-001 发布门禁：校验或生成 `release-gate.json`。
 //!
 //! 语义全部在 `scripts/release/gate.mjs`：固定必需 ID、PRD-ACC 只允许 pass、waiver 严重级别与
-//! 到期、ACC-009 对 PERF-001..007 的依赖，以及 `source_sha` 必须等于目标提交。本命令只负责
+//! 到期、ACC-009 对 PERF 条目的依赖，以及 `source_sha` 必须等于目标提交。本命令只负责
 //! 从仓库根转调它，保证 CI 与本地走同一条实现。缺报告即失败，没有 skip 分支。
 
 use std::path::Path;

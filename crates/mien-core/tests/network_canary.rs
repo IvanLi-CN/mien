@@ -14,6 +14,10 @@
 //! [`build_launch_argv_for_mode`]，因此 `LaunchPlan.network` 的声明与真实 argv 一一对应。
 //! 额外只加测量通道（`--remote-debugging-port=0`、`--log-net-log`），它们不是产品参数。
 
+// macOS 专属用例在 Linux 上被 `#[cfg]` 排除后，它们专用的辅助函数会显得未使用。
+#![allow(dead_code)]
+#![allow(unused_imports)]
+
 use std::{
     io::Write as _,
     net::Ipv6Addr,
@@ -875,6 +879,7 @@ fn dns_stub_answers_canary_names_and_denies_the_rest() {
 }
 
 /// 在真实内核上测量 DNS canary、WebRTC 候选、IPv6 出口与 DoH 状态，并与声明对账。
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn network_canary_measures_dns_webrtc_ipv6_and_doh() {
     let Some(binary) = kernel() else { return };

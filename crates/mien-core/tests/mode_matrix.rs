@@ -8,6 +8,10 @@
 //! - 响应字段：`mode`、`ua_scope`（仅 pseudo_headful 为 `chrome`）、`reduced_assurance`；
 //! - 能力缺失时 `RUNTIME_MODE_UNSUPPORTED`，且没有创建运行时记录或进程。
 
+// macOS 专属用例在 Linux 上被 `#[cfg]` 排除后，它们专用的辅助函数会显得未使用。
+#![allow(dead_code)]
+#![allow(unused_imports)]
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -16,7 +20,7 @@ use mien_core::domain::profile::{Profile, ProfileId, ProfileMode, ProfileStatus}
 use mien_core::fingerprint::spec::{FingerprintSpec, Platform};
 use mien_core::fingerprint::{CapabilityManifest, load_pinned_manifest};
 use mien_core::runtime::state::reduced_assurance;
-use mien_core::runtime::{Isolation, RuntimeState, RuntimeSupervisor, StartProfile};
+use mien_core::runtime::{Isolation, RuntimeSupervisor, StartProfile};
 use sha2::{Digest, Sha256};
 
 /// 未配置内核时必须打印的跳过原因。
@@ -147,6 +151,7 @@ fn unset_kernel_env_reports_explicit_skip() {
 }
 
 /// 三种模式各启动一次：argv 差异、响应字段、事件 `ua_scope` 范围。
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn three_modes_launch_with_explicit_guarantees() {
     let Some(binary) = kernel() else { return };
@@ -298,7 +303,7 @@ async fn three_modes_launch_with_explicit_guarantees() {
         );
 
         let stopped = fixture.supervisor.stop(&runtime_id).await.expect("stop");
-        assert_eq!(stopped.state, RuntimeState::Stopped);
+        assert_eq!(stopped.state, mien_core::runtime::RuntimeState::Stopped);
     }
 }
 

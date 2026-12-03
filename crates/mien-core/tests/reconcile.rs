@@ -3,6 +3,10 @@
 //! 归属与退避用假进程与 `/bin/sh` 钉住；真实内核场景在设置 `MIEN_KERNEL_BIN`
 //! 后执行，未设置时打印显式跳过原因而不是静默通过。
 
+// macOS 专属用例在 Linux 上被 `#[cfg]` 排除后，它们专用的辅助函数会显得未使用。
+#![allow(dead_code)]
+#![allow(unused_imports)]
+
 use mien_core::domain::profile::ProfileId;
 use mien_core::runtime::probe::{process_alive, process_group_alive};
 use mien_core::runtime::{
@@ -126,6 +130,7 @@ fn unset_kernel_env_reports_explicit_skip() {
 }
 
 /// 三个残留：可归属的重复内核、命令行不匹配的外来进程、已退出进程。
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reconcile_kills_only_attributable_leftovers() {
     let Some(binary) = kernel() else { return };

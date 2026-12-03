@@ -40,4 +40,4 @@ sh docs/spikes/docker/run.sh
 - `chrome://sandbox` is not a usable probe in this build (returns the New Tab page). The process-level `/proc` probe is the evidence of record; a product probe still has to be implemented before startup can be gated on it.
 - Hysteria2 requires a test endpoint and credentials; no end-to-end UDP result.
 - noVNC one-use token consumption and replay rejection are not implemented or tested.
-- Only three concurrent headful instances were exercised; the 10-profile capacity target and 24-hour soak remain untested.
+- Only three concurrent headful instances were exercised; the 10-profile capacity target remains untested.

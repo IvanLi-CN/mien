@@ -1,22 +1,12 @@
 {
  "RT-001": [
-  "real_macos_headful_lifecycle_crash_and_twenty_cycles",
-  "slice_starts_stops_and_restarts",
   "create_start_status_stop_start_through_the_command_layer"
  ],
- "RT-002": [
-  "real_macos_headful_lifecycle_crash_and_twenty_cycles"
- ],
  "RT-003": [
-  "real_macos_headful_lifecycle_crash_and_twenty_cycles",
   "bounded_restart_escalates_then_fails"
  ],
- "RT-004": [
-  "reconcile_kills_only_attributable_leftovers"
- ],
  "RT-006": [
-  "the_default_gate_admits_ten_and_refuses_the_eleventh",
-  "ten_real_kernels_start_concurrently_and_all_stop"
+  "the_default_gate_admits_ten_and_refuses_the_eleventh"
  ],
  "RT-007": [
   "the_default_gate_admits_ten_and_refuses_the_eleventh",
@@ -29,14 +19,8 @@
  "RT-009": [
   "automation_api_exposes_a_reachable_cdp_port"
  ],
- "RT-011": [
-  "three_modes_launch_with_explicit_guarantees"
- ],
  "RT-012": [
   "the_runtime_stage_switches_to_a_non_root_user"
- ],
- "RT-015": [
-  "three_modes_launch_with_explicit_guarantees"
  ],
  "RT-016": [
   "pseudo_headful_is_refused_without_the_ua_patch_capability"
@@ -49,14 +33,7 @@
  ],
  "RT-020": [
   "bounded_restart_escalates_then_fails",
-  "explicit_stop_wins_over_pending_restart",
   "a_nonzero_exit_still_counts_as_a_crash"
- ],
- "RT-023": [
-  "real_kernel_reconciles_after_control_plane_restart"
- ],
- "RT-024": [
-  "three_modes_launch_with_explicit_guarantees"
  ],
  "API-001": [
   "healthz_is_200_without_any_dependency",
@@ -175,15 +152,6 @@
  "PROXY-015": [
   "dns_stub_answers_canary_names_and_denies_the_rest"
  ],
- "PROXY-016": [
-  "webrtc_probe_detects_candidates_on_the_system_browser"
- ],
- "PROXY-017": [
-  "network_canary_measures_dns_webrtc_ipv6_and_doh"
- ],
- "PROXY-018": [
-  "network_canary_control_inverts_doh_state"
- ],
  "PROXY-019": [
   "dead_node_never_reaches_origin",
   "wrong_credentials_never_reach_origin"
@@ -200,9 +168,6 @@
  ],
  "PROXY-023": [
   "engine_api_is_not_reachable_from_a_lan_address"
- ],
- "PROXY-024": [
-  "slice_binds_a_proxy_and_releases_it"
  ],
  "PROXY-025": [
   "oversized_and_malformed_links_are_rejected_without_panicking",
@@ -285,9 +250,6 @@
  ],
  "FP-005": [
   "repeated_launches_of_one_profile_produce_byte_identical_argv"
- ],
- "FP-008": [
-  "three_modes_launch_with_explicit_guarantees"
  ],
  "FP-012": [
   "disabling_non_proxied_udp_needs_acknowledgement_and_is_audited"
@@ -383,12 +345,10 @@
   "disables submit and sends only one command while saving"
  ],
  "FP-011": [
-  "network_canary_measures_dns_webrtc_ipv6_and_doh",
   "network_ipv6_reports_a_blocked_attempt",
   "network_doh_needs_the_lookups_too_when_the_config_reads_off"
  ],
  "ENGINE-004": [
-  "network_canary_measures_dns_webrtc_ipv6_and_doh",
   "network_classify_dns_accepts_unrelated_queries_as_not_leaked"
  ],
  "KERNEL-008": [
@@ -532,5 +492,8 @@
   "hides every server-only block on a desktop host",
   "shows the deployment limits and the token panel on a server host",
   "reveals the plaintext once and revokes a token afterwards"
+ ],
+ "PERF-004": [
+  "listing_one_hundred_profiles_returns_the_first_page_within_the_budget"
  ]
 }

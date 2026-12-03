@@ -148,7 +148,7 @@ M0 结束前必须冻结：
 以下可以在 M1/M2 并行推进，不阻塞第一个切片；但 `CI PR / required`、`contracts` job 与链接/schema/DDL 检查必须先于首个切片就位，不属于可并行事项：
 
 - release workflow、AdHoc 打包、SBOM/许可构建；PR CI required check 仍按 2.4 先行落地。
-- 10 档案容量与 24 小时浸泡。
+- 10 档案容量。
 - noVNC 之外的远程查看增强。
 - 订阅、节点测速、多节点调度和 TUIC。
 - 完整本地化文案、图标和所有响应式视觉证据。

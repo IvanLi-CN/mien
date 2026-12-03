@@ -41,6 +41,12 @@ jobs:
     uses: ./.github/workflows/ci-reusable.yml
     with:
       job: e2e-smoke
+  kernel-tests:
+    name: kernel tests
+    needs: [integration]
+    uses: ./.github/workflows/ci-reusable.yml
+    with:
+      job: kernel-tests
   proxy-e2e:
     name: proxy e2e
     needs: [integration]
