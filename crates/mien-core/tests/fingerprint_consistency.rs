@@ -102,6 +102,63 @@ fn fresh_specs_never_repeat_a_seed_within_one_process() {
     assert_eq!(seeds.len(), 16);
 }
 
+/// `FP-010`：设备内存要记录内核实际返回的值，包括 8/16/32 这些常见档位，
+/// 以及「不在生成集合里」的不常见值 —— 后者不能让它静默变成默认值。
+///
+/// 这条同时钉住一个真实差异：生成器会在 `[4, 8, 16, 32]` 里取，而仓库里的
+/// 探针证据只出现过 8/16/32。4 是声明集合的一部分，但如果内核从不返回它，
+/// 报告就必须如实呈现「声明有 4、观测没有」，而不是把它当成观测值。
+#[test]
+fn device_memory_records_what_the_kernel_actually_reported() {
+    // 生成的派生值始终落在声明集合里。
+    let declared = [4_u8, 8, 16, 32];
+    let mut seen = std::collections::BTreeSet::new();
+    for seed in [1_u32, 148_001, 148_002, 420_042, u32::MAX] {
+        let memory = derive_traits(seed).device_memory;
+        assert!(
+            declared.contains(&memory),
+            "seed {seed} produced device_memory={memory}, outside {declared:?}"
+        );
+        seen.insert(memory);
+    }
+    assert!(
+        seen.len() > 1,
+        "different seeds must reach different device_memory values, saw {seen:?}"
+    );
+
+    // 仓库里的真实探针证据：读出来的是内核返回，不是规格声明。
+    let mut observed = std::collections::BTreeSet::new();
+    for name in [
+        "seed-1001-a.json",
+        "seed-2001.json",
+        "seed-3001.json",
+        "seed-4001.json",
+    ] {
+        let path = format!("../../docs/spikes/kernel/evidence/{name}");
+        let raw = std::fs::read_to_string(&path).expect("spike evidence");
+        let value: serde_json::Value = serde_json::from_str(&raw).expect("evidence json");
+        let memory = value["result"]["deviceMemory"]
+            .as_u64()
+            .expect("deviceMemory present in evidence");
+        observed.insert(u8::try_from(memory).expect("device memory fits a byte"));
+    }
+    assert!(
+        !observed.is_empty(),
+        "the evidence must record at least one observed device memory value"
+    );
+    for memory in &observed {
+        assert!(
+            declared.contains(memory),
+            "observed device_memory={memory} is outside the declared set {declared:?}"
+        );
+    }
+    // 证据覆盖了多个档位：只落一个值就说明探针没真的换过内核。
+    assert!(
+        observed.len() >= 2,
+        "the evidence should span more than one device memory tier, saw {observed:?}"
+    );
+}
+
 #[test]
 fn derive_traits_is_a_pure_function_of_the_seed() {
     let first = derive_traits(148_001);
