@@ -57,7 +57,7 @@ flowchart TD
 | `e2e smoke` | Docker `linux/amd64` + Xvfb + Playwright | PR 只跑一条代表性有头启动/停止链路；完整矩阵留在 main 与 release |
 | `proxy e2e` | 下载固定 Xray v26.11.9（校验 sha256）后跑 `cargo test -p mien-core --test proxy_e2e` | 受控节点端到端；未设置 `MIEN_XRAY_BIN` 时测试会 skip，所以这个 job 是 `PROXY-002`/`PROXY-004`/`PROXY-005`/`PROXY-006` 唯一的真实证据来源。`PROXY-001`（缺 SOCKS5 出站）与 `PROXY-003`（缺 REALITY/WS/gRPC）不在此列，门禁如实记为缺口。`MIEN_ENGINE_LOGLEVEL=debug` 让失败带出引擎自己的原因 |
 | `kernel tests` | 下载固定 Chromium 与 Xray 资产后跑 `cargo test -p mien-core --test admission --test reconcile` | 真实内核的准入与对账。需要能读 `/proc/1/ns/*` 才能让产品判定 namespace sandbox；读不到时输出 `BLOCKED sandbox-probe=unavailable` 并以 0 退出，job 显示通过但一条内核用例都没跑 |
-| `required` | 聚合 `needs` 结果 | `if: always()`；任何上游 `failure`、`cancelled` 或意外 `skipped` 都判失败 |
+| `required` | 聚合 `needs` 结果 | `if: always()`；任何上游 `failure`、`cancelled` 或意外 `skipped` 都判失败；`needs` 必须恰好是八个校验 job（含 `kernel-tests`），集合变化本身即失败 |
 
 PR 初始阶段不按路径过滤。等基线稳定后可以引入 classifier 减少无关 workload，但 required 聚合 job 必须始终存在并覆盖实际改动域；不能用 paths filter 让 required check 缺席。
 
