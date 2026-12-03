@@ -483,10 +483,25 @@ function bunComponents() {
   });
 }
 
+/// 许可证正文：优先使用仓库里已经落地的真实文本，只有缺失时才退回 stub。
+///
+/// 过去的实现无条件返回 stub，于是 `--check` 把「有人补了真正文」判成 stale，
+/// 而 stub 自己写着「缺原文即阻断发布」—— 两个状态互斥，正文永远补不进来。
+/// 现在把 stub 当作占位而非权威：一旦文件里已经有完整正文，就把它当作期望内容。
 function standardLicenseText(id) {
   if (id === "Apache-2.0") return readText("LICENSE");
+  const file = path.join(outputLicenses, `${id}.txt`);
+  if (existsSync(file)) {
+    const existing = readFileSync(file, "utf8");
+    if (!isProvenanceStub(existing)) return existing;
+  }
   const url = licenseUrls[id] ?? `https://spdx.org/licenses/${id}.html`;
   return `SPDX-License-Identifier: ${id}\n\nCanonical license text: ${url}\n\nThis file is generated offline from the SPDX identifier. The release staging job must replace this provenance stub with the exact upstream license text and attribution collected from the pinned package, image, or source archive; a missing exact text blocks publication.\n`;
+}
+
+/// 生成器自己产出的占位文本身份标识；正文里出现这一句就说明还是 stub。
+function isProvenanceStub(text) {
+  return text.includes("This file is generated offline from the SPDX identifier.");
 }
 
 function notice(components) {
@@ -535,6 +550,9 @@ function build() {
   const ids = [
     ...new Set(sortedComponents.flatMap((component) => licenseIds(component.license))),
   ].sort();
+  // 真实存在的缺口：仍停留在生成存根的许可证。报告只说当前实际状态，
+  // 不把「曾经缺文本」当永久事实写死。
+  const stubbedIds = ids.filter((id) => isProvenanceStub(standardLicenseText(id)));
   const report = {
     schemaVersion: 1,
     generatedBy: "scripts/third-party/generate.mjs",
@@ -544,11 +562,19 @@ function build() {
     releaseStatus: "blocked",
     unresolvedLicenseItems: [
       "Container image digest and package-level license evidence are supplied by the release docker-amd64 job.",
-      "Exact license texts for generated SPDX identifiers are supplied from pinned package/source archives by release staging; this offline generator never downloads them.",
+      ...(stubbedIds.length > 0
+        ? [
+            `Exact license text is still missing for ${stubbedIds.join(", ")}; supply it from the pinned archive.`,
+          ]
+        : []),
     ],
     releaseBlockers: [
       "Do not publish until docker-amd64 has supplied the image digest, package SBOM, and exact GPL/LGPL/MPL source/license evidence.",
-      "Do not publish until release staging replaces any SPDX provenance stub in LICENSES/ with exact license text and attribution.",
+      ...(stubbedIds.length > 0
+        ? [
+            `Do not publish until release staging replaces the SPDX provenance stub for ${stubbedIds.join(", ")} with exact license text and attribution.`,
+          ]
+        : []),
       ...securityExceptions.map((exception) => ({ ...exception })),
     ],
     securityExceptions,
@@ -571,6 +597,14 @@ function expectedFiles(ids) {
 
 function compareOrWrite(file, content) {
   if (checkOnly) {
+    // 先拦 stub：占位文本自身声明「缺原文即阻断发布」，检查必须与这句话一致，
+    // 否则 stub 会被当成合法内容静默通过，守护等于不存在。
+    if (isProvenanceStub(content)) {
+      throw new Error(
+        `${relative(file)} still carries the generated provenance stub; ` +
+          "supply the exact upstream licence text and attribution",
+      );
+    }
     if (!existsSync(file) || readFileSync(file, "utf8") !== content) {
       throw new Error(`${relative(file)} is stale; run cargo run -q -p xtask -- licenses`);
     }

@@ -15,12 +15,10 @@
   "licenseStatus": "pass",
   "releaseStatus": "blocked",
   "unresolvedLicenseItems": [
-    "Container image digest and package-level license evidence are supplied by the release docker-amd64 job.",
-    "Exact license texts for generated SPDX identifiers are supplied from pinned package/source archives by release staging; this offline generator never downloads them."
+    "Container image digest and package-level license evidence are supplied by the release docker-amd64 job."
   ],
   "releaseBlockers": [
     "Do not publish until docker-amd64 has supplied the image digest, package SBOM, and exact GPL/LGPL/MPL source/license evidence.",
-    "Do not publish until release staging replaces any SPDX provenance stub in LICENSES/ with exact license text and attribution.",
     {
       "id": "RUSTSEC-2026-0459",
       "package": "libsqlite3-sys 0.30.1",

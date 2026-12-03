@@ -69,20 +69,34 @@ fn the_notice_entry_matches_the_pinned_manifest() {
     );
 }
 
-/// `LICENSES/MPL-2.0.txt` 必须以 MPL-2.0 的 SPDX 标识开头。
+/// `LICENSES/MPL-2.0.txt` 必须带完整正文，而不只是一个标识。
 ///
-/// 这个文件目前是生成存根，正文由发布准备阶段替换成上游原文；存根自己声明
-/// 「缺原文即阻断发布」。所以这里只断言标识与指向，不假装正文已经完整 ——
-/// 谎报完整比缺原文更危险。
+/// 这些文件曾经是五行生成存根，各自写着「缺原文即阻断发布」。补齐之后断言
+/// 收紧：既要标识，也要正文里真实存在的条款 —— 只查标识的话，把文件退回存根
+/// 也能过。
 #[test]
-fn the_mpl_slot_identifies_mpl_2_0() {
+fn the_mpl_slot_carries_the_full_licence_text() {
     let text = read("LICENSES/MPL-2.0.txt");
     assert!(
         text.starts_with("SPDX-License-Identifier: MPL-2.0"),
         "LICENSES/MPL-2.0.txt must declare the MPL-2.0 identifier on its first line"
     );
     assert!(
-        text.contains("mozilla.org/en-US/MPL/2.0"),
-        "the slot must point at the canonical text"
+        text.contains("Mozilla Public License Version 2.0"),
+        "the file must carry the licence title, not only an SPDX stub"
+    );
+    // 两个必备条款：定义表与「源代码形式」定义，缺任一条都说明正文不完整。
+    assert!(
+        text.contains("1. Definitions"),
+        "the licence body is missing its definitions section"
+    );
+    assert!(
+        text.contains("Source Code Form"),
+        "the licence body is missing the Source Code Form definition"
+    );
+    assert!(
+        text.len() > 10_000,
+        "the MPL-2.0 text is far shorter than the real licence ({} bytes)",
+        text.len()
     );
 }
