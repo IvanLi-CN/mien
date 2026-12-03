@@ -852,17 +852,15 @@ async fn trojan_traffic_traverses_shared_engine() {
     proxied_traffic_traverses_shared_engine("trojan-tcp").await;
 }
 
-/// `PROXY-001` 的 HTTP 正路径：**当前为已知缺陷，不参与通过判定**。
+/// `PROXY-001` 的 HTTP 正路径：正确凭据穿过共享引擎到达源站。
 ///
-/// 真实节点上的证据是：引擎把请求交给 `xray.proxy.http.ClientConfig` 出站
-/// （日志 `accepted http://… [rt:…:in -> out:…]`），受控节点的 HTTP 入站随后
-/// 以 `failed to read http request > EOF` 结束——客户端连上后没有发出第二个
-/// 字节。错误凭据一侧（`wrong_credentials_never_reach_origin`）仍然会通过，
-/// 因为它只要求源站不被触达。
+/// 这条曾经记作已知缺陷（受控节点以 `failed to read http request > EOF` 结束）。
+/// 修复是 `fac2f75`（PR #29）：出站除 `ServerEndpoint.user` 的 Account 外，
+/// 还要在 `ClientConfig.header` 里发 `Proxy-Authorization`，请求才带得上凭据。
 ///
-/// 保留这个用例而不是删掉：它是唯一能把「HTTP 出站在真实 Xray 上不通」
-/// 复现出来的地方，`--ignored` 手动跑。门禁 `PROXY-001` 因此保持未映射——
-/// 缺口如实记为 missing，不拿一个红用例充当证据。
+/// 现在它在 CI 里真跑：`proxy e2e` job 提供钉住的 Xray 二进制，日志显示
+/// `server_uplink_bytes=0->941` 与 `server_route=[e2e-srv-in -> direct]`。
+/// 错误凭据一侧由 `wrong_credentials_never_reach_origin` 覆盖。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_auth_traffic_traverses_shared_engine() {
     proxied_traffic_traverses_shared_engine("http-auth-tcp").await;
