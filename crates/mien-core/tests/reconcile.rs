@@ -3,6 +3,9 @@
 //! 归属与退避用假进程与 `/bin/sh` 钉住；真实内核场景在设置 `MIEN_KERNEL_BIN`
 //! 后执行，未设置时打印显式跳过原因而不是静默通过。
 
+// macOS 专属用例在 Linux 上被 `#[cfg]` 排除后，它们专用的辅助函数会显得未使用。
+#![allow(dead_code)]
+
 use mien_core::domain::profile::ProfileId;
 use mien_core::runtime::probe::{process_alive, process_group_alive};
 use mien_core::runtime::{

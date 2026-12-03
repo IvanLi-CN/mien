@@ -8,6 +8,9 @@
 //! - 响应字段：`mode`、`ua_scope`（仅 pseudo_headful 为 `chrome`）、`reduced_assurance`；
 //! - 能力缺失时 `RUNTIME_MODE_UNSUPPORTED`，且没有创建运行时记录或进程。
 
+// macOS 专属用例在 Linux 上被 `#[cfg]` 排除后，它们专用的辅助函数会显得未使用。
+#![allow(dead_code)]
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

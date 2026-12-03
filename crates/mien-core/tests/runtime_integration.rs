@@ -3,6 +3,8 @@
 //! 需要真实解包内核：设置 `MIEN_KERNEL_BIN` 才会执行；未设置时显式跳过并打印原因，
 //! 不允许静默通过。
 
+#![cfg(target_os = "macos")]
+
 use mien_core::domain::profile::ProfileId;
 use mien_core::runtime::probe::process_group_alive;
 use mien_core::runtime::{RuntimeOptions, RuntimeState, RuntimeSupervisor};

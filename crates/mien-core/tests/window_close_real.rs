@@ -2,6 +2,8 @@
 //!
 //! 需要 `MIEN_KERNEL_BIN`；未设置时显式跳过并打印原因。
 
+#![cfg(target_os = "macos")]
+
 use futures_util::{SinkExt, StreamExt};
 use mien_core::domain::profile::ProfileId;
 use mien_core::runtime::{RestartPolicy, RuntimeOptions, RuntimeState, RuntimeSupervisor};
