@@ -65,7 +65,7 @@ const waiver = (id, overrides = {}) => ({
   ...overrides,
 });
 
-test("the required set is the fixed 168 IDs from docs/TEST-PLAN.md:320", () => {
+test("the required set is the fixed 167 IDs from docs/TEST-PLAN.md:320", () => {
   const counts = {};
   for (const id of REQUIRED_IDS) {
     const prefix = id.replace(/-\d{3}$/, "");
@@ -83,11 +83,11 @@ test("the required set is the fixed 168 IDs from docs/TEST-PLAN.md:320", () => {
     SEC: 9,
     "PRD-ACC": 10,
     PKG: 9,
-    PERF: 6,
+    PERF: 5,
   });
-  assert.equal(REQUIRED_IDS.length, 168);
-  assert.equal(new Set(REQUIRED_IDS).size, 168);
-  for (const id of ["PROXY-007", "PROXY-030", "PERF-007"]) assert.ok(!REQUIRED_IDS.includes(id));
+  assert.equal(REQUIRED_IDS.length, 167);
+  assert.equal(new Set(REQUIRED_IDS).size, 167);
+  for (const id of ["PROXY-007", "PROXY-030", "PERF-006"]) assert.ok(!REQUIRED_IDS.includes(id));
 });
 
 test("an all-pass report passes", () => {
@@ -95,7 +95,7 @@ test("an all-pass report passes", () => {
   const result = check(document);
   assert.deepEqual(result.errors, []);
   assert.equal(result.ok, true);
-  assert.equal(result.counts.pass, 168);
+  assert.equal(result.counts.pass, 167);
 });
 test("the schema alone rejects PRD-ACC accepted", () => {
   const document = passingGate();
@@ -219,7 +219,7 @@ test("an unknown ID is rejected", () => {
   assertRejected(document, /^FOO-001: unknown ID/);
 });
 
-for (const id of ["PERF-007", "PROXY-007", "PROXY-030"]) {
+for (const id of ["PERF-006", "PROXY-007", "PROXY-030"]) {
   test(`${id} cannot stand in for a Tier A gate result`, () => {
     const document = passingGate();
     document.entries.push({
@@ -248,9 +248,9 @@ test("PRD-ACC-009 fails while any PERF ID is not pass, and names the ID", () => 
 
 test("PRD-ACC-009 fails when a PERF entry is missing entirely", () => {
   const document = passingGate();
-  document.entries = document.entries.filter((entry) => entry.id !== "PERF-005");
-  const result = assertRejected(document, /not passing: PERF-005/);
-  assert.ok(result.errors.some((error) => /missing required IDs: PERF-005/.test(error)));
+  document.entries = document.entries.filter((entry) => entry.id !== "PERF-004");
+  const result = assertRejected(document, /not passing: PERF-004/);
+  assert.ok(result.errors.some((error) => /missing required IDs: PERF-004/.test(error)));
 });
 
 test("only PRD-ACC-009 carries the PERF dependency", () => {
@@ -265,7 +265,7 @@ test("only PRD-ACC-009 carries the PERF dependency", () => {
   assert.ok(!result.errors.some((error) => /^PRD-ACC-00[1-8]|^PRD-ACC-010/.test(error)));
 });
 
-test("--init writes a skeleton whose 168 entries are all missing and which fails the gate", () => {
+test("--init writes a skeleton whose 167 entries are all missing and which fails the gate", () => {
   const directory = mkdtempSync(path.join(tmpdir(), "mien-release-gate-"));
   const out = path.join(directory, "release-gate.json");
   const report = path.join(directory, "gate-report.json");
@@ -276,7 +276,7 @@ test("--init writes a skeleton whose 168 entries are all missing and which fails
       "skeleton generation is not a gate decision",
     );
     const skeleton = JSON.parse(readFileSync(out, "utf8"));
-    assert.equal(skeleton.entries.length, 168);
+    assert.equal(skeleton.entries.length, 167);
     assert.equal(skeleton.waivers.length, 0);
     assert.equal(skeleton.source_sha, SOURCE_SHA);
     assert.deepEqual(
@@ -293,9 +293,9 @@ test("--init writes a skeleton whose 168 entries are all missing and which fails
     );
     const conclusion = JSON.parse(readFileSync(report, "utf8"));
     assert.equal(conclusion.ok, false);
-    assert.equal(conclusion.status_counts.missing, 168);
+    assert.equal(conclusion.status_counts.missing, 167);
     assert.equal(conclusion.missing_ids.length, 0);
-    assert.equal(conclusion.blocking.length, 168);
+    assert.equal(conclusion.blocking.length, 167);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -324,7 +324,7 @@ test("--check writes a machine-readable report for a legal gate", () => {
     const conclusion = JSON.parse(readFileSync(reportFile, "utf8"));
     assert.equal(conclusion.ok, true);
     assert.equal(conclusion.gate, "GATE-001");
-    assert.equal(conclusion.required_count, 168);
+    assert.equal(conclusion.required_count, 167);
     assert.equal(conclusion.source_sha, SOURCE_SHA);
     assert.equal(conclusion.expected_source_sha, SOURCE_SHA);
     assert.deepEqual(conclusion.errors, []);

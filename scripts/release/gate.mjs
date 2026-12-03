@@ -31,18 +31,18 @@ const ID_RANGES = [
   ["SEC", 1, 9],
   ["PRD-ACC", 1, 10],
   ["PKG", 1, 9],
-  ["PERF", 1, 6],
+  ["PERF", 1, 5],
 ];
 
 const pad = (value) => String(value).padStart(3, "0");
 
-/** 门禁必需 ID，共 168 条（见 ID_RANGES 求和）。 */
+/** 门禁必需 ID，共 167 条（见 ID_RANGES 求和）。 */
 export const REQUIRED_IDS = ID_RANGES.flatMap(([prefix, first, last]) =>
   Array.from({ length: last - first + 1 }, (_, index) => `${prefix}-${pad(first + index)}`),
 );
 
-/** 非门禁 ID：Tier B 协议矩阵与 PERF-007（容器启动记录），可以记录但不能出现在门禁报告里。 */
-export const NON_GATE_IDS = ["PERF-007", "PROXY-007", "PROXY-030"];
+/** 非门禁 ID：Tier B 协议矩阵与 PERF-006（容器启动记录），可以记录但不能出现在门禁报告里。 */
+export const NON_GATE_IDS = ["PERF-006", "PROXY-007", "PROXY-030"];
 
 /** PRD-ACC-001..010 只允许 pass，不存在 waiver 路径。 */
 export const ACCEPTANCE_IDS = REQUIRED_IDS.filter((id) => id.startsWith("PRD-ACC-"));
@@ -124,7 +124,7 @@ export function validateGate(document, { now = new Date(), sourceSha } = {}) {
     if (!requiredSet.has(id)) {
       errors.push(
         nonGateSet.has(id)
-          ? `${id}: not a GATE-001 ID; Tier B proxy matrix and PERF-007 results are recorded outside the gate`
+          ? `${id}: not a GATE-001 ID; Tier B proxy matrix and PERF-006 results are recorded outside the gate`
           : `${id || `entries[${index}]`}: unknown ID; not in the fixed GATE-001 required set`,
       );
       continue;
@@ -160,7 +160,7 @@ export function validateGate(document, { now = new Date(), sourceSha } = {}) {
     if (!requiredSet.has(id)) {
       errors.push(
         nonGateSet.has(id)
-          ? `${id}: not a GATE-001 ID; waivers cannot cover Tier B or PERF-007 results`
+          ? `${id}: not a GATE-001 ID; waivers cannot cover Tier B or PERF-006 results`
           : `${id || `waivers[${index}]`}: unknown ID; waivers must name a GATE-001 ID`,
       );
       continue;

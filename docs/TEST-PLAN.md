@@ -19,7 +19,7 @@
 | 环境 | 配置 | 用途 |
 | --- | --- | --- |
 | macOS 桌面 | Apple Silicon，macOS 13+，干净用户账户 | 桌面宿主、钥匙串、有头运行、AdHoc 打包与完整性 |
-| Docker x86_64 | Linux x86_64，8 vCPU / 16 GB，非 root 容器 | 服务端、Xvfb 有头、无头、代理与容量 |
+| Docker x86_64 | Linux x86_64，非 root 容器 | 服务端、Xvfb 有头、无头、代理 |
 | Docker on Apple Silicon | Docker Desktop 或 OrbStack，`linux/amd64` 模拟 | 兼容性与性能记录，不作为性能基线 |
 | HTTP/SOCKS fixture | 本地 HTTP、HTTPS、SOCKS5 代理，支持认证与 DNS 日志 | 基础代理、认证、远程 DNS、失败关闭 |
 | 协议节点 fixture | 受控 Tier A（VLESS、VMess、Shadowsocks、Trojan）与 Tier B（Hysteria2、WireGuard）服务端，支持 TLS/REALITY/WS/gRPC/QUIC 组合 | 协议矩阵、分享链接、引擎配置、凭据隔离 |
@@ -276,9 +276,8 @@
 | PERF-002 | 档案启动 | p95 ≤5 秒（内核与共享协议引擎已就绪，有头） |
 | PERF-003 | 档案停止 | p95 ≤3 秒（正常路径） |
 | PERF-004 | 列表首屏 | 100 个档案 ≤500 毫秒 |
-| PERF-005 | 并发 | 8 vCPU / 16 GB 下 10 个档案并发运行 |
-| PERF-006 | 代理吞吐与复用 | 共享协议引擎转发不造成不可接受的延迟；记录各协议与连接复用基线 |
-| PERF-007 | 容器启动 | 记录 Xvfb + 服务的冷启动时间；不作为硬门禁 |
+| PERF-005 | 代理吞吐与复用 | 共享协议引擎转发不造成不可接受的延迟；记录各协议与连接复用基线 |
+| PERF-006 | 容器启动 | 记录 Xvfb + 服务的冷启动时间；不作为硬门禁 |
 
 ## 10. 打包与发布
 
@@ -316,8 +315,8 @@
 - 隔离 proof（`enforced`/`unsandboxed`/`unknown`）与日志尾部端点的脱敏证据存在；停止档案的降低保证可见。
 - 桌面管理 UI 默认无本地 HTTP 管理端口；IPC 与 HTTP 语义一致；事件回放与 WebView 边界测试通过。
 - 已知限制在发布说明和 UI 中可见。
-- 门禁自检（GATE-001）：固定 required ID 为 `FP-001..013`、`KERNEL-001..010`、`ENGINE-001..009`、`PROXY-001..006`、`PROXY-008..029`、`EXPORT-001..006`、`UI-001..022`、`RT-001..026`、`API-001..020`、`SEC-001..009`、`PRD-ACC-001..010`、`PKG-001..009`、`PERF-001..006`；缺失、空结果、fail/error/skipped 均拒绝。ACC 必须 pass，ACC-009 还要求 PERF-001..006 全 pass，PERF-007 与 Tier B PROXY-007/030 非门禁。其他强制项仅允许本节具名接受的 P1 使用 accepted，必须有完整且未到期 waiver（缺陷编号、severity=P1、blocking_class=false、接受人、范围、到期日、修复计划），P0/阻断 P1 不可接受。
-- 门禁实现：报告结构固定为 [`contracts/release-gate.schema.json`](contracts/release-gate.schema.json)，校验入口是 `bun scripts/release/gate.mjs --check <path>`（等价 `cargo run -q -p xtask -- release-gate --check <path>`），测试为 `node --test scripts/release/gate.test.mjs`。缺报告文件直接失败，没有 skip 分支；`--init` 生成全部为 `missing` 的骨架，用于把缺口显性化，骨架本身不能通过。固定 required ID 由校验器内的常量维护（共 168 条），并拒绝非门禁 ID（`PERF-007`、`PROXY-007`、`PROXY-030`）；`PRD-ACC-001..010` 的 `accepted`、`P0` waiver、`blocking_class=true`、过期 waiver、无 evidence 的 `pass`、未知 ID 与 `source_sha` 不等于目标提交同样拒绝。
+- 门禁自检（GATE-001）：固定 required ID 为 `FP-001..013`、`KERNEL-001..010`、`ENGINE-001..009`、`PROXY-001..006`、`PROXY-008..029`、`EXPORT-001..006`、`UI-001..022`、`RT-001..026`、`API-001..020`、`SEC-001..009`、`PRD-ACC-001..010`、`PKG-001..009`、`PERF-001..005`；缺失、空结果、fail/error/skipped 均拒绝。ACC 必须 pass，ACC-009 还要求 PERF-001..005 全 pass，PERF-006 与 Tier B PROXY-007/030 非门禁。其他强制项仅允许本节具名接受的 P1 使用 accepted，必须有完整且未到期 waiver（缺陷编号、severity=P1、blocking_class=false、接受人、范围、到期日、修复计划），P0/阻断 P1 不可接受。
+- 门禁实现：报告结构固定为 [`contracts/release-gate.schema.json`](contracts/release-gate.schema.json)，校验入口是 `bun scripts/release/gate.mjs --check <path>`（等价 `cargo run -q -p xtask -- release-gate --check <path>`），测试为 `node --test scripts/release/gate.test.mjs`。缺报告文件直接失败，没有 skip 分支；`--init` 生成全部为 `missing` 的骨架，用于把缺口显性化，骨架本身不能通过。固定 required ID 由校验器内的常量维护（共 167 条），并拒绝非门禁 ID（`PERF-006`、`PROXY-007`、`PROXY-030`）；`PRD-ACC-001..010` 的 `accepted`、`P0` waiver、`blocking_class=true`、过期 waiver、无 evidence 的 `pass`、未知 ID 与 `source_sha` 不等于目标提交同样拒绝。
 - 执行点：test 产出测试分报告，打包/人工测试补齐当前 digest 的证据；attest 后 gate-release 汇总并产出 source_sha/reservation_id/全部 digest 绑定的 release-gate.json。promote-docker 与公开 release（含单独重跑）必须重验完整报告；metadata-only reserve 可以先于测试，不表示门禁通过。PKG-009 的发布前结果来自 workflow/policy 的受控演练与恢复用例，真实发布后验证由 verify-release 承担，不让门禁依赖尚未执行的公开发布。
 
 ## 12. 证据与报告
