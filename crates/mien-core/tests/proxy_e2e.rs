@@ -473,6 +473,8 @@ struct Response {
     body: String,
     /// Loopback port this process used for the hop it made itself.
     local_port: u16,
+    /// Wall time from connect to last byte; drives the `PERF-005` baseline log.
+    elapsed: std::time::Duration,
 }
 
 impl Response {
@@ -484,6 +486,7 @@ impl Response {
 /// One HTTP/1.1 request to a loopback port. Callers always pass an absolute-form
 /// URI, which the engine's HTTP inbound requires.
 async fn http_request(port: u16, uri: &str, host: &str) -> Result<Response, String> {
+    let started = std::time::Instant::now();
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .await
         .map_err(|error| format!("connect 127.0.0.1:{port}: {error}"))?;
@@ -515,6 +518,7 @@ async fn http_request(port: u16, uri: &str, host: &str) -> Result<Response, Stri
         status,
         body: body.to_owned(),
         local_port,
+        elapsed: started.elapsed(),
     })
 }
 
@@ -776,6 +780,18 @@ async fn proxied_traffic_traverses_shared_engine(name: &str) {
         target.authority(echo.port),
         proxied.local_port,
         direct.local_port,
+    );
+
+    // `PERF-005`：记录共享引擎转发的端到端耗时，并用直连做基线对照。
+    // 共享 runner 上绝对值不可比，所以只记录、不断言；有意义的信号是反代与
+    // 直连处于同一量级，而不是几十倍放大。
+    println!(
+        "[t20 proxy-e2e] perf=PERF-005 scenario={name} protocol={} \
+         proxied_micros={} direct_micros={} overhead_ratio={:.2}",
+        case.protocol.as_str(),
+        proxied.elapsed.as_micros(),
+        direct.elapsed.as_micros(),
+        proxied.elapsed.as_secs_f64() / direct.elapsed.as_secs_f64().max(1e-9),
     );
 
     // Teardown while the engine is still healthy: no residue may survive.
