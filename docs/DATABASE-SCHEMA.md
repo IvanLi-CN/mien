@@ -37,6 +37,7 @@ DDL 的唯一来源是 [`migrations/`](../migrations)。这里只列每张表负
 | `event_log` | 事件回放日志；`sequence` 单调递增 |
 | `idempotency_keys` | 幂等键；`(key, scope)` 唯一，存响应以便重放 |
 | `audit_events` | 审计事件；`event_type`/`profile_id` 支持筛选 |
+| `viewer_tickets` | 查看器一次性票据；只存哈希，按过期时间清理 |
 
 ## 3. 约束与事务
 
