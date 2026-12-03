@@ -506,5 +506,9 @@
   "vmess_traffic_traverses_shared_engine",
   "shadowsocks_traffic_traverses_shared_engine",
   "trojan_traffic_traverses_shared_engine"
+ ],
+ "RT-024": [
+  "reduced_assurance_truth_table_holds_for_profile_payloads",
+  "reduced_assurance_truth_table"
  ]
 }
