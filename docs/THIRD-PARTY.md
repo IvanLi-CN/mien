@@ -129,9 +129,9 @@ openbox、x11vnc、websockify、noVNC 与 Xray-core 是独立程序，不作为�
 | --- | --- | --- | --- |
 | 容器基础镜像 digest 与包级 SBOM | `docker-amd64` / Release owner | 未处置 | 缺 digest、包版本、许可证文本、源码 URL 或 GPL/LGPL Corresponding Source。 |
 | 容器组件精确版本 | `deploy/docker/*` + image SBOM / T8 | 未处置 | 仍使用生成器的 `container-locked version` 占位值。 |
-| 精确第三方许可证文本 | release staging / Legal owner | 未处置 | `LICENSES/*.txt` 仍含 “Canonical license text” provenance stub，或缺归属。 |
+| 精确第三方许可证文本 | release staging / Legal owner | 已补齐 | `LICENSES/*.txt` 全部是 SPDX canonical 正文；`generate.mjs --check` 遇到任何 provenance stub 直接失败，归属信息随各组件来源 URL 记录在 `NOTICE`。 |
 | 安全例外与未维护依赖 | `deny.toml`、`src-tauri/deny.toml` / T8 | 未处置 | `RUSTSEC-2026-0459`、time/quick-xml 与 6 条 unmaintained 仅是安全例外，不得当作许可证通过；未有接受记录、升级或移除即阻断。 |
 
-当前判定命令：`cargo run -q -p xtask -- licenses --check && jq -e '.licenseStatus == "pass" and (.unresolvedLicenseItems | length == 0) and (.releaseBlockers | length == 0)' third-party-report.json`。当前报告必然为阻断状态，原因是容器证据、精确文本和已知安全例外尚未处置；即使许可证扫描为 pass，也不得发布。
+当前判定命令：`cargo run -q -p xtask -- licenses --check && jq -e '.licenseStatus == "pass" and (.unresolvedLicenseItems | length == 0) and (.releaseBlockers | length == 0)' third-party-report.json`。当前报告必然为阻断状态，原因是容器镜像证据与已知安全例外尚未处置；许可证正文已经补齐，`--check` 会对残留 stub 直接失败。即使许可证扫描为 pass，也不得发布。
 
 ## 7. 参考
