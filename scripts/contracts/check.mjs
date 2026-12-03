@@ -608,32 +608,51 @@ function generatedClientCheck() {
 }
 
 function databaseCheck() {
-  const text = read("docs/DATABASE-SCHEMA.md");
-  const blocks = [...text.matchAll(/```sql\r?\n([\s\S]*?)```/g)];
-  if (blocks.length === 0) throw new Error("database DDL SQL block is missing");
-  const ddl = blocks
-    .map((match) => match[1])
-    .find((block) => block.includes("CREATE TABLE schema_migrations"));
-  if (!ddl) throw new Error("initial database DDL is missing");
-  const migration = read("migrations/0001_init.sql");
-  if (!migration.includes("CREATE TABLE schema_migrations"))
+  // DDL 的唯一来源是 `migrations/*.sql`。文档曾把同一份 DDL 抄了第二遍，
+  // 结果三张表悄悄漂移（`proxy_engine_state` / `settings` 文档有表无，
+  // `viewer_tickets` 有表文档无）。现在改为：文档只列表名与用途，
+  // 由本检查比对两份清单，DDL 本体直接在迁移上执行。
+  const migrationFiles = readdirSync(rel("migrations"))
+    .filter((name) => name.endsWith(".sql"))
+    .sort();
+  if (migrationFiles.length === 0) throw new Error("migrations/ has no .sql files");
+
+  const ledger = read("migrations", "0001_init.sql");
+  if (!ledger.includes("CREATE TABLE schema_migrations"))
     throw new Error("0001_init.sql must create schema_migrations");
-  if (migration.includes("CREATE TABLE profiles") || migration.includes("CREATE TABLE proxies"))
+  if (ledger.includes("CREATE TABLE profiles") || ledger.includes("CREATE TABLE proxies"))
     throw new Error("0001_init.sql must remain ledger-only until the business migration task");
-  const migrationLedger = migration.match(/CREATE TABLE schema_migrations[\s\S]*?;/i)?.[0];
-  const ddlLedger = ddl.match(/CREATE TABLE schema_migrations[\s\S]*?;/i)?.[0];
-  if (
-    !migrationLedger ||
-    !ddlLedger ||
-    migrationLedger.replace(/\s+/g, " ").trim() !== ddlLedger.replace(/\s+/g, " ").trim()
-  )
+
+  const migrationSql = migrationFiles
+    .map((name) => readFileSync(rel("migrations", name), "utf8"))
+    .join("\n");
+  const migrationTables = new Set(
+    [...migrationSql.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/gi)].map((m) => m[1]),
+  );
+  if (migrationTables.size === 0) throw new Error("migrations define no tables");
+
+  // 文档第 2 节只允许出现表格化的表清单；任何 `CREATE TABLE` 都是被抄回来的
+  // 第二份 DDL，必须立刻失败，避免再次漂移。
+  const text = read("docs/DATABASE-SCHEMA.md");
+  const fencedSql = [...text.matchAll(/```sql\r?\n([\s\S]*?)```/g)].map((m) => m[1]);
+  if (fencedSql.some((block) => /CREATE TABLE/i.test(block)))
     throw new Error(
-      "migrations/0001_init.sql schema_migrations DDL differs from docs/DATABASE-SCHEMA.md",
+      "docs/DATABASE-SCHEMA.md must not embed DDL; migrations/*.sql is the single source",
     );
+
+  const documented = new Set([...text.matchAll(/^\|\s*`(\w+)`\s*\|/gm)].map((m) => m[1]));
+  const missingFromDoc = [...migrationTables].filter((name) => !documented.has(name)).sort();
+  const extraInDoc = [...documented].filter((name) => !migrationTables.has(name)).sort();
+  if (missingFromDoc.length || extraInDoc.length)
+    throw new Error(
+      `docs/DATABASE-SCHEMA.md table list is out of date (undocumented: ${missingFromDoc.join(", ") || "-"}; documented but absent: ${extraInDoc.join(", ") || "-"})`,
+    );
+
+  // 迁移串起来必须能在空库建完并通过完整性检查。
   const temporary = mkdtempSync(path.join(tmpdir(), "mien-contracts-sqlite-"));
   try {
     const ddlPath = path.join(temporary, "schema.sql");
-    writeFileSync(ddlPath, `${ddl}\nPRAGMA foreign_key_check;\nPRAGMA integrity_check;\n`);
+    writeFileSync(ddlPath, `${migrationSql}\nPRAGMA foreign_key_check;\nPRAGMA integrity_check;\n`);
     const db = Bun.spawnSync(["sqlite3", "-batch", "-noheader", ":memory:"], {
       stdin: Bun.file(ddlPath),
       stdout: "pipe",
