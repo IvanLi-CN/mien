@@ -495,5 +495,16 @@
  ],
  "PERF-004": [
   "listing_one_hundred_profiles_returns_the_first_page_within_the_budget"
+ ],
+ "PROXY-001": [
+  "http_auth_traffic_traverses_shared_engine",
+  "wrong_credentials_never_reach_origin"
+ ],
+ "PERF-005": [
+  "http_auth_traffic_traverses_shared_engine",
+  "vless_traffic_traverses_shared_engine",
+  "vmess_traffic_traverses_shared_engine",
+  "shadowsocks_traffic_traverses_shared_engine",
+  "trojan_traffic_traverses_shared_engine"
  ]
 }

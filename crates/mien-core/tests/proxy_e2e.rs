@@ -473,6 +473,8 @@ struct Response {
     body: String,
     /// Loopback port this process used for the hop it made itself.
     local_port: u16,
+    /// Wall time from connect to last byte; drives the `PERF-005` baseline log.
+    elapsed: std::time::Duration,
 }
 
 impl Response {
@@ -484,6 +486,7 @@ impl Response {
 /// One HTTP/1.1 request to a loopback port. Callers always pass an absolute-form
 /// URI, which the engine's HTTP inbound requires.
 async fn http_request(port: u16, uri: &str, host: &str) -> Result<Response, String> {
+    let started = std::time::Instant::now();
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .await
         .map_err(|error| format!("connect 127.0.0.1:{port}: {error}"))?;
@@ -515,6 +518,7 @@ async fn http_request(port: u16, uri: &str, host: &str) -> Result<Response, Stri
         status,
         body: body.to_owned(),
         local_port,
+        elapsed: started.elapsed(),
     })
 }
 
@@ -778,6 +782,18 @@ async fn proxied_traffic_traverses_shared_engine(name: &str) {
         direct.local_port,
     );
 
+    // `PERF-005`：记录共享引擎转发的端到端耗时，并用直连做基线对照。
+    // 共享 runner 上绝对值不可比，所以只记录、不断言；有意义的信号是反代与
+    // 直连处于同一量级，而不是几十倍放大。
+    println!(
+        "[t20 proxy-e2e] perf=PERF-005 scenario={name} protocol={} \
+         proxied_micros={} direct_micros={} overhead_ratio={:.2}",
+        case.protocol.as_str(),
+        proxied.elapsed.as_micros(),
+        direct.elapsed.as_micros(),
+        proxied.elapsed.as_secs_f64() / direct.elapsed.as_secs_f64().max(1e-9),
+    );
+
     // Teardown while the engine is still healthy: no residue may survive.
     attach.detach(&runtime).unwrap();
     assert!(
@@ -852,17 +868,15 @@ async fn trojan_traffic_traverses_shared_engine() {
     proxied_traffic_traverses_shared_engine("trojan-tcp").await;
 }
 
-/// `PROXY-001` 的 HTTP 正路径：**当前为已知缺陷，不参与通过判定**。
+/// `PROXY-001` 的 HTTP 正路径：正确凭据穿过共享引擎到达源站。
 ///
-/// 真实节点上的证据是：引擎把请求交给 `xray.proxy.http.ClientConfig` 出站
-/// （日志 `accepted http://… [rt:…:in -> out:…]`），受控节点的 HTTP 入站随后
-/// 以 `failed to read http request > EOF` 结束——客户端连上后没有发出第二个
-/// 字节。错误凭据一侧（`wrong_credentials_never_reach_origin`）仍然会通过，
-/// 因为它只要求源站不被触达。
+/// 这条曾经记作已知缺陷（受控节点以 `failed to read http request > EOF` 结束）。
+/// 修复是 `fac2f75`（PR #29）：出站除 `ServerEndpoint.user` 的 Account 外，
+/// 还要在 `ClientConfig.header` 里发 `Proxy-Authorization`，请求才带得上凭据。
 ///
-/// 保留这个用例而不是删掉：它是唯一能把「HTTP 出站在真实 Xray 上不通」
-/// 复现出来的地方，`--ignored` 手动跑。门禁 `PROXY-001` 因此保持未映射——
-/// 缺口如实记为 missing，不拿一个红用例充当证据。
+/// 现在它在 CI 里真跑：`proxy e2e` job 提供钉住的 Xray 二进制，日志显示
+/// `server_uplink_bytes=0->941` 与 `server_route=[e2e-srv-in -> direct]`。
+/// 错误凭据一侧由 `wrong_credentials_never_reach_origin` 覆盖。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_auth_traffic_traverses_shared_engine() {
     proxied_traffic_traverses_shared_engine("http-auth-tcp").await;
