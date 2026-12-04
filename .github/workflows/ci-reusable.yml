@@ -67,8 +67,18 @@ jobs:
       - name: macOS signing manifest and entitlement guardrails (PKG-001)
         # 这一步用 stub 替换 codesign/hdiutil，因此不需要 macOS runner。它锁住的是
         # 最容易悄悄坏掉的部分：清单必须覆盖每个可执行文件、JIT entitlement 只能
-        # 给对角色、未分类文件必须阻断。真实 .app 的签名与校验仍需要 macOS 构建链路。
-        run: bash scripts/release/selftest.sh
+        # 给对角色、未分类文件必须阻断。真实 .app 的签名与校验仍需要 macOS 构建链路，
+        # 所以这里只取结构性判据的证据；`PASS` 行写进 `signing-acceptance.txt`。
+        run: |
+          set -o pipefail
+          bash scripts/release/selftest.sh | tee "$GITHUB_WORKSPACE/signing-acceptance.txt"
+      - name: Upload signing guardrail log
+        if: always() && hashFiles('signing-acceptance.txt') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: signing-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: signing-acceptance.txt
+          retention-days: 14
       - name: Reproducibility record extractor syntax
         env:
           PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pycache

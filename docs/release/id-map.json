@@ -590,5 +590,11 @@
   "shows reduced assurance as a badge rather than leaving it API-only",
   "shows full assurance when the profile keeps its guarantees",
   "three_modes_launch_with_explicit_guarantees"
+ ],
+ "PKG-001": [
+  "清单覆盖每个可执行文件，未分类即阻断",
+  "JIT entitlement 只给 JIT 角色，多给即拒绝",
+  "多一个 entitlement 就拒绝签名",
+  "未分类的可执行文件阻断签名"
  ]
 }
