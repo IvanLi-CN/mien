@@ -21,8 +21,6 @@ The base image is `debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73a
 `sha256:ab3b3c8c…`). It is a digest, not a tag, so a rebuild cannot silently
 change libc under the kernel.
 
-It moved from bookworm to trixie because the container scan refused publication
-on 179 HIGH/CRITICAL findings, essentially all with no Debian fix on bookworm.
 `Dockerfile.spike` still pins the older bookworm digest on purpose: it records
 what the original spike actually ran.
 
@@ -59,8 +57,7 @@ bun run build
 ```
 
 The binary is dynamically linked only against `libc`, `libm`, `libdl` and
-`libpthread` (glibc ≤ 2.29), so Debian trixie's newer glibc still satisfies it —
-the floor moved up, never down, so a bookworm-built binary stays loadable.
+`libpthread` (glibc ≤ 2.29), so Debian trixie's glibc runs it unchanged.
 
 This is not optional. A plain `cargo build` on a newer distro links against that
 distro's glibc, and the image then fails at container start with

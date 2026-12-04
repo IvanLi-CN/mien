@@ -8,13 +8,8 @@
 # Pinning by digest, not tag, keeps a rebuild from silently changing the C
 # library underneath the kernel.
 #
-# Why trixie and not bookworm: `package-smoke` scans the runtime-base layer and
-# refused publication on 179 HIGH/CRITICAL findings, all of them Debian packages.
-# On bookworm most of those CVEs carry no fix at all (`fixed=(none)` in the trivy
-# report) because bookworm is in LTS: only security fixes land, and a number of
-# these have none. trixie ships newer components with the fixes included. The
-# seven `t64` package names below are trixie's 64-bit time_t transition, not a
-# typo; `libpango-1.0-0` kept its name.
+# The seven `t64` package names below are trixie's 64-bit time_t transition, not
+# a typo; `libpango-1.0-0` kept its name.
 #
 # The server binary and the static UI are built outside this file and staged in,
 # because building Rust in-image would need a full toolchain and network access:
