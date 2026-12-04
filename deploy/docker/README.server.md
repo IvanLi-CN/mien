@@ -16,10 +16,15 @@ the spike's `sleep infinity` for the real server and keeps everything else.
 | `/opt/mien/seccomp/chromium.json` | audit copy only; Docker loads the host-side file                  |
 | `/data`                           | volume: `mien.db`, `secrets/master.key`, per-profile browser dirs |
 
-The base image is `debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e`,
-the same digest `Dockerfile.spike` and `docs/spikes/docker/evidence/run.log`
-used. It is a digest, not a tag, so a rebuild cannot silently change libc under
-the kernel.
+The base image is `debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0`
+(`trixie-slim`, multi-arch index; the linux/amd64 manifest it selects is
+`sha256:ab3b3c8c…`). It is a digest, not a tag, so a rebuild cannot silently
+change libc under the kernel.
+
+It moved from bookworm to trixie because the container scan refused publication
+on 179 HIGH/CRITICAL findings, essentially all with no Debian fix on bookworm.
+`Dockerfile.spike` still pins the older bookworm digest on purpose: it records
+what the original spike actually ran.
 
 ## Build inputs
 
@@ -54,7 +59,8 @@ bun run build
 ```
 
 The binary is dynamically linked only against `libc`, `libm`, `libdl` and
-`libpthread` (glibc ≤ 2.29), so Debian bookworm's glibc runs it unchanged.
+`libpthread` (glibc ≤ 2.29), so Debian trixie's newer glibc still satisfies it —
+the floor moved up, never down, so a bookworm-built binary stays loadable.
 
 This is not optional. A plain `cargo build` on a newer distro links against that
 distro's glibc, and the image then fails at container start with
@@ -318,6 +324,6 @@ unmodified even when it is not `enforced`.
 
 The build needs network access to Docker Hub for the base image. When a registry
 returns `429`, point `BASE_IMAGE` at a mirror that serves the _same_ digest
-(`--build-arg BASE_IMAGE=docker.m.daocloud.io/library/debian:bookworm-slim`,
-which resolved to the pinned `sha256:e67ee…` above); the digest pin, not the
-tag, is what the build verifies.
+(`--build-arg BASE_IMAGE=docker.m.daocloud.io/library/debian:trixie-slim`,
+which resolves to the pinned index above); the digest pin, not the tag, is what
+the build verifies.
