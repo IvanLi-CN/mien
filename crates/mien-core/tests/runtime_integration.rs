@@ -97,6 +97,14 @@ where
     }
 }
 
+/// 第 95 百分位（nearest-rank）。样本不足时取最大值，避免小样本假装精确。
+fn percentile_95(samples: &mut [Duration]) -> Duration {
+    assert!(!samples.is_empty(), "percentile needs at least one sample");
+    samples.sort_unstable();
+    let rank = ((samples.len() as f64) * 0.95).ceil() as usize;
+    samples[rank.clamp(1, samples.len()) - 1]
+}
+
 /// 未设置 `MIEN_KERNEL_BIN` 时必须得到显式跳过文本，而不是静默通过。
 #[test]
 fn unset_kernel_env_reports_explicit_skip() {
@@ -195,22 +203,31 @@ async fn real_kernel_lifecycle_crash_and_hundred_cycles() {
     );
 
     // 4. 100 次启动/停止循环（`RT-002`）：每轮都确认无残留进程、无残留端口。
+    //    同时采集 `PERF-002`（启动 p95 ≤ 5s）与 `PERF-003`（停止 p95 ≤ 3s）。
+    //    判据说「引擎已就绪」，这里内核二进制与数据目录在进入循环前都已就绪，
+    //    每轮只付一次冷启动代价；第一条因此不计入（它是暖机轮）。
     const CYCLES: usize = 100;
+    let mut starts = Vec::with_capacity(CYCLES);
+    let mut stops = Vec::with_capacity(CYCLES);
     let loop_started = Instant::now();
     for index in 0..CYCLES {
         let id = format!("cycle-{index}");
+        let start_began = Instant::now();
         let runtime = supervisor
             .start(options(&binary, &root, &id))
             .await
             .unwrap_or_else(|error| panic!("cycle {index} start: {error}"));
+        let start_elapsed = start_began.elapsed();
         assert_eq!(runtime.state, RuntimeState::Running);
         let port = runtime.cdp_port.expect("cycle CDP port");
         let pgid = runtime.pgid.expect("cycle pgid");
         assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
+        let stop_began = Instant::now();
         let stopped = supervisor
             .stop(&id)
             .await
             .unwrap_or_else(|error| panic!("cycle {index} stop: {error}"));
+        let stop_elapsed = stop_began.elapsed();
         assert_eq!(stopped.state, RuntimeState::Stopped);
         wait_until(|| pgrep_path(&binary).is_empty()).await;
         assert!(pgrep_path(&binary).is_empty(), "orphan after cycle {index}");
@@ -226,11 +243,26 @@ async fn real_kernel_lifecycle_crash_and_hundred_cycles() {
             TcpStream::connect(("127.0.0.1", port)).is_err(),
             "CDP still open after cycle {index}"
         );
+        if index > 0 {
+            starts.push(start_elapsed);
+            stops.push(stop_elapsed);
+        }
     }
     println!(
         "{CYCLES} cycles: elapsed={:?} residual_processes={:?}",
         loop_started.elapsed(),
         pgrep_path(&binary)
+    );
+    let start_p95 = percentile_95(&mut starts);
+    let stop_p95 = percentile_95(&mut stops);
+    println!("PERF-002 start p95={start_p95:?}  PERF-003 stop p95={stop_p95:?}");
+    assert!(
+        start_p95 <= Duration::from_secs(5),
+        "PERF-002: profile start p95 was {start_p95:?}, budget is 5s"
+    );
+    assert!(
+        stop_p95 <= Duration::from_secs(3),
+        "PERF-003: profile stop p95 was {stop_p95:?}, budget is 3s"
     );
     let _ = std::fs::remove_dir_all(root);
 }

@@ -579,5 +579,11 @@
   "an_unsandboxed_start_writes_an_audit_row",
   "real_kernel_start_reports_running_and_stops_cleanly",
   "only_a_declared_none_manifest_skips_sandbox_verification"
+ ],
+ "PERF-002": [
+  "real_kernel_lifecycle_crash_and_hundred_cycles"
+ ],
+ "PERF-003": [
+  "real_kernel_lifecycle_crash_and_hundred_cycles"
  ]
 }
