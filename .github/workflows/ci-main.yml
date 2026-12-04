@@ -13,6 +13,36 @@ jobs:
     uses: ./.github/workflows/ci-reusable.yml
     with:
       full-e2e: true
+  # `KERNEL-009` 的后半段：连续浏览 30 分钟不崩溃。它不在 PR 路径上，因为
+  # 一次 PR 不该占 30 分钟；但只在 PR 上校验会让这条判据永远没有真实运行。
+  # 放在 push 到 main 之后跑，失败会真的红。
+  soak:
+    name: soak (KERNEL-009, 30 minutes)
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - uses: ./.github/actions/kernel-assets
+      - name: Continuous browsing for thirty minutes
+        shell: bash
+        env:
+          MIEN_KERNEL_BIN: ${{ github.workspace }}/target/kernel-assets/chromium/chrome
+          MIEN_XRAY_BIN: ${{ github.workspace }}/target/kernel-assets/xray/xray
+        run: |
+          set -euo pipefail
+          # 与 `kernel tests` 同一套宿主开关：产品在不能判定沙箱时 fail closed，
+          # 这是设计，不是缺陷。这里放开宿主侧开关让它能判定。
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 >/dev/null 2>&1 || true
+          if ! { [ -r /proc/self/ns/user ] && [ -r /proc/self/ns/pid ]; }; then
+            echo 'BLOCKED sandbox-probe=unavailable'
+            echo 'BLOCKED detail=this runner cannot confirm the browser namespace, so the product refuses to start by design.'
+            exit 1
+          fi
+          # 判据要求 30 分钟，因此不设置 `MIEN_SOAK_SECONDS`。
+          cargo test -p mien-core --test soak -- --ignored --nocapture --test-threads=1
   package-smoke:
     runs-on: ubuntu-latest
     needs: [verify]

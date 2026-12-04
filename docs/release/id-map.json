@@ -596,5 +596,9 @@
   "JIT entitlement 只给 JIT 角色，多给即拒绝",
   "多一个 entitlement 就拒绝签名",
   "未分类的可执行文件阻断签名"
+ ],
+ "KERNEL-009": [
+  "real_kernel_lifecycle_crash_and_hundred_cycles",
+  "continuous_browsing_for_thirty_minutes_does_not_crash"
  ]
 }
