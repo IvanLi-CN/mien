@@ -105,9 +105,8 @@ fn unset_kernel_env_reports_explicit_skip() {
 
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn real_macos_headful_lifecycle_crash_and_twenty_cycles() {
+async fn real_kernel_lifecycle_crash_and_hundred_cycles() {
     let Some(binary) = kernel() else { return };
-    assert_eq!(std::env::consts::OS, "macos");
     let root = env::temp_dir().join(format!("mien-runtime-integration-{}", std::process::id()));
     let supervisor = RuntimeSupervisor::new(&root);
 
@@ -195,9 +194,10 @@ async fn real_macos_headful_lifecycle_crash_and_twenty_cycles() {
         crashed.state, crashed.exit_code, crash_event.kind, crash_event.sequence
     );
 
-    // 4. 20 次启动/停止循环：每轮都确认无残留进程、无残留端口。
+    // 4. 100 次启动/停止循环（`RT-002`）：每轮都确认无残留进程、无残留端口。
+    const CYCLES: usize = 100;
     let loop_started = Instant::now();
-    for index in 0..20 {
+    for index in 0..CYCLES {
         let id = format!("cycle-{index}");
         let runtime = supervisor
             .start(options(&binary, &root, &id))
@@ -228,7 +228,7 @@ async fn real_macos_headful_lifecycle_crash_and_twenty_cycles() {
         );
     }
     println!(
-        "twenty cycles: elapsed={:?} residual_processes={:?}",
+        "{CYCLES} cycles: elapsed={:?} residual_processes={:?}",
         loop_started.elapsed(),
         pgrep_path(&binary)
     );

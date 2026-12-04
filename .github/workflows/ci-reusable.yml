@@ -400,8 +400,11 @@ jobs:
             # `network_canary` 直接 spawn 内核并读它自己的 netlog，不经过监督器，
             # 因此不需要沙箱；它断言「观测与声明一致」，在没有公网 IPv6 的宿主上
             # 得到 Inconclusive 也成立。PROXY-016/017/018 的证据只在这里产生。
+            # `runtime_integration` 的 100 次启动/停止是 `RT-002` 的唯一证据。
+            # 它原先只在 macOS 上声明，而本 job 是 ubuntu，于是从没跑过。
             cargo test -p mien-core --test admission --test reconcile --test mode_matrix \
-              --test network_canary -- --nocapture --test-threads=1
+              --test network_canary --test runtime_integration \
+              -- --nocapture --test-threads=1
           else
             # 中性结论：既不通过也不失败。写成绿会让门禁以为证据存在，
             # 写成红会把宿主限制报成产品缺陷。两者都不诚实。

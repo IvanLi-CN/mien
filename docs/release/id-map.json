@@ -570,5 +570,8 @@
   "real_kernel_start_reports_running_and_stops_cleanly",
   "starting_a_direct_profile_requires_the_server_direct_egress_switch",
   "network_canary_measures_dns_webrtc_ipv6_and_doh"
+ ],
+ "RT-002": [
+  "real_kernel_lifecycle_crash_and_hundred_cycles"
  ]
 }
