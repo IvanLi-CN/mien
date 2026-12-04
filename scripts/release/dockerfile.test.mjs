@@ -78,7 +78,7 @@ test("parses the real Dockerfile without inventing stages", () => {
   );
   assert.equal(
     parsed.args.get("BASE_IMAGE"),
-    "debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+    "debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
   );
   assert.equal(parsed.args.get("SERVER_BINARY"), "mien-server");
 });
@@ -95,7 +95,7 @@ test("runtime-base precedes the stages that need the kernel archives", () => {
 test("reads every apt package the image installs", () => {
   const packages = aptPackages(parseDockerfile(realDockerfile));
   assert.equal(packages.length, 38);
-  for (const expected of ["libgtk-3-0", "xvfb", "tini", "libnss3", "sqlite3"])
+  for (const expected of ["libgtk-3-0t64", "xvfb", "tini", "libnss3", "sqlite3"])
     assert.ok(packages.includes(expected), `${expected} must be part of the apt layer`);
   assert.ok(!packages.includes("install"), "the verb must not be read as a package");
   assert.ok(!packages.includes("--no-install-recommends"), "flags must not be read as packages");
@@ -134,7 +134,7 @@ test("rejects a floating base image tag", () => {
   const result = checkFixture((text) =>
     text.replace(
       `FROM ${argRef("BASE_IMAGE")} AS runtime-base`,
-      "FROM debian:bookworm-slim AS runtime-base",
+      "FROM debian:trixie-slim AS runtime-base",
     ),
   );
   assert.ok(result.errors.some((error) => error.includes("pinned digest")));

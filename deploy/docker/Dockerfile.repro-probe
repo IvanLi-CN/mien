@@ -16,7 +16,7 @@
 #     1.29.0 is the newest release whose index digest is
 #     sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #     (tags 1, 1.29 and 1.29.0 all resolve to it).
-#   - base image: debian bookworm-slim pinned by digest, the same digest
+#   - base image: debian trixie-slim pinned by digest, the same digest
 #     `Dockerfile.server` and `Dockerfile.spike` use.
 #   - apt: the Debian snapshot timestamp is the lock. A snapshot is immutable and
 #     its Release file is signed and checksummed, so every .deb is fixed without
@@ -37,7 +37,7 @@
 #     update-alternatives and logs the current time.
 #   - /var/cache/ldconfig/aux-cache: directory mtimes from this build's filesystem.
 #   - /var/lib/apt/lists: package indexes fetched at build time.
-FROM debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 ARG DEBIAN_SNAPSHOT=20261123T000000Z
 ARG DEBIAN_SECURITY_SNAPSHOT=20261123T000000Z
@@ -48,19 +48,19 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # Replace the moving deb.debian.org sources from the base image with the pinned
 # snapshot. deb822 format is kept so the base image's Signed-By keyring path and
-# component set stay identical to a stock bookworm image.
+# component set stay identical to a stock trixie image.
 RUN set -eux; \
     printf '%s\n' \
       'Types: deb' \
       "URIs: http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}" \
-      'Suites: bookworm bookworm-updates' \
+      'Suites: trixie trixie-updates' \
       'Components: main' \
       'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
       > /etc/apt/sources.list.d/debian.sources; \
     printf '%s\n' \
       'Types: deb' \
       "URIs: http://snapshot.debian.org/archive/debian-security/${DEBIAN_SECURITY_SNAPSHOT}" \
-      'Suites: bookworm-security' \
+      'Suites: trixie-security' \
       'Components: main' \
       'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
       > /etc/apt/sources.list.d/debian-security.sources
