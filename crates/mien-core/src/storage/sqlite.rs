@@ -227,6 +227,37 @@ impl ProfileRepository for SqliteProfileRepository {
     async fn get(&self, id: &ProfileId) -> Result<Profile, CoreError> {
         self.fetch(id).await
     }
+
+    async fn get_many(&self, ids: &[ProfileId]) -> Result<Vec<Profile>, CoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut sql = String::from(
+            "SELECT id,name,status,fingerprint_json,start_url,notes,kernel_version,mode,automation_api,proxy_id,created_at,updated_at,archived_at,deleted_at,deletion_error FROM profiles WHERE id IN (",
+        );
+        for index in 0..ids.len() {
+            if index > 0 {
+                sql.push(',');
+            }
+            sql.push('?');
+            sql.push_str(&(index + 1).to_string());
+        }
+        sql.push(')');
+        let mut query = sqlx::query(&sql);
+        for id in ids {
+            query = query.bind(&id.0);
+        }
+        let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_error)?;
+        let by_id: std::collections::HashMap<String, Profile> = rows
+            .iter()
+            .map(|row| profile_from_row(row).map(|profile| (profile.id.0.clone(), profile)))
+            .collect::<Result<_, _>>()?;
+        // 保持调用方给的顺序；缺失的 id 省略而不是报错。
+        Ok(ids
+            .iter()
+            .filter_map(|id| by_id.get(&id.0).cloned())
+            .collect())
+    }
     async fn list(&self, query: ProfileQuery) -> Result<ProfilePage, CoreError> {
         let limit = query.limit.unwrap_or(50).clamp(1, 100) as i64;
         let pattern = query.search.map(|v| format!("%{v}%"));

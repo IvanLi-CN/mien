@@ -408,16 +408,33 @@ async fn start(
     };
     let path = format!("/api/v1/profiles/{profile_id}/start");
     let fingerprint = RequestFingerprint::new("POST", &path, &body);
+    let audit_request_id = request_id.clone();
     execute_idempotent(
         &state,
         &principal,
         key,
         fingerprint,
         &request_id,
-        |state| async move {
-            super::start(&state, &profile_id)
-                .await
-                .map(|runtime| accepted(&runtime))
+        move |state| async move {
+            let runtime = super::start(&state, &profile_id).await?;
+            // 直连出口在服务端默认关闭；允许时必须留下审计（`PROXY-024`）。
+            // 代理路径的失败关闭由 `ProxyAttach` 保证，不需要这条记录。
+            if runtime.direct {
+                audit_profile(
+                    &state,
+                    "runtime.running",
+                    &runtime.profile_id,
+                    &audit_request_id,
+                    json!({
+                        "direct": true,
+                        "reduced_assurance": runtime.reduced_assurance,
+                        "mode": runtime.mode.as_str(),
+                        "isolation": super::isolation_str(runtime.isolation),
+                    }),
+                )
+                .await;
+            }
+            Ok(accepted(&runtime))
         },
     )
     .await

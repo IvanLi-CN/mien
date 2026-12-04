@@ -703,6 +703,18 @@ fn starting_a_direct_profile_requires_the_server_direct_egress_switch() {
         assert_eq!(start.status(), StatusCode::FORBIDDEN);
         let body = body_json(start).await;
         assert_eq!(body["code"], "DIRECT_EGRESS_DISABLED");
+
+        // 被拒绝的直连不得留下 `runtime.running`：它没有启动过。
+        let pool = state.db().expect("db");
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events \
+             WHERE event_type='runtime.running' AND profile_id=?1",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .expect("count");
+        assert_eq!(rows, 0, "a refused direct start writes no audit row");
     });
 }
 
@@ -1238,6 +1250,32 @@ fn real_kernel_start_reports_running_and_stops_cleanly() {
         assert_eq!(started["direct"], true);
         assert_eq!(started["reduced_assurance"], true);
         assert_eq!(started["mode"], "headful");
+        // 直连不创建入站/出站（`PROXY-024`）：没有代理端口就没有 xray 监听。
+        assert!(
+            started["proxy_port"].is_null(),
+            "direct start must not open a proxy port: {started}"
+        );
+
+        // 直连出口允许时启动必须留审计（`PROXY-024`）：一条 `runtime.running`，
+        // 只带非敏感标量，且 `profile_id` 指向本档案。
+        let pool = state.db().expect("db");
+        let audits: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT event_type, profile_id, metadata_json FROM audit_events \
+             WHERE event_type='runtime.running' AND profile_id=?1",
+        )
+        .bind(&id)
+        .fetch_all(pool)
+        .await
+        .expect("audit rows");
+        assert_eq!(audits.len(), 1, "one direct start writes one audit row");
+        let (event_type, profile_id, metadata) = &audits[0];
+        assert_eq!(event_type, "runtime.running");
+        assert_eq!(profile_id, &id);
+        let metadata: Value = serde_json::from_str(metadata).expect("metadata json");
+        assert_eq!(metadata["direct"], true);
+        assert_eq!(metadata["reduced_assurance"], true);
+        assert_eq!(metadata["mode"], "headful");
+        assert_eq!(metadata["isolation"], "enforced");
 
         let profile = Call::new(Method::GET, format!("/api/v1/profiles/{id}"))
             .cookie(&session)

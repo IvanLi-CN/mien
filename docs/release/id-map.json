@@ -565,5 +565,10 @@
   "closing_gpu_moves_only_gpu_and_its_derived_bucket",
   "closing_canvas_touches_the_shared_measurement_layer_only",
   "unverified_categories_are_reported_truthfully"
+ ],
+ "PROXY-024": [
+  "real_kernel_start_reports_running_and_stops_cleanly",
+  "starting_a_direct_profile_requires_the_server_direct_egress_switch",
+  "network_canary_measures_dns_webrtc_ipv6_and_doh"
  ]
 }

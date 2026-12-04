@@ -827,15 +827,16 @@ pub async fn list(state: &AppState, query: ListQuery) -> Result<view::ProfilePag
         None
     };
     let limitations = manifest()?.limitations.clone();
-    let mut items = Vec::with_capacity(rows.len());
-    for (id, _) in rows {
-        let profile = repository
-            .get(&ProfileId::from_string(id))
-            .await
-            .map_err(ApiError::from_core)?;
-        let live = state.supervisor().state(&view::runtime_id(&profile.id));
-        items.push(view::profile_view(pool, profile, live, limitations.clone()).await?);
-    }
+    // 整页只取一次：逐条 `get` + `profile_view` 会让 50 行的首屏发 250 次查询。
+    let ids: Vec<ProfileId> = rows
+        .into_iter()
+        .map(|(id, _)| ProfileId::from_string(id))
+        .collect();
+    let profiles = repository
+        .get_many(&ids)
+        .await
+        .map_err(ApiError::from_core)?;
+    let items = view::profile_views(pool, profiles, limitations).await?;
     Ok(view::ProfilePage { items, next_cursor })
 }
 
@@ -1977,7 +1978,7 @@ fn profile_status_str(status: ProfileStatus) -> &'static str {
     }
 }
 
-fn isolation_str(isolation: mien_core::runtime::Isolation) -> &'static str {
+pub(super) fn isolation_str(isolation: mien_core::runtime::Isolation) -> &'static str {
     match isolation {
         mien_core::runtime::Isolation::Enforced => "enforced",
         mien_core::runtime::Isolation::Unsandboxed => "unsandboxed",

@@ -252,6 +252,154 @@ pub async fn tags(pool: &SqlitePool, profile_id: &str) -> Result<Vec<String>, Ap
     .map_err(|error| ApiError::storage(&error))
 }
 
+/// 批量组装。列表页的 N+1 来源就在这里：逐条 `profile_view` 会为每个档案
+/// 各发 4 次查询（运行时行、最近隔离、分组、标签）。整页只需 4 条语句。
+///
+/// 顺序与 `profiles` 一致；缺失的行按「没有运行时 / `Unknown` / 无分组 /
+/// 无标签」处理，与单条路径的默认值相同。
+///
+/// # Errors
+/// 存储不可读或运行时行损坏。
+pub async fn profile_views(
+    pool: &SqlitePool,
+    profiles: Vec<Profile>,
+    limitations: Vec<String>,
+) -> Result<Vec<ProfileView>, ApiError> {
+    let ids: Vec<String> = profiles
+        .iter()
+        .map(|profile| profile.id.0.clone())
+        .collect();
+    let runtimes = runtime_rows(pool, &ids).await?;
+    let groups = group_ids(pool, &ids).await?;
+    let tag_map = tag_names(pool, &ids).await?;
+
+    Ok(profiles
+        .into_iter()
+        .map(|profile| {
+            let id = profile.id.0.clone();
+            let direct = profile.proxy_id.is_none();
+            let runtime = runtimes
+                .get(&id)
+                .map(|row: &RuntimeRow| RuntimeView::from_row(row, direct, limitations.clone()));
+            let isolation = runtimes
+                .get(&id)
+                .map_or(Isolation::Unknown, |row| row.last_known_isolation);
+            ProfileView {
+                reduced_assurance: mien_core::runtime::state::reduced_assurance(
+                    profile.mode,
+                    direct,
+                    isolation,
+                ),
+                isolation,
+                direct,
+                group_id: groups.get(&id).cloned().flatten(),
+                tags: tag_map.get(&id).cloned().unwrap_or_default(),
+                limitations: limitations.clone(),
+                runtime,
+                profile,
+            }
+        })
+        .collect())
+}
+
+/// `IN (...)` 占位符；空列表时返回 `None`，调用方直接跳过查询。
+fn placeholders(count: usize) -> String {
+    let mut out = String::with_capacity(count * 3);
+    for index in 0..count {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push('?');
+        out.push_str(&(index + 1).to_string());
+    }
+    out
+}
+
+async fn runtime_rows(
+    pool: &SqlitePool,
+    ids: &[String],
+) -> Result<std::collections::HashMap<String, RuntimeRow>, ApiError> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let sql = format!(
+        "SELECT id,profile_id,state,mode,isolation,last_known_isolation,exit_code,proxy_port,cdp_port,started_at,last_error FROM runtimes WHERE profile_id IN ({})",
+        placeholders(ids.len())
+    );
+    let mut query = sqlx::query(&sql);
+    for id in ids {
+        query = query.bind(id);
+    }
+    let rows = query
+        .fetch_all(pool)
+        .await
+        .map_err(|error| ApiError::storage(&error))?;
+    let mut out = std::collections::HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let parsed = RuntimeRow::from_row(row)?;
+        out.insert(parsed.profile_id.clone(), parsed);
+    }
+    Ok(out)
+}
+
+async fn group_ids(
+    pool: &SqlitePool,
+    ids: &[String],
+) -> Result<std::collections::HashMap<String, Option<String>>, ApiError> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let sql = format!(
+        "SELECT id, group_id FROM profiles WHERE id IN ({})",
+        placeholders(ids.len())
+    );
+    let mut query = sqlx::query(&sql);
+    for id in ids {
+        query = query.bind(id);
+    }
+    let rows = query
+        .fetch_all(pool)
+        .await
+        .map_err(|error| ApiError::storage(&error))?;
+    let mut out = std::collections::HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let id: String = row.try_get("id").map_err(|_| integrity())?;
+        let group: Option<String> = row.try_get("group_id").map_err(|_| integrity())?;
+        out.insert(id, group);
+    }
+    Ok(out)
+}
+
+async fn tag_names(
+    pool: &SqlitePool,
+    ids: &[String],
+) -> Result<std::collections::HashMap<String, Vec<String>>, ApiError> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let sql = format!(
+        "SELECT pt.profile_id AS profile_id, t.name AS name FROM tags t \
+         JOIN profile_tags pt ON pt.tag_id=t.id WHERE pt.profile_id IN ({}) \
+         ORDER BY pt.profile_id, t.name",
+        placeholders(ids.len())
+    );
+    let mut query = sqlx::query(&sql);
+    for id in ids {
+        query = query.bind(id);
+    }
+    let rows = query
+        .fetch_all(pool)
+        .await
+        .map_err(|error| ApiError::storage(&error))?;
+    let mut out: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for row in &rows {
+        let profile_id: String = row.try_get("profile_id").map_err(|_| integrity())?;
+        let name: String = row.try_get("name").map_err(|_| integrity())?;
+        out.entry(profile_id).or_default().push(name);
+    }
+    Ok(out)
+}
+
 /// 组装一个档案视图。
 ///
 /// # Errors
