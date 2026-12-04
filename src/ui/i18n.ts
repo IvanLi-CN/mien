@@ -143,6 +143,8 @@ export const resources = {
         stopFailed: "停止失败",
         isolationDeclared: "启动声明",
         directReduced: "直连 / 降低保证",
+        assuranceReduced: "降低保证",
+        assuranceFull: "完整保证",
       },
       detail: {
         profile: "档案",
@@ -547,6 +549,8 @@ export const resources = {
         stopFailed: "Stop failed",
         isolationDeclared: "Declared at launch",
         directReduced: "Direct / reduced assurance",
+        assuranceReduced: "Reduced assurance",
+        assuranceFull: "Full assurance",
       },
       detail: {
         profile: "Profile",

@@ -56,13 +56,15 @@ test("状态色只用于状态，不用于装饰", async ({ page }) => {
     const results: { className: string; color: string }[] = [];
     for (const node of document.querySelectorAll<HTMLElement>("body *")) {
       // 允许的语义：状态、proof、事件语气、降低保证警告、危险动作、
-      // Live session 里的可达性。它们都是"说状态"，不是装饰。
+      // Live session 里的可达性。它们都是"说状态"，不是装饰。降低保证徽标
+      // （`FP-008`）与 proof 同性质：它报告结论，不是配色。
       const statusContext = [
         ".profile-status",
         ".proof-segment",
         ".event-row--warn",
         ".event-row--bad",
         ".profile-card__warning",
+        ".assurance-badge",
         ".button--danger",
         ".live-item",
         ".space-rail__footer",

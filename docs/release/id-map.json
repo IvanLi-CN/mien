@@ -585,5 +585,10 @@
  ],
  "PERF-003": [
   "real_kernel_lifecycle_crash_and_hundred_cycles"
+ ],
+ "FP-008": [
+  "shows reduced assurance as a badge rather than leaving it API-only",
+  "shows full assurance when the profile keeps its guarantees",
+  "three_modes_launch_with_explicit_guarantees"
  ]
 }

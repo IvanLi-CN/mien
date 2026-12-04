@@ -98,6 +98,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 /* 档案卡里的三元组空间窄，用单行省略号；详情页的限制列表是散文，必须换行——
    否则一句话撑破容器，整页出现横向滚动条。 */
 .profile-meta dd { overflow: hidden; margin: 5px 0 0; color: var(--color-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+/* 降低保证独占一行：它是三项元数据之外的结论，挤进三元组会被省略号吃掉。 */
+.profile-meta__assurance { grid-column: 1 / -1; }
+.assurance-badge { display: inline-flex; align-items: center; border-radius: 5px; padding: 1px 6px; font-family: var(--font-mono); font-size: 9px; letter-spacing: .02em; }
+.assurance-badge--reduced { color: #ffb454; background: rgba(255,180,84,.1); }
+.assurance-badge--full { color: #45d483; background: rgba(69,212,131,.1); }
 .detail-list dd { overflow-wrap: anywhere; margin: 5px 0 0; color: var(--color-muted); font-size: 11px; line-height: 1.55; }
 .proof-strip { display: flex; flex-wrap: wrap; gap: 5px; }
 .proof-segment { display: inline-flex; min-height: 22px; align-items: center; gap: 5px; border-radius: 5px; padding: 0 6px; font-family: var(--font-mono); font-size: 8px; letter-spacing: .02em; }
