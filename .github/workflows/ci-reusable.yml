@@ -67,8 +67,18 @@ jobs:
       - name: macOS signing manifest and entitlement guardrails (PKG-001)
         # 这一步用 stub 替换 codesign/hdiutil，因此不需要 macOS runner。它锁住的是
         # 最容易悄悄坏掉的部分：清单必须覆盖每个可执行文件、JIT entitlement 只能
-        # 给对角色、未分类文件必须阻断。真实 .app 的签名与校验仍需要 macOS 构建链路。
-        run: bash scripts/release/selftest.sh
+        # 给对角色、未分类文件必须阻断。真实 .app 的签名与校验仍需要 macOS 构建链路，
+        # 所以这里只取结构性判据的证据；`PASS` 行写进 `signing-acceptance.txt`。
+        run: |
+          set -o pipefail
+          bash scripts/release/selftest.sh | tee "$GITHUB_WORKSPACE/signing-acceptance.txt"
+      - name: Upload signing guardrail log
+        if: always() && hashFiles('signing-acceptance.txt') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: signing-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: signing-acceptance.txt
+          retention-days: 14
       - name: Reproducibility record extractor syntax
         env:
           PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pycache
@@ -340,35 +350,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      - name: Install Xvfb and test prerequisites
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes xvfb unzip
-      - name: Fetch the pinned Chromium and Xray assets
-        shell: bash
-        env:
-          MIEN_ASSET_CACHE: ${{ github.workspace }}/target/kernel-assets
-        run: |
-          set -euo pipefail
-          mkdir -p "$MIEN_ASSET_CACHE"
-          fetch() {
-            local url=$1 name=$2 want=$3
-            curl -fsSL --http1.1 --retry 5 --retry-all-errors --retry-delay 2 \
-              -o "$MIEN_ASSET_CACHE/$name" "$url"
-            local got
-            got=$(sha256sum "$MIEN_ASSET_CACHE/$name" | cut -d' ' -f1)
-            [ "$got" = "$want" ] || { echo "asset=$name sha256_mismatch expected=$want got=$got" >&2; exit 1; }
-          }
-          fetch \
-            "https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/ungoogled-chromium-148.0.7778.215-1-x86_64_linux.tar.xz" \
-            chromium.tar.xz 70d239830332e5820aa34dfcb284161cac0429eee25da642830afe04bda717f4
-          fetch \
-            "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip" \
-            xray.zip b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
-          mkdir -p "$MIEN_ASSET_CACHE/chromium" "$MIEN_ASSET_CACHE/xray"
-          tar -xJf "$MIEN_ASSET_CACHE/chromium.tar.xz" --strip-components=1 -C "$MIEN_ASSET_CACHE/chromium"
-          unzip -q -o "$MIEN_ASSET_CACHE/xray.zip" -d "$MIEN_ASSET_CACHE/xray"
-          chmod +x "$MIEN_ASSET_CACHE/chromium/chrome" "$MIEN_ASSET_CACHE/xray/xray"
+      - uses: ./.github/actions/kernel-assets
       - name: Real-kernel lifecycle, admission and reconcile tests
         shell: bash
         env:
@@ -381,13 +363,6 @@ jobs:
           # 若仍不可用，下面会显式报告 BLOCKED 而不是假装通过。
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
           sudo sysctl -w kernel.unprivileged_userns_clone=1 >/dev/null 2>&1 || true
-          # 有头用例需要一个 X server；Xvfb 提供一个虚拟的。
-          Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
-          export DISPLAY=:99
-          for _ in $(seq 1 30); do
-            if xdpyinfo -display :99 >/dev/null 2>&1; then break; fi
-            sleep 1
-          done
           # 产品在 Linux 上要求真实内核的沙箱可判定，否则 fail closed。判定的基准
           # 是浏览器进程自己的命名空间（`/proc/<root_pid>/ns`），不是 PID 1 ——
           # 后者属于 init，非特权进程读不到，早先据此探测让本 job 每次都是 BLOCKED。
@@ -400,8 +375,11 @@ jobs:
             # `network_canary` 直接 spawn 内核并读它自己的 netlog，不经过监督器，
             # 因此不需要沙箱；它断言「观测与声明一致」，在没有公网 IPv6 的宿主上
             # 得到 Inconclusive 也成立。PROXY-016/017/018 的证据只在这里产生。
+            # `runtime_integration` 的 100 次启动/停止是 `RT-002` 的唯一证据。
+            # 它原先只在 macOS 上声明，而本 job 是 ubuntu，于是从没跑过。
             cargo test -p mien-core --test admission --test reconcile --test mode_matrix \
-              --test network_canary -- --nocapture --test-threads=1
+              --test network_canary --test runtime_integration \
+              -- --nocapture --test-threads=1
           else
             # 中性结论：既不通过也不失败。写成绿会让门禁以为证据存在，
             # 写成红会把宿主限制报成产品缺陷。两者都不诚实。

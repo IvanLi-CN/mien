@@ -246,6 +246,23 @@ export function ProfileCard({
           <dt>PROXY</dt>
           <dd>{profile.proxy_id ? t("runtime.configured") : t("runtime.direct")}</dd>
         </div>
+        {/* `FP-008`：降低保证是契约字段，必须在界面上看得见，不能只留在 API 里。 */}
+        <div className="profile-meta__assurance">
+          <dt>ASSURANCE</dt>
+          <dd>
+            <span
+              className={
+                profile.reduced_assurance
+                  ? "assurance-badge assurance-badge--reduced"
+                  : "assurance-badge assurance-badge--full"
+              }
+            >
+              {profile.reduced_assurance
+                ? t("runtime.assuranceReduced")
+                : t("runtime.assuranceFull")}
+            </span>
+          </dd>
+        </div>
       </dl>
       <ProofStrip profile={profile} state={state} isolation={isolation} />
       {profile.tags && profile.tags.length > 0 && (

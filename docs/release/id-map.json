@@ -559,5 +559,51 @@
   "canvas_sub_region_difference_is_recorded_not_hidden",
   "webgl_readback_is_compared_separately_from_canvas",
   "an_unreadable_probe_is_not_mistaken_for_a_comparison"
+ ],
+ "FP-006": [
+  "closing_audio_moves_only_the_audio_probe",
+  "closing_gpu_moves_only_gpu_and_its_derived_bucket",
+  "closing_canvas_touches_the_shared_measurement_layer_only",
+  "unverified_categories_are_reported_truthfully"
+ ],
+ "PROXY-024": [
+  "real_kernel_start_reports_running_and_stops_cleanly",
+  "starting_a_direct_profile_requires_the_server_direct_egress_switch",
+  "network_canary_measures_dns_webrtc_ipv6_and_doh"
+ ],
+ "RT-002": [
+  "real_kernel_lifecycle_crash_and_hundred_cycles"
+ ],
+ "RT-011": [
+  "a_sandboxed_proxied_start_writes_no_audit",
+  "an_unsandboxed_start_writes_an_audit_row",
+  "real_kernel_start_reports_running_and_stops_cleanly",
+  "only_a_declared_none_manifest_skips_sandbox_verification"
+ ],
+ "PERF-002": [
+  "real_kernel_lifecycle_crash_and_hundred_cycles"
+ ],
+ "PERF-003": [
+  "real_kernel_lifecycle_crash_and_hundred_cycles"
+ ],
+ "FP-008": [
+  "shows reduced assurance as a badge rather than leaving it API-only",
+  "shows full assurance when the profile keeps its guarantees",
+  "three_modes_launch_with_explicit_guarantees"
+ ],
+ "PKG-001": [
+  "清单覆盖每个可执行文件，未分类即阻断",
+  "JIT entitlement 只给 JIT 角色，多给即拒绝",
+  "多一个 entitlement 就拒绝签名",
+  "未分类的可执行文件阻断签名"
+ ],
+ "KERNEL-009": [
+  "real_kernel_lifecycle_crash_and_hundred_cycles",
+  "continuous_browsing_for_thirty_minutes_does_not_crash"
+ ],
+ "PROXY-003": [
+  "reality_requires_server_name_and_short_id",
+  "ws_and_grpc_transports_are_named_in_stream_settings",
+  "vless_traffic_traverses_shared_engine"
  ]
 }

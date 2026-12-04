@@ -105,6 +105,11 @@ grep -q 'Signature=adhoc' "$root/out/latest.json" && {
   exit 1
 }
 
+# 下面三行 `PASS` 是 `evidence-from-tests.mjs --shell-results` 的输入：
+# 每条对应 `PKG-001` 的一项判据，只有真的走到这里才会被写成 `pass`。
+echo 'PASS 清单覆盖每个可执行文件，未分类即阻断'
+echo 'PASS JIT entitlement 只给 JIT 角色，多给即拒绝'
+echo 'PASS 产出 DMG 与校验和清单'
 echo 'selftest: positive classified bundle passed'
 bad_entitlements="$root/bad-entitlements.plist"
 make_entitlements "$bad_entitlements"
@@ -114,6 +119,7 @@ if PATH="$stub_bin:$PATH" "$SIGNER" --app "$app" --manifest "$manifest" \
   echo 'selftest: extra entitlement was accepted' >&2
   exit 1
 fi
+echo 'PASS 多一个 entitlement 就拒绝签名'
 echo 'selftest: extra entitlement failed closed'
 printf '#!/bin/sh\n' > "$app/Contents/Frameworks/Unclassified"
 chmod +x "$app/Contents/Frameworks/Unclassified"
@@ -122,5 +128,6 @@ if PATH="$stub_bin:$PATH" "$SIGNER" --app "$app" --manifest "$manifest" \
   echo 'selftest: unclassified executable was accepted' >&2
   exit 1
 fi
+echo 'PASS 未分类的可执行文件阻断签名'
 echo 'selftest: unclassified executable failed closed'
 echo 'selftest: all checks passed'

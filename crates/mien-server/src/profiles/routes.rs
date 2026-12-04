@@ -408,19 +408,49 @@ async fn start(
     };
     let path = format!("/api/v1/profiles/{profile_id}/start");
     let fingerprint = RequestFingerprint::new("POST", &path, &body);
+    let audit_request_id = request_id.clone();
     execute_idempotent(
         &state,
         &principal,
         key,
         fingerprint,
         &request_id,
-        |state| async move {
-            super::start(&state, &profile_id)
-                .await
-                .map(|runtime| accepted(&runtime))
+        move |state| async move {
+            let runtime = super::start(&state, &profile_id).await?;
+            if start_needs_audit(&runtime) {
+                audit_profile(
+                    &state,
+                    "runtime.running",
+                    &runtime.profile_id,
+                    &audit_request_id,
+                    start_audit_metadata(&runtime),
+                )
+                .await;
+            }
+            Ok(accepted(&runtime))
         },
     )
     .await
+}
+
+/// 一次成功启动是否需要留审计。
+///
+/// 两条条件互不排斥：直连出口允许时必须留痕（`PROXY-024`），非 `enforced`
+/// 的隔离结论同样必须留痕（`RT-011`）。其余情况不写，免得把每次正常启动都
+/// 灌成审计噪声。
+fn start_needs_audit(runtime: &super::view::RuntimeView) -> bool {
+    runtime.direct || runtime.isolation != mien_core::runtime::Isolation::Enforced
+}
+
+/// 启动审计的 metadata：只放非敏感标量。
+fn start_audit_metadata(runtime: &super::view::RuntimeView) -> Value {
+    json!({
+        "direct": runtime.direct,
+        "unsandboxed": runtime.isolation != mien_core::runtime::Isolation::Enforced,
+        "reduced_assurance": runtime.reduced_assurance,
+        "mode": runtime.mode.as_str(),
+        "isolation": super::isolation_str(runtime.isolation),
+    })
 }
 
 async fn stop(
@@ -689,5 +719,68 @@ async fn viewer(
             })
         }
         Err(error) => super::ApiError::from_core(error).into_response(&request_id),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mien_core::runtime::Isolation;
+
+    fn runtime(direct: bool, isolation: Isolation) -> super::super::view::RuntimeView {
+        super::super::view::RuntimeView {
+            id: "rt-1".into(),
+            profile_id: "01JC5W3X6Z8N4M2P9QR7STVWXY".into(),
+            state: mien_core::runtime::RuntimeState::Running,
+            mode: mien_core::domain::profile::ProfileMode::Headful,
+            isolation,
+            direct,
+            reduced_assurance: direct || isolation != Isolation::Enforced,
+            ua_scope: None,
+            exit_code: None,
+            proxy_port: None,
+            cdp_url: None,
+            started_at: None,
+            error_code: None,
+            limitations: Vec::new(),
+        }
+    }
+
+    /// 一个完全正常、经过代理、沙箱生效的启动不写审计；否则每次启动都会变成噪声。
+    #[test]
+    fn a_sandboxed_proxied_start_writes_no_audit() {
+        assert!(!start_needs_audit(&runtime(false, Isolation::Enforced)));
+    }
+
+    /// `PROXY-024`：直连出口被允许时必须留痕。
+    #[test]
+    fn a_direct_start_always_writes_an_audit_row() {
+        assert!(start_needs_audit(&runtime(true, Isolation::Enforced)));
+    }
+
+    /// `RT-011`：显式无沙箱必须留痕，哪怕它经过代理。
+    #[test]
+    fn an_unsandboxed_start_writes_an_audit_row() {
+        assert!(start_needs_audit(&runtime(false, Isolation::Unsandboxed)));
+    }
+
+    /// 隔离结论未知同样要留痕：产品没能确认沙箱，这正是需要记录的事。
+    #[test]
+    fn an_unknown_isolation_writes_an_audit_row() {
+        assert!(start_needs_audit(&runtime(false, Isolation::Unknown)));
+    }
+
+    /// metadata 必须如实反映触发审计的那个条件，而不是一个固定值。
+    #[test]
+    fn audit_metadata_names_what_triggered_it() {
+        let proxied = start_audit_metadata(&runtime(false, Isolation::Unsandboxed));
+        assert_eq!(proxied["direct"], false);
+        assert_eq!(proxied["unsandboxed"], true);
+        assert_eq!(proxied["isolation"], "unsandboxed");
+
+        let direct = start_audit_metadata(&runtime(true, Isolation::Enforced));
+        assert_eq!(direct["direct"], true);
+        assert_eq!(direct["unsandboxed"], false);
+        assert_eq!(direct["isolation"], "enforced");
     }
 }

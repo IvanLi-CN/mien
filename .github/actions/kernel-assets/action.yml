@@ -1,0 +1,55 @@
+name: Pinned kernel assets
+description: Download, verify and unpack the pinned Chromium and Xray archives, and start Xvfb.
+# This action is the single implementation of "give a job a real kernel" shared by
+# the `kernel tests` job in `ci-reusable.yml` and the `soak` job in `ci-main.yml`.
+# Both used to inline the same curl/sha256sum/tar block; a digest bump in one and
+# not the other would have meant two different kernels answering to one gate.
+#
+# Every digest below is the one the shipping image checks. Mismatch fails the step
+# rather than falling back to an unverified download.
+runs:
+  using: composite
+  steps:
+    - name: Install Xvfb and unpack prerequisites
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes xvfb unzip x11-utils
+    - name: Fetch and verify the pinned Chromium and Xray assets
+      shell: bash
+      env:
+        MIEN_ASSET_CACHE: ${{ github.workspace }}/target/kernel-assets
+      run: |
+        set -euo pipefail
+        mkdir -p "$MIEN_ASSET_CACHE"
+        fetch() {
+          local url=$1 name=$2 want=$3
+          curl -fsSL --http1.1 --retry 5 --retry-all-errors --retry-delay 2 \
+            -o "$MIEN_ASSET_CACHE/$name" "$url"
+          local got
+          got=$(sha256sum "$MIEN_ASSET_CACHE/$name" | cut -d' ' -f1)
+          [ "$got" = "$want" ] || { echo "asset=$name sha256_mismatch expected=$want got=$got" >&2; exit 1; }
+        }
+        fetch \
+          "https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/ungoogled-chromium-148.0.7778.215-1-x86_64_linux.tar.xz" \
+          chromium.tar.xz 70d239830332e5820aa34dfcb284161cac0429eee25da642830afe04bda717f4
+        fetch \
+          "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip" \
+          xray.zip b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
+        mkdir -p "$MIEN_ASSET_CACHE/chromium" "$MIEN_ASSET_CACHE/xray"
+        tar -xJf "$MIEN_ASSET_CACHE/chromium.tar.xz" --strip-components=1 -C "$MIEN_ASSET_CACHE/chromium"
+        unzip -q -o "$MIEN_ASSET_CACHE/xray.zip" -d "$MIEN_ASSET_CACHE/xray"
+        chmod +x "$MIEN_ASSET_CACHE/chromium/chrome" "$MIEN_ASSET_CACHE/xray/xray"
+    - name: Start Xvfb
+      shell: bash
+      # Headful Chromium needs a display; `soak` browses a real page, so it needs
+      # one too. Started here once so both jobs get the same environment.
+      run: |
+        set -euo pipefail
+        Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+        for _ in $(seq 1 30); do
+          if xdpyinfo -display :99 >/dev/null 2>&1; then break; fi
+          sleep 1
+        done
+        xdpyinfo -display :99 >/dev/null || { echo 'Xvfb did not come up' >&2; exit 1; }
+        echo "DISPLAY=:99" >> "$GITHUB_ENV"

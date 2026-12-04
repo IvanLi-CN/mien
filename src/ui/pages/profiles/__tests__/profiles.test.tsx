@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { TransportProvider } from "../../../transport/context";
-import type { ControlTransport } from "../../../transport/types";
+import type { CommandName, ControlTransport } from "../../../transport/types";
 import { ProfileForm } from "../../profile-edit/profile-form";
 import { IsolationProof, ProfileCard, ProfileStatus } from "../profile-card";
 import type { Profile } from "../profile-model";
@@ -95,6 +95,14 @@ function profileFixture(overrides: Partial<Profile> = {}): Profile {
   };
 }
 
+/// 只应答 `runtime_status`；其余命令返回 `null`，卡片不依赖它们。
+function stubStatus(state: string, isolation: string): ControlTransport["command"] {
+  return async <T,>(name: CommandName): Promise<T> => {
+    if (name === "runtime_status") return { state, isolation } as T;
+    return null as T;
+  };
+}
+
 function renderCard(
   command: ControlTransport["command"],
   profile = profileFixture(),
@@ -108,6 +116,27 @@ function renderCard(
     </MemoryRouter>,
   );
 }
+
+describe("Profile assurance (FP-008)", () => {
+  it("shows reduced assurance as a badge rather than leaving it API-only", () => {
+    const reduced = renderCard(stubStatus("stopped", "unknown"));
+    expect(reduced.getByText("降低保证")).toBeInTheDocument();
+    expect(reduced.container.querySelector(".assurance-badge--reduced")).toBeInTheDocument();
+    reduced.unmount();
+  });
+
+  it("shows full assurance when the profile keeps its guarantees", () => {
+    const full = renderCard(
+      stubStatus("stopped", "enforced"),
+      profileFixture({ proxy_id: "proxy-1", direct: false, reduced_assurance: false }),
+    );
+    expect(full.getByText("完整保证")).toBeInTheDocument();
+    expect(full.container.querySelector(".assurance-badge--full")).toBeInTheDocument();
+    // 保真：这一份数据不允许同时出现降低保证的文案。
+    expect(full.queryByText("降低保证")).not.toBeInTheDocument();
+    full.unmount();
+  });
+});
 
 describe("ProfileCard runtime controls", () => {
   it("calls runtime_start and shows running with the direct-mode disclosure", async () => {

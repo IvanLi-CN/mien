@@ -319,6 +319,7 @@ pub fn build_outbound(config: &ProxyConfig, master_key: &[u8]) -> Result<Outboun
             ));
         }
     };
+    validate_reality(config)?;
     let stream_settings = build_stream_settings(config);
     Ok(OutboundSpec {
         key: key.clone(),
@@ -338,6 +339,37 @@ fn basic_settings(config: &ProxyConfig) -> Value {
         "users": config.credentials.values.get("username").zip(config.credentials.values.get("password")).map(|(user, pass)| json!([{ "user": user, "pass": pass }])).unwrap_or_else(|| json!([]))
     }]));
     Value::Object(settings)
+}
+
+/// REALITY 需要一整组参数才可用。
+///
+/// 只给公钥时 `build_stream_settings` 会写出 `security: reality`，而缺少
+/// `serverName` 或 `shortId` 的 outbound 在 Xray 侧启动即失败——错误发生在
+/// 远端进程，客户端只看到「引擎没起来」。所以在构造前就拒绝，并给稳定的错误码，
+/// 让调用方能区分「参数不全」和「引擎故障」。
+fn validate_reality(config: &ProxyConfig) -> Result<(), CoreError> {
+    if config.tls.reality_public_key.is_none() {
+        return Ok(());
+    }
+    if config
+        .tls
+        .server_name
+        .as_deref()
+        .unwrap_or_default()
+        .is_empty()
+    {
+        return Err(config_error("REALITY_SERVER_NAME_REQUIRED"));
+    }
+    if config
+        .tls
+        .reality_short_id
+        .as_deref()
+        .unwrap_or_default()
+        .is_empty()
+    {
+        return Err(config_error("REALITY_SHORT_ID_REQUIRED"));
+    }
+    Ok(())
 }
 
 fn build_stream_settings(config: &ProxyConfig) -> Value {
@@ -630,6 +662,64 @@ mod tests {
         assert!(spec.stream_settings.get("hysteriaSettings").is_some());
         assert!(spec.stream_settings.get("tlsSettings").is_some());
         assert_eq!(spec.settings["auth"], "secret");
+    }
+
+    /// `PROXY-003`：REALITY 参数不全时必须给出明确的配置错误，而不是把不完整的
+    /// outbound 交给 Xray 后在远端启动失败。
+    #[test]
+    fn reality_requires_server_name_and_short_id() {
+        let mut missing_name = config();
+        missing_name.tls.reality_public_key = Some("pubkey".into());
+        let error = build_outbound(&missing_name, b"master").unwrap_err();
+        assert_eq!(error.code(), ErrorCode::ProxyConfigInvalid);
+        assert!(
+            error.to_string().contains("REALITY_SERVER_NAME_REQUIRED"),
+            "got {error}"
+        );
+
+        let mut missing_short = config();
+        missing_short.tls.reality_public_key = Some("pubkey".into());
+        missing_short.tls.server_name = Some("node.example".into());
+        let error = build_outbound(&missing_short, b"master").unwrap_err();
+        assert!(
+            error.to_string().contains("REALITY_SHORT_ID_REQUIRED"),
+            "got {error}"
+        );
+
+        let mut complete = missing_short.clone();
+        complete.tls.reality_short_id = Some("0123".into());
+        let spec = build_outbound(&complete, b"master").unwrap();
+        assert_eq!(spec.stream_settings["security"], "reality");
+        assert_eq!(
+            spec.stream_settings["realitySettings"]["serverName"],
+            "node.example"
+        );
+    }
+
+    /// `PROXY-003`：WS 与 gRPC 传输必须落到 `network` 字段，且各自带上自己的
+    /// `*Settings`；两者都走 TLS 时不能退化成裸 TCP。
+    #[test]
+    fn ws_and_grpc_transports_are_named_in_stream_settings() {
+        for (transport, network) in [(Transport::Ws, "ws"), (Transport::Grpc, "grpc")] {
+            let tls = TlsSettings {
+                server_name: Some("node.example".into()),
+                ..TlsSettings::default()
+            };
+            let spec = build_outbound(
+                &ProxyConfig {
+                    transport,
+                    tls,
+                    ..config()
+                },
+                b"master",
+            )
+            .unwrap();
+            assert_eq!(
+                spec.stream_settings["network"], network,
+                "{transport:?} must be named on the wire"
+            );
+            assert_eq!(spec.stream_settings["security"], "tls");
+        }
     }
 
     /// `PROXY-030`：WireGuard 的隧道内 DNS 只接受 IP 字面量。
