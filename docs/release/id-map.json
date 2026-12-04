@@ -573,5 +573,11 @@
  ],
  "RT-002": [
   "real_kernel_lifecycle_crash_and_hundred_cycles"
+ ],
+ "RT-011": [
+  "a_sandboxed_proxied_start_writes_no_audit",
+  "an_unsandboxed_start_writes_an_audit_row",
+  "real_kernel_start_reports_running_and_stops_cleanly",
+  "only_a_declared_none_manifest_skips_sandbox_verification"
  ]
 }
