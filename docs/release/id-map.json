@@ -600,5 +600,10 @@
  "KERNEL-009": [
   "real_kernel_lifecycle_crash_and_hundred_cycles",
   "continuous_browsing_for_thirty_minutes_does_not_crash"
+ ],
+ "PROXY-003": [
+  "reality_requires_server_name_and_short_id",
+  "ws_and_grpc_transports_are_named_in_stream_settings",
+  "vless_traffic_traverses_shared_engine"
  ]
 }
