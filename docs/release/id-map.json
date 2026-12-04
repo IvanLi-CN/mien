@@ -559,5 +559,11 @@
   "canvas_sub_region_difference_is_recorded_not_hidden",
   "webgl_readback_is_compared_separately_from_canvas",
   "an_unreadable_probe_is_not_mistaken_for_a_comparison"
+ ],
+ "FP-006": [
+  "closing_audio_moves_only_the_audio_probe",
+  "closing_gpu_moves_only_gpu_and_its_derived_bucket",
+  "closing_canvas_touches_the_shared_measurement_layer_only",
+  "unverified_categories_are_reported_truthfully"
  ]
 }

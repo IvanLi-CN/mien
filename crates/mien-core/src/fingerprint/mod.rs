@@ -18,6 +18,7 @@ mod golden_tests;
 pub mod json;
 pub mod readback;
 pub mod spec;
+pub mod spoofing;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -38,3 +39,4 @@ pub use spec::{
     FingerprintSpec, NetworkDowngrade, validate_spec, validate_spec_acknowledged,
     validate_spec_with_manifest,
 };
+pub use spoofing::{SpoofingEffect, compare as compare_spoofing};

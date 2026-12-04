@@ -23,7 +23,7 @@
     },
     "disable-spoofing": {
       "values": ["audio", "canvas", "gpu"],
-      "description": "Verified by the macOS arm64 T4 probe. clientrects and font had no observed target effect; proxy-server, non-proxied UDP, and other brand/core values remain unverified."
+      "description": "Verified by the macOS arm64 T4 probe. audio and gpu move only their own probe; canvas also moves fonts and WebGL because font enumeration measures through a canvas context. font had no observed target effect. clientrects does move its own probe but is not listed here, so it is not an accepted category. proxy-server, non-proxied UDP, and other brand/core values remain unverified."
     }
   },
   "seed_derived": ["canvas", "audio", "webgl", "device_memory", "gpu_model"],
