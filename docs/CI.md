@@ -32,6 +32,25 @@
 
 ## 3. PR 流水线
 
+### macOS 专属门禁（`PERF-001`、`PKG-002`）
+
+这两个判据只有在 macOS 上才有意义：桌面冷启动要读 WindowServer 的窗口列表，
+Gatekeeper 行为要 `spctl`。实现在 `cargo run -p xtask -- desktop-cold-start`
+与 `scripts/release/verify-gatekeeper.sh`，两者都在本机实测通过
+（冷启动 p95 325ms / 预算 3s；Gatekeeper 四条断言全过）。
+
+它们由 `ci-reusable.yml` 的 `macos-desktop` job 承载，但**不在 `required` 的
+依赖里，也不响应 `job: all`**。原因：本仓库当前分配不到任何 macOS runner。
+`macos-14` 报 `The configuration 'macos-14-arm64-us-default' is not supported`，
+`macos-13` 与 `macos-15-intel` 会一直排队、job 永远拿不到机器。
+
+排队不该挡住别人的 PR，所以它被排除在外。要跑必须显式
+`gh workflow run ... -f job=macos-desktop`。等 runner 可用时，把它加回
+`ci-pr.yml` 的 `required.needs` 即可——job 本身不需要改。
+
+**这不是「已通过」**：它只是「会尝试，但当前环境跑不了」。在 runner 可用之前，
+这两个门禁的证据只能来自本机执行。
+
 ```mermaid
 flowchart TD
   PR[PR 或 merge queue] --> R[ci-reusable]
