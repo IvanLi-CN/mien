@@ -29,14 +29,21 @@ const allExist = () => true;
 test("仓库里的台账完整通过", () => {
   const { errors, total } = audit(prd, ledger);
   assert.deepEqual(errors, []);
-  assert.equal(total, 68);
+  // 68 条功能需求 + 10 条非功能需求 + 10 条验收场景。
+  assert.equal(total, 88);
 });
 
 test("PRD 的 ID 全部被提取到", () => {
   const ids = prdIds(prd);
-  assert.equal(ids.length, 68);
-  assert.equal(ids[0], "PRD-FR-001");
+  assert.equal(ids.length, 88);
+  // 三类前缀都要抽到：只抓 PRD-FR-* 会让 NFR 与 ACC 静默漏检，
+  // 这不是假想——台账最初就只覆盖了 68 条功能需求。
+  assert.equal(ids[0], "PRD-ACC-001");
+  assert.ok(ids.includes("PRD-FR-001"));
   assert.ok(ids.includes("PRD-FR-068"));
+  assert.ok(ids.includes("PRD-NFR-001"));
+  assert.ok(ids.includes("PRD-NFR-010"));
+  assert.ok(ids.includes("PRD-ACC-010"));
 });
 
 test("漏掉一条会被指名", () => {

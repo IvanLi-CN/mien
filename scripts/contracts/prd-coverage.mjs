@@ -29,7 +29,9 @@ export function prdIds(prd) {
 export function ledgerRows(markdown) {
   const rows = [];
   for (const line of markdown.split("\n")) {
-    const match = new RegExp(`^\\|\\s*(${ID_PATTERN})\\s*\\|([^|]*)\\|([^|]*)\\|([^|]*)\\|`).exec(line);
+    const match = new RegExp(`^\\|\\s*(${ID_PATTERN})\\s*\\|([^|]*)\\|([^|]*)\\|([^|]*)\\|`).exec(
+      line,
+    );
     if (!match) continue;
     rows.push({
       id: match[1],
