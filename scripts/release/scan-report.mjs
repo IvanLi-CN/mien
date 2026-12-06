@@ -8,7 +8,7 @@
 //
 // 退出码：0 = SBOM 合规；1 = SBOM 不合规；2 = 用法错误。
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
