@@ -341,9 +341,10 @@ jobs:
   # 东西应该由流水线回答。
   macos-desktop:
     name: macos desktop
-    # `macos-14` 在本仓库解析成 `macos-14-arm64-us-default`，这个账户不支持。
-    # `macos-13` 是最后一代标准镜像里的 x86_64 版本，两个判据都不依赖架构。
-    runs-on: macos-13
+    # `macos-14` 在本仓库解析成 `macos-14-arm64-us-default`，这个账户不支持
+    # （1 秒失败、无 runner 分配）。`-intel` 后缀的是 x86_64 镜像；两个判据都
+    # 不依赖架构。
+    runs-on: macos-15-intel
     if: always() && (inputs.job == 'all' || inputs.job == 'macos-desktop')
     continue-on-error: false
     timeout-minutes: 40
