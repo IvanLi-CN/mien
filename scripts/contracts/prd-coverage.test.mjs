@@ -65,7 +65,10 @@ test("重复一条会被发现", () => {
 });
 
 test("不存在的证据路径会被拒绝", () => {
-  const broken = ledger.replace("`crates/mien-core/src/kernel/installs.rs`", "`nope/none.rs`");
+  const broken = ledger.replace(
+    "`crates/mien-core/src/kernel/installs.rs::only_one_version_is_active_per_platform`",
+    "`nope/none.rs::only_one_version_is_active_per_platform`",
+  );
   const { errors } = audit(prd, broken, (relative) => relative !== "nope/none.rs");
   assert.ok(
     errors.some((error) => error.includes("does not exist: nope/none.rs")),
