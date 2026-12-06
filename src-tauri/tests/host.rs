@@ -88,6 +88,40 @@ fn creates_lists_and_updates_profiles() {
     });
 }
 
+/// `PRD-FR-009`：主机对齐预设 —— macOS 宿主默认 macOS 画像。
+///
+/// 桌面端在 `fingerprint: None` 时走 `FingerprintSpec::fresh(Platform::Macos)`。
+/// 这条默认值是「默认主机对齐」这一承诺的落点，必须有人钉住：换成别的平台，
+/// 或者让调用方自己传，都会让用户在不知情的情况下拿到跨系统画像。
+#[test]
+fn a_desktop_profile_defaults_to_the_macos_persona() {
+    let directory = tempdir().expect("temporary directory");
+    let state = state(&directory);
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let created = state
+            .create_profile(CreateProfileInput {
+                name: "host-aligned".into(),
+                fingerprint: None,
+                mode: None,
+                start_url: None,
+                notes: None,
+                automation_api: None,
+                group_id: None,
+                tags: Vec::new(),
+                proxy_id: None,
+                kernel_version: None,
+            })
+            .await
+            .expect("create");
+        assert_eq!(
+            created.profile.fingerprint.platform,
+            mien_core::fingerprint::spec::Platform::Macos,
+            "a profile created without a fingerprint must take the macOS persona on this host"
+        );
+    });
+}
+
 #[test]
 fn status_filter_hides_archived_profiles() {
     let directory = tempdir().expect("temporary directory");
