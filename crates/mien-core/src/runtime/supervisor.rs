@@ -1338,6 +1338,7 @@ fn isolate_process(_: &mut Command) {}
 mod tests {
     use super::*;
 
+    // PRD-FR-032
     /// 钥匙串必须被彻底隔离：任何一次启动都不得接触宿主登录钥匙串。
     ///
     /// 锁的是"不得回退"：把 `--use-mock-keychain` 换成真实钥匙串、或让它被
@@ -1412,6 +1413,7 @@ mod tests {
         );
     }
 
+    // PRD-FR-037
     #[test]
     fn event_payload_marks_non_headful_as_reduced() {
         assert!(state::reduced_assurance(
@@ -1421,6 +1423,7 @@ mod tests {
         ));
     }
 
+    // PRD-FR-068
     #[tokio::test]
     async fn pseudo_headful_without_the_ua_patch_is_rejected_before_spawn() {
         let root = std::env::temp_dir().join(format!("mien-runtime-{}", std::process::id()));

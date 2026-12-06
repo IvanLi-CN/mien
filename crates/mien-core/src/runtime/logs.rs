@@ -232,6 +232,7 @@ fn redact_key(input: &str, key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // PRD-FR-030
     #[test]
     fn redacts_secrets_and_urls() {
         let text = redact("token=secret Cookie=abc https://user:pass@example.invalid/path");
@@ -290,6 +291,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    // PRD-NFR-008
     #[test]
     fn the_structured_prefix_survives_rotation() {
         let dir = rotation_dir("prefix");

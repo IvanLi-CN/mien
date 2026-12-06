@@ -62,6 +62,7 @@ describe("host-bound fingerprint fields (FP-013)", () => {
     ).toEqual([]);
   });
 
+  // PRD-FR-015
   it("are still disclosed as host-bound in both locales", () => {
     // 反向守护：删除正确表述同样会让用户误判，所以正例必须存在。
     const i18n = readFileSync(join(ROOT, "src", "ui", "i18n.ts"), "utf8");

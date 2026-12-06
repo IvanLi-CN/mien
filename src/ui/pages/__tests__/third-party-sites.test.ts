@@ -56,6 +56,7 @@ describe("third-party fingerprint sites (UI-020)", () => {
     ).toEqual([]);
   });
 
+  // PRD-FR-059
   it("are never claimed as a pass in the UI", () => {
     const uiRoot = join(ROOT, "src", "ui");
     const claims = /已通过\s*(CreepJS|BrowserLeaks)|passed\s+(CreepJS|BrowserLeaks)/i;

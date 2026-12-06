@@ -90,6 +90,7 @@ fn invoke_from(
     }
 }
 
+// PRD-FR-064
 #[test]
 fn authorized_commands_create_list_and_report_runtime_state() {
     let directory = tempdir().expect("temporary directory");

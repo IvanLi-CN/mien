@@ -182,6 +182,7 @@ describe("ProfileCard runtime controls", () => {
     expect(await screen.findByText("已停止")).toBeInTheDocument();
   });
 
+  // PRD-FR-056
   it("surfaces a stable error code instead of pretending the runtime started", async () => {
     const command = vi.fn(async (name: string) => {
       if (name === "runtime_status") return { state: "stopped", isolation: "unknown" };

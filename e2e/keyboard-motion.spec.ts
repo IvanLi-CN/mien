@@ -7,6 +7,7 @@ import { stubIpc } from "./support";
 // 这三条都只能在真实浏览器里量：jsdom 没有样式计算、没有 Tab 顺序，也没有
 // 媒体查询。
 
+// PRD-NFR-010
 test("每一条主要操作都能用 Tab 到达且焦点可见", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await stubIpc(page);
@@ -49,6 +50,7 @@ test("每一条主要操作都能用 Tab 到达且焦点可见", async ({ page }
   expect(joined).toContain("Mien");
 });
 
+// PRD-FR-057
 test("删除对话框可以完全用键盘完成", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await stubIpc(page);

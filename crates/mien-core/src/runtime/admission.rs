@@ -223,6 +223,8 @@ mod tests {
         assert_eq!(backoff.next_delay(), Some(Duration::from_secs(1)));
     }
 
+    // PRD-FR-029
+    // PRD-NFR-003
     #[test]
     fn admission_rejects_beyond_the_limit_and_frees_on_drop() {
         let gate = RuntimeAdmission::new(2);

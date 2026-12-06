@@ -32,6 +32,7 @@ fn manifest() -> CapabilityManifest {
     CapabilityManifest::pinned().expect("pinned manifest")
 }
 
+// PRD-FR-014
 #[test]
 fn golden_argv_matches_exactly_and_builds_repeatably() {
     let caps = manifest();
@@ -82,6 +83,7 @@ fn golden_argv_matches_exactly_and_builds_repeatably() {
     }
 }
 
+// PRD-FR-010
 #[test]
 fn rejects_each_negative_capability_case_with_stable_error_code() {
     let base = fixtures().remove(0).spec;

@@ -17,6 +17,8 @@ fn tauri_config() -> serde_json::Value {
     serde_json::from_str(&text).expect("tauri.conf.json is valid JSON")
 }
 
+// PRD-NFR-001
+// PRD-FR-032
 #[test]
 fn the_bundle_declares_macos_13_as_the_minimum() {
     let config = tauri_config();

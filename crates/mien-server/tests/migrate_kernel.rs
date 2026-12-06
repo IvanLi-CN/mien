@@ -276,6 +276,7 @@ fn a_malformed_version_is_rejected_before_preflight() {
     });
 }
 
+// PRD-FR-053
 /// 迁移到当前版本是空操作：成功返回且版本不变。
 #[test]
 fn migrating_to_the_current_version_is_a_no_op() {

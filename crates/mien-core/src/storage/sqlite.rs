@@ -511,6 +511,7 @@ mod tests {
         }
     }
 
+    // PRD-FR-005
     #[test]
     fn creates_and_copies_isolated_profiles() {
         let (runtime, repository, path) = setup();
@@ -558,6 +559,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(path);
     }
 
+    // PRD-FR-003
     #[test]
     fn copying_fingerprint_preserves_platform_and_generates_a_new_seed() {
         let (runtime, repository, path) = setup();
@@ -625,6 +627,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(path);
     }
 
+    // PRD-FR-006
+    // PRD-NFR-007
     #[test]
     fn migration_runner_is_idempotent_and_database_is_consistent() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -703,6 +707,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(path);
     }
 
+    // PRD-FR-004
     #[test]
     fn lifecycle_moves_and_restores_directory() {
         let (runtime, repository, path) = setup();

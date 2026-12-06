@@ -311,6 +311,7 @@ fn an_unknown_query_parameter_is_rejected() {
     });
 }
 
+// PRD-FR-030
 #[test]
 fn retained_logs_are_returned_newest_last_and_bounded() {
     let (dir, state) = state();

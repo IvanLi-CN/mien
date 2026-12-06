@@ -87,6 +87,7 @@ test("标题编号前缀不影响匹配", () => {
   assert.equal(normalizeTitle("7) 跨系统限制"), "跨系统限制");
 });
 
+// PRD-FR-059
 test("发布说明必须引用事实源以避免两处漂移", () => {
   const notes = readFileSync(join(ROOT, "docs", "RELEASE.md"), "utf8");
   assert.equal(referencesSource(notes), true);

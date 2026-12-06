@@ -53,6 +53,8 @@ fn binding(id: &str, k: OutboundKey, p: u16) -> RuntimeBinding {
         proxy_port: p,
     }
 }
+// PRD-FR-027
+// PRD-FR-065
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_xray_gateway_and_refcounts() {
     let Some(bin) = binary() else { return };
@@ -132,6 +134,7 @@ async fn live_xray_duplicate_tags_and_unknown_remove() {
     assert!(api::remove_inbound(&*api, "unknown:in").is_ok());
     e.stop(Duration::from_secs(1)).await.unwrap()
 }
+// PRD-FR-067
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_xray_crash_then_rebuild_original_api_port() {
     let Some(bin) = binary() else { return };

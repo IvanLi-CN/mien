@@ -174,6 +174,7 @@ async fn create_profile(app: axum::Router, session: &Session) -> String {
 /// 串行锁：环境变量是进程级的，这两个用例不能并行。
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+// PRD-FR-035
 #[test]
 fn the_viewer_is_closed_until_a_base_url_is_configured() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -214,6 +215,7 @@ fn the_viewer_is_closed_until_a_base_url_is_configured() {
     });
 }
 
+// PRD-FR-035
 #[test]
 fn a_viewer_link_is_single_use_and_stored_only_as_a_hash() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());

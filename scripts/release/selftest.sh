@@ -105,6 +105,7 @@ grep -q 'Signature=adhoc' "$root/out/latest.json" && {
   exit 1
 }
 
+# PRD-ACC-010
 # 下面三行 `PASS` 是 `evidence-from-tests.mjs --shell-results` 的输入：
 # 每条对应 `PKG-001` 的一项判据，只有真的走到这里才会被写成 `pass`。
 echo 'PASS 清单覆盖每个可执行文件，未分类即阻断'

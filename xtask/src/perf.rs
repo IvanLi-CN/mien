@@ -174,6 +174,7 @@ fn percentile_95(samples: &mut [Duration]) -> Duration {
 mod tests {
     use super::*;
 
+    // PRD-NFR-002
     #[test]
     fn percentile_takes_the_upper_rank() {
         let mut samples = vec![

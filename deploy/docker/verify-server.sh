@@ -743,6 +743,7 @@ fi
 # 名字刻意不带 `end_to_end`：数据卷在重启后保留由 `check` 阶段的
 # `restart_container_retains_data_without_orphans` 证明，两者合起来才完整。
 if [ "$FAILURES" -eq 0 ]; then
+  # PRD-ACC-002
   pass 'prd_acc_002_docker_first_run_before_restart'
 fi
 

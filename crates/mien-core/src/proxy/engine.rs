@@ -826,6 +826,8 @@ mod tests {
             proxy_port: 40000,
         }
     }
+    // PRD-FR-026
+    // PRD-FR-067
     /// 引擎重建窗口：每轮消耗一格，耗尽后返回 `PROXY_ENGINE_CRASHED`，不无限重启。
     #[test]
     fn rebuild_window_is_bounded() {
@@ -845,6 +847,7 @@ mod tests {
         assert_eq!(controller.state(), EngineState::Failed);
     }
 
+    // PRD-FR-021
     /// 引擎崩溃时绑定仍在：只有代理档案失败关闭，直连运行时没有引擎依赖。
     #[test]
     fn crash_fails_closed_and_keeps_bindings_for_replay() {
@@ -861,6 +864,7 @@ mod tests {
         assert_eq!(controller.ref_count(&spec.key), 1);
     }
 
+    // PRD-FR-066
     /// 重建成功后按原 key 恢复引用计数，不产生重复出站。
     #[test]
     fn replay_restores_the_shared_outbound_once() {
@@ -882,6 +886,8 @@ mod tests {
             .block_on(future)
     }
 
+    // PRD-FR-027
+    // PRD-FR-065
     #[test]
     fn refcounts_share_and_remove_last() {
         let (a, c, s) = setup();
@@ -901,6 +907,7 @@ mod tests {
         assert!(c.release("a").unwrap());
         assert!(!c.release("a").unwrap())
     }
+    // PRD-FR-062
     /// `ENGINE-006`：凭据只在配置文件里，argv 只有 `run` 和配置路径。
     ///
     /// 把凭据当 argv 传给引擎会让它们出现在 `ps` 和审计日志里；这里钉住

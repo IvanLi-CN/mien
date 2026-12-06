@@ -187,6 +187,7 @@ async fn create_with_session(
         .await
 }
 
+// PRD-FR-038
 #[test]
 fn create_use_revoke_and_fail_closed() {
     let (_dir, state) = state();

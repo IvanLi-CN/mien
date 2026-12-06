@@ -642,6 +642,7 @@ mod tests {
         }
     }
 
+    // PRD-FR-052
     #[test]
     fn the_same_version_is_admitted_with_no_diff() {
         let current = CapabilityProfile::from_kernel(&pinned());
@@ -651,6 +652,7 @@ mod tests {
         assert_eq!(current.label, "fingerprint-chromium 148.0.7778.215");
     }
 
+    // PRD-FR-051
     #[test]
     fn added_capabilities_are_listed_and_admitted() {
         let current = CapabilityProfile::from_kernel(&pinned());
@@ -699,6 +701,7 @@ mod tests {
         );
     }
 
+    // PRD-FR-053
     #[test]
     fn a_removed_flag_or_stricter_value_set_is_refused() {
         let current = CapabilityProfile::from_kernel(&pinned());

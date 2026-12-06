@@ -142,6 +142,45 @@ export function isTestEvidence(relative, readFile = null) {
   return false;
 }
 
+/**
+ * 被指名的测试是否声明了这条需求。
+ *
+ * 第三层错配（测试存在、名字对，但不守这条需求）无法靠读名字发现：`PRD-FR-021`
+ * 指向的 `gateway.rs` 里全是回环 bootstrap 的测试，名字与文件都对。让测试自己
+ * 在紧邻的注解里写明它服务哪条需求，映射就从"事后猜"变成"作者声明 + 机器核对"。
+ *
+ * 只认紧邻的定义注解块（Rust 的 `#[..]`/`///`/`//`、JS/TS 的 `//`、shell 的 `#`），
+ * 不认文件里别处偶然出现的 ID——那会给出假通过。
+ */
+export function declaresRequirement(relative, symbol, id, readFile) {
+  let text;
+  try {
+    text = readFile(relative);
+  } catch {
+    return false;
+  }
+  const lines = text.split("\n");
+  const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = /\.rs$/.test(relative)
+    ? new RegExp(`fn\\s+${escaped}\\b`)
+    : /\.sh$/.test(relative)
+      ? new RegExp(`(?:pass\\s+['"]?${escaped}['"]?\\s*$|PASS\\s+${escaped})`)
+      : new RegExp(`["'\`]${escaped}["'\`]`);
+  const blocker = /\.sh$/.test(relative)
+    ? /^\s*#/
+    : /\.(mjs|cjs|js|ts|tsx)$/.test(relative)
+      ? /^\s*(\/\/|\/\*|\*)/
+      : /^\s*(#\[[^\]]*\]|\/\/\/?|#!)/;
+  const index = lines.findIndex((line) => pattern.test(line));
+  if (index < 0) return false;
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    const line = lines[cursor];
+    if (!blocker.test(line)) break;
+    if (line.includes(id)) return true;
+  }
+  return false;
+}
+
 /** 校验台账；返回 `{ errors, counts }`。 */
 export function audit(
   prd,
@@ -177,6 +216,18 @@ export function audit(
         }
         if (entry.symbol && !symbolExists(entry.path, entry.symbol, readEvidence)) {
           errors.push(`${row.id}: ${entry.path} has no test named ${entry.symbol}`);
+          continue;
+        }
+        // 被指名的测试必须自己在注解里声明这条需求；否则这条引用只是台账里的
+        // 断言，没有第二个人能核。
+        if (
+          entry.symbol &&
+          fileExists(entry.path) &&
+          !declaresRequirement(entry.path, entry.symbol, row.id, readEvidence)
+        ) {
+          errors.push(
+            `${row.id}: ${entry.path}::${entry.symbol} does not declare ${row.id} in its annotation block`,
+          );
         }
       }
       // `done` 必须指名至少一个测试；只写文件路径无法证明是哪条断言在守这条需求。

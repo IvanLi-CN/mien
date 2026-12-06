@@ -151,6 +151,8 @@ fn unset_kernel_env_reports_explicit_skip() {
     );
 }
 
+// PRD-ACC-005
+// PRD-FR-037
 /// 三种模式各启动一次：argv 差异、响应字段、事件 `ua_scope` 范围。
 ///
 /// 断言的都字段与 argv，与平台无关。把宿主的沙箱声明为 `none` 后，这条用例
@@ -310,6 +312,7 @@ async fn three_modes_launch_with_explicit_guarantees() {
     }
 }
 
+// PRD-FR-068
 /// `pseudo_headful` 在 `headless_chrome_ua_patch=false` 的临时清单下必须拒绝启动。
 #[tokio::test]
 async fn pseudo_headful_is_refused_without_the_ua_patch_capability() {
@@ -363,6 +366,7 @@ async fn pseudo_headful_is_refused_without_the_ua_patch_capability() {
     );
 }
 
+// PRD-FR-036
 /// `reduced_assurance` 真值表：18 个 (mode, direct, isolation) 组合全量枚举。
 #[test]
 fn reduced_assurance_truth_table() {

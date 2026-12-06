@@ -85,6 +85,7 @@ fn status(value: &str) -> Enforcement {
     }
 }
 
+// PRD-FR-008
 #[test]
 fn fresh_specs_never_repeat_a_seed_within_one_process() {
     let manifest = load_pinned_manifest().expect("pinned manifest");
@@ -231,6 +232,7 @@ fn zero_seed_is_rejected_as_fingerprint_invalid() {
     );
 }
 
+// PRD-FR-011
 #[test]
 fn repeated_launches_of_one_profile_produce_byte_identical_argv() {
     let manifest = load_pinned_manifest().expect("pinned manifest");
@@ -311,6 +313,7 @@ fn duplicate_redraws_the_seed_and_drops_derived_traits() {
     assert_ne!(second.seed, source.seed);
 }
 
+// PRD-FR-003
 /// The production copy path must satisfy the same invariant as
 /// [`FingerprintSpec::duplicate`], including the derived-trait reset.
 #[test]
@@ -389,6 +392,8 @@ fn repository_copy_regenerates_the_seed_for_both_copy_modes() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+// PRD-ACC-003
+// PRD-FR-011
 #[test]
 fn golden_consistency_fixture_matches_all_three_launches() {
     let golden: ConsistencyGolden =

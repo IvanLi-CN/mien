@@ -80,6 +80,8 @@ fn copy_tree(source: &Path, target: &Path) {
     }
 }
 
+// PRD-NFR-009
+// PRD-FR-049
 #[test]
 fn a_backup_restores_both_the_profiles_and_the_decryptable_credentials() {
     let (_guard, root) = state();
