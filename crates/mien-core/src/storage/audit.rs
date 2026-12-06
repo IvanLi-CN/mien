@@ -33,7 +33,9 @@ pub struct AuditCursor {
 }
 
 /// 一行审计事件；`metadata` 已解析，损坏的历史行退化为空对象。
-#[derive(Debug, Clone)]
+///
+/// `Serialize` 是桌面端需要的：`audit_events` 命令把它整行返回给前端。
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct AuditRow {
     pub id: String,
     pub actor: String,

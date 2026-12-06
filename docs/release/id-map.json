@@ -609,5 +609,14 @@
  ],
  "KERNEL-004": [
   "every_fingerprint_field_is_collectable"
+ ],
+ "PERF-001": [
+  "percentile_takes_the_upper_rank"
+ ],
+ "PKG-002": [
+  "quarantine_attribute_present",
+  "dmg_contains_the_app",
+  "gatekeeper_refuses_quarantined_adhoc_app",
+  "release_notes_explain_checksum_and_manual_release"
  ]
 }

@@ -11,6 +11,7 @@ mod deny_exceptions;
 mod fixtures;
 mod licenses;
 mod migrate;
+mod perf;
 mod release_gate;
 
 use std::path::{Path, PathBuf};
@@ -32,6 +33,14 @@ enum Command {
         /// Skip the macOS-only desktop host (src-tauri) build and checks.
         #[arg(long)]
         skip_host: bool,
+    },
+    /// `PERF-001`：测量桌面宿主的冷启动 p95，预算 3 秒。
+    ///
+    /// 真的启动 release 二进制并等窗口出现；只在 macOS 上可用。
+    DesktopColdStart {
+        /// 采样次数；第一轮作为预热不计入 p95。
+        #[arg(long, default_value_t = 5)]
+        samples: usize,
     },
     /// 构建可分发的桌面宿主：先产出前端 `dist/`，再带 `bundle` 编译。
     ///
@@ -83,6 +92,7 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or_else(repo_root)?;
     match Cli::parse().command {
         Command::DesktopBuild => check::desktop_build(&root),
+        Command::DesktopColdStart { samples } => perf::run(&root, samples),
         Command::Check { skip_host } => check::run(&root, skip_host),
         Command::Migrate { database } => migrate::run(&root, database.as_deref()),
         Command::Contracts => contracts::run(&root),
