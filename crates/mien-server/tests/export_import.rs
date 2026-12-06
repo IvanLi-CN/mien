@@ -822,6 +822,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogSink {
     }
 }
 
+// PRD-FR-045
 #[test]
 fn plain_export_matches_the_schema_and_redacts_proxies() {
     let (dir, state) = state();
@@ -1227,6 +1228,8 @@ fn passphrase_presence_must_match_the_format() {
     });
 }
 
+// PRD-FR-046
+// PRD-ACC-007
 #[test]
 fn encrypted_round_trip_preserves_the_fingerprint() {
     let (_dir, state) = state();
@@ -1402,6 +1405,7 @@ fn wrong_passphrase_reports_only_the_field() {
     });
 }
 
+// PRD-FR-047
 #[test]
 fn validate_is_a_zero_write_dry_run() {
     let (dir, state) = state();
@@ -1452,6 +1456,7 @@ fn validate_is_a_zero_write_dry_run() {
     });
 }
 
+// PRD-FR-048
 #[test]
 fn abort_conflicts_before_writing_and_new_id_keeps_the_source() {
     let (dir, state) = state();
@@ -1526,6 +1531,8 @@ fn abort_conflicts_before_writing_and_new_id_keeps_the_source() {
     });
 }
 
+// PRD-FR-006
+// PRD-ACC-007
 #[test]
 fn a_failure_in_a_later_item_rolls_back_every_row_and_directory() {
     let (dir, state) = state();
@@ -1704,6 +1711,7 @@ fn startup_reconciliation_removes_only_uncommitted_import_directories() {
     });
 }
 
+// PRD-FR-047
 /// 容器头是攻击者可控输入，KDF 参数必须在**任何派生工作之前**被上限拒绝；
 /// 否则一次导入请求就能让服务端分配 GiB 级内存（无需认证即可触发的 DoS）。
 #[test]
@@ -1788,6 +1796,8 @@ fn an_oversized_kdf_header_is_rejected_before_any_key_derivation() {
     });
 }
 
+// PRD-FR-046
+// PRD-NFR-006
 #[test]
 fn passphrase_never_reaches_logs_audits_or_events() {
     static INIT: Once = Once::new();

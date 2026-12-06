@@ -111,6 +111,10 @@ fn unset_kernel_env_reports_explicit_skip() {
     assert_eq!(kernel_from(None).unwrap_err(), SKIP_MESSAGE);
 }
 
+// PRD-ACC-006
+// PRD-NFR-004
+// PRD-NFR-002
+// PRD-FR-025
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_kernel_lifecycle_crash_and_hundred_cycles() {

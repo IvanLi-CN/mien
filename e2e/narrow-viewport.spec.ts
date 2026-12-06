@@ -18,6 +18,7 @@ async function horizontalOverflow(page: Page) {
 
 test.use({ viewport: VIEWPORT });
 
+// PRD-FR-058
 test("核心管理动作在 390px 下可完成且不横向滚动", async ({ page }) => {
   await stubIpc(page);
   await page.goto("/profiles");

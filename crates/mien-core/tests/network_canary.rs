@@ -878,6 +878,9 @@ fn dns_stub_answers_canary_names_and_denies_the_rest() {
     );
 }
 
+// PRD-ACC-004
+// PRD-FR-023
+// PRD-FR-019
 /// 在真实内核上测量 DNS canary、WebRTC 候选、IPv6 出口与 DoH 状态，并与声明对账。
 ///
 /// 断言的是「观测与声明一致」，不是某个平台的固定结果：没有公网 IPv6 的主机

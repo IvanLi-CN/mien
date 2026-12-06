@@ -162,6 +162,7 @@ fn master_key_file_requires_0600_and_reads_hex() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+// PRD-FR-061
 #[test]
 fn create_get_and_roundtrip_through_storage() {
     let (root, repository) = setup();
@@ -334,6 +335,7 @@ fn delete_removes_row_and_reports_missing_afterwards() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+// PRD-FR-061
 #[test]
 fn invalid_kind_and_secret_options_are_rejected() {
     let (root, repository) = setup();
@@ -382,6 +384,7 @@ fn invalid_kind_and_secret_options_are_rejected() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+// PRD-FR-017
 #[test]
 fn credentials_never_appear_in_database_bytes() {
     let (root, repository) = setup();

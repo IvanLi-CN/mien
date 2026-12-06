@@ -20,6 +20,7 @@ const SURFACES = [
 ] as const;
 
 for (const surface of SURFACES) {
+  // PRD-NFR-010
   test(`${surface.name} passes an axe scan`, async ({ page }) => {
     await stubIpc(page);
     await page.goto(surface.path);

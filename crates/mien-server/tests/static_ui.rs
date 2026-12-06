@@ -198,6 +198,7 @@ fn assert_security_headers(response: &Response) {
     assert_eq!(header_value(response, header::X_FRAME_OPTIONS), "DENY");
 }
 
+// PRD-FR-033
 #[test]
 fn index_is_served_as_html_with_a_strict_csp() {
     let web = web_dist();

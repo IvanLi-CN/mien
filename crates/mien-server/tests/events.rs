@@ -512,6 +512,7 @@ fn ticket_bound_to_a_revoked_session_is_rejected() {
 // after 边界
 // ---------------------------------------------------------------------------
 
+// PRD-FR-039
 #[test]
 fn after_boundaries_and_replay_semantics() {
     let (_dir, state) = state_with(EventRuntime::default());

@@ -205,6 +205,7 @@ impl std::error::Error for CoreError {}
 mod tests {
     use super::*;
 
+    // PRD-NFR-007
     /// `docs/ERROR-CODES.md` is the contract: the enum and the document must
     /// list exactly the same codes, with no additions and no omissions.
     #[test]
@@ -229,6 +230,7 @@ mod tests {
         assert_eq!(ErrorCode::ALL.len(), implemented.len());
     }
 
+    // PRD-FR-043
     #[test]
     fn every_code_round_trips_and_display_is_the_code() {
         for code in ErrorCode::ALL {

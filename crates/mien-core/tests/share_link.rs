@@ -133,6 +133,7 @@ fn fixture_table_matches_the_parser() {
     }
 }
 
+// PRD-FR-060
 #[test]
 fn every_supported_protocol_has_accepted_and_missing_field_cases() {
     let cases = fixture().cases;

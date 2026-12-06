@@ -129,6 +129,7 @@ mod tests {
         assert_eq!(c["outbounds"][0]["tag"], "block");
         assert!(verify_bootstrap_config(&c).is_ok())
     }
+    // PRD-FR-018
     #[test]
     fn allocated_config_is_fixed_loopback() {
         let c = config_with_api_port(12345).unwrap();

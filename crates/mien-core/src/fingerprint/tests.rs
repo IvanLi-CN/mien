@@ -35,6 +35,7 @@ fn manifest() -> CapabilityManifest {
     CapabilityManifest::pinned().expect("pinned manifest")
 }
 
+// PRD-FR-007
 #[test]
 fn validates_verified_spec_and_keeps_derived_traits_separate() {
     let spec = valid_spec();
@@ -43,6 +44,7 @@ fn validates_verified_spec_and_keeps_derived_traits_separate() {
     assert_ne!(validated.derived, derive_traits(spec.seed.wrapping_add(1)));
 }
 
+// PRD-FR-013
 #[test]
 fn rejects_schema_version_with_stable_code() {
     let mut spec = valid_spec();
@@ -51,6 +53,7 @@ fn rejects_schema_version_with_stable_code() {
     assert_eq!(error.code(), ErrorCode::FingerprintInvalid);
 }
 
+// PRD-FR-012
 #[test]
 fn rejects_unverified_manifest_values() {
     for mutation in 0_u8..4 {
@@ -82,6 +85,7 @@ fn rejects_unverified_manifest_values() {
     );
 }
 
+// PRD-FR-010
 #[test]
 fn rejects_unsafe_network_settings_with_stable_codes() {
     let mut spec = valid_spec();
@@ -240,6 +244,7 @@ fn rejects_unknown_credentials_and_missing_window() {
     );
 }
 
+// PRD-FR-008
 #[test]
 fn generated_seed_is_cryptographically_sourced_and_nonzero() {
     assert_ne!(super::spec::generate_seed().expect("system CSPRNG"), 0);

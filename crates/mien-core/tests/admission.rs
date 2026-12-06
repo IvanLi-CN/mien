@@ -92,6 +92,8 @@ fn gate(limit: usize) -> Arc<RuntimeAdmission> {
     RuntimeAdmission::new(limit)
 }
 
+// PRD-ACC-009
+// PRD-FR-029
 #[test]
 fn the_default_gate_admits_ten_and_refuses_the_eleventh() {
     let gate = gate(mien_core::runtime::DEFAULT_MAX_CONCURRENT_RUNTIMES);

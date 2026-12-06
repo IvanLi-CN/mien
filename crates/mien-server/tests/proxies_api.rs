@@ -271,6 +271,8 @@ async fn create(app: axum::Router, session: &Session, body: Value) -> Value {
     serde_json::from_str(&text).expect("proxy view")
 }
 
+// PRD-FR-063
+// PRD-FR-017
 #[test]
 fn crud_round_trip_returns_only_redacted_views() {
     let (_dir, state) = state();
@@ -459,6 +461,7 @@ fn xray() -> Option<std::path::PathBuf> {
     }
 }
 
+// PRD-FR-022
 #[test]
 fn check_reports_a_classified_failure_and_keeps_the_engine_alive() {
     let Some(_xray) = xray() else { return };

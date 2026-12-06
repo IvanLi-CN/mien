@@ -417,6 +417,7 @@ mod tests {
             .collect()
     }
 
+    // PRD-FR-019
     #[test]
     fn network_classify_dns_reports_a_local_target_lookup() {
         let targets = names(&["login.example.test"]);

@@ -260,6 +260,7 @@ mod tests {
         }
     }
 
+    // PRD-FR-050
     #[test]
     fn an_unregistered_kernel_is_refused() {
         let (_guard, pool, runtime) = temp_db();
@@ -285,6 +286,7 @@ mod tests {
         );
     }
 
+    // PRD-FR-050
     #[test]
     fn a_swapped_binary_is_refused() {
         let (_guard, pool, runtime) = temp_db();
@@ -314,6 +316,7 @@ mod tests {
         assert!(format!("{error}").contains("no install record"), "{error}");
     }
 
+    // PRD-FR-054
     #[test]
     fn only_one_version_is_active_per_platform() {
         let (_guard, pool, runtime) = temp_db();
@@ -357,6 +360,7 @@ mod tests {
         );
     }
 
+    // PRD-FR-054
     #[test]
     fn reactivating_an_older_version_moves_the_active_slot() {
         let (_guard, pool, runtime) = temp_db();

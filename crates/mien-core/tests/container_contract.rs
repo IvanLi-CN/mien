@@ -20,6 +20,9 @@ fn read(relative: &str) -> String {
         .unwrap_or_else(|error| panic!("read {relative}: {error}"))
 }
 
+// PRD-NFR-001
+// PRD-NFR-005
+// PRD-FR-033
 #[test]
 fn the_runtime_stage_switches_to_a_non_root_user() {
     let dockerfile = read("deploy/docker/Dockerfile.server");
@@ -39,6 +42,7 @@ fn the_runtime_stage_switches_to_a_non_root_user() {
     );
 }
 
+// PRD-FR-034
 #[test]
 fn the_entrypoint_makes_the_x11_socket_directory_usable() {
     let entrypoint = read("deploy/docker/entrypoint.sh");

@@ -63,6 +63,7 @@ fn json<T: serde::Serialize>(value: &T) -> serde_json::Value {
     serde_json::to_value(value).expect("serialize command result")
 }
 
+// PRD-ACC-001
 #[test]
 fn create_start_status_stop_start_through_the_command_layer() {
     let Some(binary) = kernel() else {
@@ -246,6 +247,7 @@ fn create_start_status_stop_start_through_the_command_layer() {
     });
 }
 
+// PRD-FR-031
 /// PRD-ACC-001 的"访问探针页"：开启自动化 API 后，运行中的内核必须暴露
 /// 可用的 CDP 端口。这里验证端口真的在服务并能报出浏览器版本，而不是只看
 /// `cdpPort` 字段非空——一个写进状态却不监听任何端口的数字没有意义。

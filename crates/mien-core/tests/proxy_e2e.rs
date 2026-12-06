@@ -848,26 +848,35 @@ async fn wait_for_log(server: &ServerProcess, needles: &[&str], engine_logs: &[S
     }
 }
 
+// PRD-FR-016
+// PRD-ACC-004
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn vless_traffic_traverses_shared_engine() {
     proxied_traffic_traverses_shared_engine("vless-tcp").await;
 }
 
+// PRD-ACC-004
+// PRD-FR-016
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn vmess_traffic_traverses_shared_engine() {
     proxied_traffic_traverses_shared_engine("vmess-tcp").await;
 }
 
+// PRD-FR-016
+// PRD-ACC-004
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shadowsocks_traffic_traverses_shared_engine() {
     proxied_traffic_traverses_shared_engine("shadowsocks-tcp").await;
 }
 
+// PRD-ACC-004
+// PRD-FR-016
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trojan_traffic_traverses_shared_engine() {
     proxied_traffic_traverses_shared_engine("trojan-tcp").await;
 }
 
+// PRD-FR-018
 /// `PROXY-001` 的 HTTP 正路径：正确凭据穿过共享引擎到达源站。
 ///
 /// 这条曾经记作已知缺陷（受控节点以 `failed to read http request > EOF` 结束）。
@@ -959,6 +968,7 @@ async fn wrong_credentials_never_reach_origin() {
     }
 }
 
+// PRD-FR-021
 /// With the node gone, the same request must fail and the origin must stay silent,
 /// so the earlier success depended on the authenticated tunnel and the server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1003,6 +1013,7 @@ async fn dead_node_never_reaches_origin() {
     }
 }
 
+// PRD-ACC-008
 /// PRD-FR-063：协议引擎的管理 API 只绑定回环，局域网地址不可达。
 ///
 /// 配置里写 `127.0.0.1` 只是声明；这里真的把引擎拉起来，再用本机的非回环

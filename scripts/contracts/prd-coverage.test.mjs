@@ -161,3 +161,35 @@ test("Markdown 永远不算可执行证据", () => {
   assert.equal(isExecutableEvidence("docs/BACKUP-RESTORE.md"), false);
   assert.equal(isExecutableEvidence("crates/x/tests/a.rs"), true);
 });
+
+test("被指名的测试不声明这条需求时被拒绝", () => {
+  const row = `${ledger}\n| PRD-FR-002 | done | \`crates/x/tests/a.rs::guarded\` | — |\n`;
+  const { errors } = audit(prd, row, allExist, () => "fn guarded() {}");
+  assert.ok(
+    errors.some((error) => error.includes("does not declare PRD-FR-002")),
+    errors.join("; "),
+  );
+});
+
+test("测试在紧邻注解里声明需求时通过", () => {
+  const row = `${ledger}\n| PRD-FR-002 | done | \`crates/x/tests/a.rs::guarded\` | — |\n`;
+  const source = "// PRD-FR-002：这条断言守的就是它。\n#[test]\nfn guarded() {}";
+  const { errors } = audit(prd, row, allExist, () => source);
+  assert.deepEqual(
+    errors.filter((error) => error.includes("does not declare")),
+    [],
+    errors.join("; "),
+  );
+});
+
+test("ID 只出现在文件别处不算声明", () => {
+  // 这条是规则的要害：只要文件里出现过该 ID 就放行的话，指向任何同文件的测试
+  // 都能通过——那正是第三层错配原来的样子。
+  const row = `${ledger}\n| PRD-FR-002 | done | \`crates/x/tests/a.rs::guarded\` | — |\n`;
+  const source = "// 见 PRD-FR-002 的说明。\n\nfn guarded() {}";
+  const { errors } = audit(prd, row, allExist, () => source);
+  assert.ok(
+    errors.some((error) => error.includes("does not declare PRD-FR-002")),
+    errors.join("; "),
+  );
+});

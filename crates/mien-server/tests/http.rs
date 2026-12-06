@@ -87,6 +87,7 @@ fn assert_security_headers(response: &Response) {
     );
 }
 
+// PRD-FR-042
 #[test]
 fn healthz_is_200_without_any_dependency() {
     let dir = TempDir::new().expect("temp dir");
@@ -118,6 +119,7 @@ fn healthz_stays_200_after_the_database_file_disappears() {
     );
 }
 
+// PRD-FR-042
 #[test]
 fn readyz_is_200_when_database_and_kernel_are_available() {
     let (_dir, state, _pool) = migrated_root();
@@ -139,6 +141,7 @@ fn readyz_is_200_when_database_and_kernel_are_available() {
     );
 }
 
+// PRD-NFR-008
 #[test]
 fn readyz_is_503_when_the_database_file_is_gone() {
     let (dir, state, pool) = migrated_root();
@@ -168,6 +171,7 @@ fn readyz_is_503_without_an_open_database_but_reports_kernel_state() {
     assert_eq!(body["checks"]["kernel"]["ok"], true);
 }
 
+// PRD-FR-039
 #[test]
 fn discovery_reports_version_and_deprecation_window() {
     let (_dir, state, _pool) = migrated_root();
@@ -211,6 +215,7 @@ fn unknown_api_version_is_404_with_the_error_envelope() {
     );
 }
 
+// PRD-FR-043
 #[test]
 fn unknown_routes_use_the_same_envelope_and_headers() {
     let (_dir, state, _pool) = migrated_root();

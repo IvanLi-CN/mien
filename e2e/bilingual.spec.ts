@@ -97,6 +97,7 @@ test("中文标签没有被强制大写或被截断", async ({ page }) => {
   ).toEqual([]);
 });
 
+// PRD-FR-055
 test("档案语言与时区不跟随界面语言", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await stubIpc(page);

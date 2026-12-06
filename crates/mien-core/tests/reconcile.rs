@@ -129,6 +129,8 @@ fn unset_kernel_env_reports_explicit_skip() {
     assert!(kernel().is_none() || std::env::var_os("MIEN_KERNEL_BIN").is_some());
 }
 
+// PRD-FR-028
+// PRD-NFR-004
 /// 三个残留：可归属的重复内核、命令行不匹配的外来进程、已退出进程。
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -218,6 +220,7 @@ async fn reconcile_kills_only_attributable_leftovers() {
     let _ = child.wait();
 }
 
+// PRD-FR-026
 /// 内核以非零退出后按 1s/2s/4s/8s 重启；窗口耗尽写 `failed`。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bounded_restart_escalates_then_fails() {
@@ -361,6 +364,8 @@ async fn failed_runtime_restarts_after_explicit_retry() {
     wait_for(|| !process_group_alive(again.pgid.expect("pgid"))).await;
 }
 
+// PRD-FR-028
+// PRD-ACC-006
 /// 真实内核 + `StartProfile`：崩溃重启后仍能正常停止，无残留进程组。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_kernel_reconciles_after_control_plane_restart() {

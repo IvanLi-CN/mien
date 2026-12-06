@@ -275,6 +275,7 @@ async fn create_profile(app: axum::Router, session: &Session, name: &str) -> Val
 // CRUD 全链路
 // ---------------------------------------------------------------------------
 
+// PRD-FR-001
 #[test]
 fn crud_covers_create_read_update_duplicate_archive_restore_and_delete() {
     let (_dir, state) = state();
@@ -436,6 +437,7 @@ fn crud_covers_create_read_update_duplicate_archive_restore_and_delete() {
     });
 }
 
+// PRD-FR-004
 #[test]
 fn permanent_delete_of_a_live_profile_is_rejected_with_profile_not_deleted() {
     let (_dir, state) = state();
@@ -472,6 +474,7 @@ fn permanent_delete_of_a_live_profile_is_rejected_with_profile_not_deleted() {
 // 分页
 // ---------------------------------------------------------------------------
 
+// PRD-FR-002
 #[test]
 fn cursor_pagination_has_no_duplicates_and_no_gaps() {
     let (_dir, state) = state();
@@ -685,6 +688,7 @@ fn starting_a_soft_deleted_profile_is_409_profile_deleted() {
     });
 }
 
+// PRD-FR-016
 #[test]
 fn starting_a_direct_profile_requires_the_server_direct_egress_switch() {
     let (_dir, state) = state();
@@ -722,6 +726,8 @@ fn starting_a_direct_profile_requires_the_server_direct_egress_switch() {
 // 幂等
 // ---------------------------------------------------------------------------
 
+// PRD-FR-024
+// PRD-FR-040
 #[test]
 fn idempotent_start_does_not_start_twice_and_conflicts_on_a_different_body() {
     let Some(binary) = std::env::var_os("MIEN_KERNEL_BIN").map(std::path::PathBuf::from) else {
@@ -1081,6 +1087,7 @@ fn a_profile_that_never_started_omits_the_runtime_object() {
     });
 }
 
+// PRD-FR-040
 #[test]
 fn runtime_endpoint_reports_stopped_and_unknown_before_any_start() {
     let (_dir, state) = state();
@@ -1324,6 +1331,7 @@ fn real_kernel_start_reports_running_and_stops_cleanly() {
 // 管理操作延迟（PRD-NFR-002）
 // ---------------------------------------------------------------------------
 
+// PRD-ACC-009
 /// `PRD-NFR-002`：管理操作在本地网络下反馈不超过 300 毫秒。
 ///
 /// 测的是单次管理 API 的往返，不是吞吐。本地回环上的 SQLite 读写远低于这个
@@ -1384,6 +1392,7 @@ fn management_operations_answer_within_the_local_network_budget() {
 // 列表首屏性能（PERF-004）
 // ---------------------------------------------------------------------------
 
+// PRD-NFR-003
 /// `PERF-004`：100 个档案时列表首屏不超过 500 毫秒。
 ///
 /// 这条断言对共享 runner 的机器抖动不敏感 —— 一个 100 行的 SQLite 查询即使

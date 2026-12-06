@@ -24,6 +24,7 @@ fn read(relative: &str) -> String {
         .unwrap_or_else(|error| panic!("read {relative}: {error}"))
 }
 
+// PRD-FR-062
 /// 钉住清单必须是 MPL-2.0，且来源 URL 指向那个版本。
 #[test]
 fn the_pinned_engine_manifest_declares_mpl_and_a_versioned_source() {

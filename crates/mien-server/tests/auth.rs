@@ -162,6 +162,7 @@ async fn login(app: axum::Router) -> (String, String, serde_json::Value) {
     (token, csrf, body)
 }
 
+// PRD-FR-038
 #[test]
 fn login_sets_a_hardened_cookie_and_reports_the_first_login_flag() {
     let (_dir, state) = state_with_bootstrap();
@@ -415,6 +416,8 @@ fn a_write_before_the_password_change_is_403_with_the_required_code() {
     });
 }
 
+// PRD-FR-041
+// PRD-NFR-005
 #[test]
 fn a_cookie_write_without_csrf_is_rejected() {
     let (_dir, state) = state_with_bootstrap();
@@ -457,6 +460,7 @@ fn a_cookie_write_without_csrf_is_rejected() {
     });
 }
 
+// PRD-ACC-008
 #[test]
 fn a_cross_origin_cookie_write_is_rejected() {
     let (_dir, state) = state_with_bootstrap();
@@ -493,6 +497,7 @@ fn a_cross_origin_cookie_write_is_rejected() {
     });
 }
 
+// PRD-FR-041
 #[test]
 fn bearer_requests_do_not_need_csrf_but_must_authenticate() {
     let (_dir, state) = state_with_bootstrap();

@@ -60,6 +60,7 @@ hdiutil create -volname "Mien 0.0.0" -srcfolder "$APP" -ov -format UDZO "$DMG" >
 xattr -w com.apple.quarantine "0083;$(printf '%x' "$(date +%s)");Safari;" "$DMG"
 q=$(xattr -p com.apple.quarantine "$DMG" 2>/dev/null || true)
 [ -n "$q" ] || die "the quarantine attribute did not stick to the DMG"
+# PRD-ACC-010
 pass quarantine_attribute_present
 
 # 挂载 DMG 并取回 .app；直接测 .app 才是 Gatekeeper 实际评估的对象。

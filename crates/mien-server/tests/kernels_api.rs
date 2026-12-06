@@ -249,6 +249,7 @@ fn the_list_exposes_manifest_fields_instead_of_a_bare_version() {
     });
 }
 
+// PRD-FR-052
 #[test]
 fn activation_moves_the_default_and_keeps_exactly_one_active() {
     let (_dir, state) = state();

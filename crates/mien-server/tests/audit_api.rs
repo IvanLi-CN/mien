@@ -822,6 +822,7 @@ fn event_types(rows: &[(String, String, String, String)]) -> Vec<&str> {
     rows.iter().map(|row| row.0.as_str()).collect()
 }
 
+// PRD-FR-044
 #[test]
 fn every_lifecycle_endpoint_writes_its_event_with_the_profile_target() {
     let (_dir, state) = state();

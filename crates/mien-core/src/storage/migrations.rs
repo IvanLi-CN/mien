@@ -214,6 +214,7 @@ pub struct SchemaVersion(pub u32);
 mod permission_tests {
     use super::*;
 
+    // PRD-NFR-009
     /// `SECURITY.md` §5.3: the database is readable only by the control-plane
     /// UID. A database created under the default umask must not stay `0644`.
     #[test]
