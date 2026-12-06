@@ -132,3 +132,33 @@
 ## 统计
 
 由 `scripts/contracts/prd-coverage.mjs` 计算，不手写。
+
+## 非功能需求
+
+| ID | status | evidence | gap |
+| --- | --- | --- | --- |
+| PRD-NFR-001 | done | `crates/mien-core/tests/container_contract.rs`, `crates/mien-core/tests/host_bundle.rs`, `src-tauri/tauri.conf.json` | — |
+| PRD-NFR-002 | done | `xtask/src/perf.rs`, `crates/mien-core/tests/runtime_integration.rs`, `crates/mien-server/tests/profiles_api.rs` | — |
+| PRD-NFR-003 | done | `crates/mien-server/tests/profiles_api.rs`, `crates/mien-core/tests/admission.rs` | — |
+| PRD-NFR-004 | done | `crates/mien-core/tests/reconcile.rs`, `crates/mien-core/tests/runtime_integration.rs` | — |
+| PRD-NFR-005 | done | `crates/mien-server/tests/auth.rs`, `crates/mien-core/tests/container_contract.rs`, `crates/mien-server/tests/profiles_api.rs` | — |
+| PRD-NFR-006 | done | `src-tauri/src/commands.rs`, `crates/mien-server/tests/audit_api.rs`, `crates/mien-server/tests/export_import.rs` | — |
+| PRD-NFR-007 | done | `crates/mien-core/tests/backup_restore.rs`, `docs/contracts/openapi.yaml`, `crates/mien-core/src/error.rs` | — |
+| PRD-NFR-008 | done | `crates/mien-server/tests/audit_api.rs`, `crates/mien-server/tests/http.rs` | — |
+| PRD-NFR-009 | done | `crates/mien-core/tests/backup_restore.rs`, `crates/mien-core/src/storage/sqlite.rs` | — |
+| PRD-NFR-010 | done | `e2e/accessibility.spec.ts`, `e2e/keyboard-motion.spec.ts` | — |
+
+## 验收场景
+
+| ID | status | evidence | gap |
+| --- | --- | --- | --- |
+| PRD-ACC-001 | done | `docs/acceptance/macos.md`, `src-tauri/tests/command_acceptance.rs` | — |
+| PRD-ACC-002 | done | `docs/acceptance/docker.md`, `deploy/docker/verify-server.sh` | — |
+| PRD-ACC-003 | done | `crates/mien-core/tests/fingerprint_consistency.rs` | — |
+| PRD-ACC-004 | done | `crates/mien-core/tests/proxy_e2e.rs`, `crates/mien-core/tests/network_canary.rs` | — |
+| PRD-ACC-005 | done | `crates/mien-core/tests/mode_matrix.rs` | — |
+| PRD-ACC-006 | done | `crates/mien-core/tests/runtime_integration.rs`, `crates/mien-core/tests/reconcile.rs` | — |
+| PRD-ACC-007 | done | `crates/mien-server/tests/export_import.rs` | — |
+| PRD-ACC-008 | done | `crates/mien-server/tests/auth.rs`, `crates/mien-core/tests/container_contract.rs`, `crates/mien-core/tests/proxy_e2e.rs` | — |
+| PRD-ACC-009 | done | `xtask/src/perf.rs`, `crates/mien-server/tests/profiles_api.rs`, `crates/mien-core/tests/admission.rs` | — |
+| PRD-ACC-010 | done | `scripts/release/verify-gatekeeper.sh`, `scripts/release/selftest.sh`, `scripts/release/repro-compare.test.mjs` | — |

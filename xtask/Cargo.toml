@@ -14,3 +14,9 @@ serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
 toml.workspace = true
+
+# `PERF-001` 需要一个真实的窗口就绪信号：直接问 WindowServer，而不是再起一层
+# shell 去间接判断（那样测的是 shell 的启动速度）。只在 macOS 上编译。
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+core-graphics = "0.25"

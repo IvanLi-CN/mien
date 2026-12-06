@@ -1307,10 +1307,10 @@ impl AppState {
         let limit = limit.unwrap_or(200).clamp(1, 1000);
         let profile = self.repository.get(&Self::profile_id(id)).await?;
         let runtime_id = runtime_id(&profile.id.0);
-        let mut lines = match self.supervisor.logs_tail(&runtime_id, limit) {
-            Ok(lines) => lines,
-            Err(_) => Vec::new(),
-        };
+        let mut lines = self
+            .supervisor
+            .logs_tail(&runtime_id, limit)
+            .unwrap_or_default();
         if lines.is_empty() {
             let dir = self
                 .data_root

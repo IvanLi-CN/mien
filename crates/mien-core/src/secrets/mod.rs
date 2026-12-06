@@ -14,6 +14,17 @@ use std::path::Path;
 
 use aes_gcm::aead::{Aead, AeadCore, KeyInit, OsRng, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
+
+/// 把 12 字节切片变成 `Nonce`。
+///
+/// `generic-array` 0.14 的 `GenericArray::from_slice` 被标记为 deprecated（为 1.x
+/// 迁移）。这里显式拷贝到定长数组，长度在调用点已由 `NONCE_LEN` 保证，所以
+/// `try_into` 不会失败。
+fn nonce_array(bytes: &[u8]) -> Nonce<<Aes256Gcm as AeadCore>::NonceSize> {
+    let mut array = [0u8; 12];
+    array.copy_from_slice(bytes);
+    Nonce::from(array)
+}
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::error::CoreError;
@@ -160,7 +171,7 @@ pub fn encrypt_field(
         )
         .map_err(|_| CoreError::Storage)?;
     let mut out = Vec::with_capacity(NONCE_LEN + ciphertext.len());
-    out.extend_from_slice(nonce.as_slice());
+    out.extend_from_slice(&nonce[..]);
     out.extend_from_slice(&ciphertext);
     Ok(out)
 }
@@ -182,7 +193,7 @@ pub fn decrypt_field(
     let aad = aad.to_bytes();
     cipher
         .decrypt(
-            Nonce::from_slice(nonce),
+            &nonce_array(nonce),
             Payload {
                 msg: body,
                 aad: &aad,

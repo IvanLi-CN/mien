@@ -758,6 +758,14 @@ pub mod export {
     use aes_gcm::aead::rand_core::RngCore;
     use aes_gcm::aead::{Aead, AeadCore, KeyInit, OsRng, Payload};
     use aes_gcm::{Aes256Gcm, Nonce};
+
+    /// 与 `secrets::nonce_array` 同义：`GenericArray::from_slice` 在 generic-array
+    /// 0.14 里已 deprecated，显式拷贝到定长数组即可，长度由 `NONCE_LEN` 保证。
+    fn nonce_array(bytes: &[u8]) -> Nonce<<Aes256Gcm as AeadCore>::NonceSize> {
+        let mut array = [0u8; 12];
+        array.copy_from_slice(bytes);
+        Nonce::from(array)
+    }
     use argon2::{Algorithm, Argon2, Params, Version};
     use serde::{Deserialize, Deserializer, Serialize};
     use serde_json::Value;
@@ -1708,7 +1716,7 @@ pub mod export {
         };
         let header = serde_json::to_vec(&header).map_err(|_| CoreError::Storage)?;
         let mut sealed = Vec::with_capacity(NONCE_LEN + ciphertext.len());
-        sealed.extend_from_slice(nonce.as_slice());
+        sealed.extend_from_slice(&nonce[..]);
         sealed.extend_from_slice(&ciphertext);
         Ok(format!(
             "{CONTAINER_PREFIX}.{}.{}",
@@ -1767,7 +1775,7 @@ pub mod export {
         let aad = aad(header.envelope);
         cipher
             .decrypt(
-                Nonce::from_slice(nonce),
+                &nonce_array(nonce),
                 Payload {
                     msg: ciphertext,
                     aad: &aad,
