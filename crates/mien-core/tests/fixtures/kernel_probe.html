@@ -1,0 +1,169 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Mien kernel probe</title>
+<body>kernel probe</body>
+<script>
+(() => {
+  const enc = new TextEncoder();
+  const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  async function sha256(value) {
+    const digest = await crypto.subtle.digest('SHA-256', typeof value === 'string' ? enc.encode(value) : value);
+    return hex(new Uint8Array(digest));
+  }
+
+  function canvasProbe() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64; canvas.height = 64;
+    const ctx = canvas.getContext('2d', {willReadFrequently: true});
+    ctx.fillStyle = '#234567'; ctx.fillRect(0, 0, 64, 64);
+    ctx.fillStyle = '#fedcba'; ctx.font = '17px Arial'; ctx.fillText('Mien fingerprint probe', 3, 29);
+    ctx.globalCompositeOperation = 'screen'; ctx.fillStyle = '#102030'; ctx.fillRect(11, 17, 37, 31);
+    const full = new Uint8Array(ctx.getImageData(0, 0, 64, 64).data.buffer);
+    const sub = ctx.getImageData(11, 17, 37, 31).data;
+    const fullRegion = [];
+    for (let row = 17; row < 48; row += 1) {
+      const start = (row * 64 + 11) * 4;
+      fullRegion.push(...full.slice(start, start + 37 * 4));
+    }
+    return {_full: full, _sub: Array.from(sub), _fullRegion: fullRegion};
+  }
+
+  function webglProbe() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 8; canvas.height = 8;
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return {available: false};
+    const info = {
+      available: true,
+      renderer: gl.getParameter(gl.RENDERER),
+      vendor: gl.getParameter(gl.VENDOR),
+      version: gl.getParameter(gl.VERSION),
+      shadingLanguageVersion: gl.getParameter(gl.SHADING_LANGUAGE_VERSION),
+      readPixels: {},
+    };
+    const fragment = gl.createShader(gl.FRAGMENT_SHADER);
+    gl.shaderSource(fragment, 'precision mediump float; void main(){ gl_FragColor = vec4(0.25, 0.5, 0.75, 1.0); }');
+    gl.compileShader(fragment);
+    const vertex = gl.createShader(gl.VERTEX_SHADER);
+    gl.shaderSource(vertex, 'attribute vec2 position; void main(){ gl_Position = vec4(position, 0.0, 1.0); }');
+    gl.compileShader(vertex);
+    const program = gl.createProgram();
+    gl.attachShader(program, vertex); gl.attachShader(program, fragment);
+    gl.linkProgram(program); gl.useProgram(program);
+    const buffer = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const location = gl.getAttribLocation(program, 'position');
+    gl.enableVertexAttribArray(location);
+    gl.vertexAttribPointer(location, 2, gl.FLOAT, false, 0, 0);
+    gl.viewport(0, 0, 8, 8);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    for (const size of [1, 8]) {
+      try {
+        const pixels = new Uint8Array(size * size * 4);
+        gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        info.readPixels[String(size)] = {ok: true, hashInput: Array.from(pixels), error: gl.getError()};
+      } catch (error) {
+        info.readPixels[String(size)] = {ok: false, error: String(error)};
+      }
+    }
+    // 16 位格式：上游 #102 报告的越界路径。这里只要求「不崩溃」。
+    try {
+      const pixels16 = new Uint16Array(4);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_SHORT, pixels16);
+      info.readPixels.rgba16 = {ok: true, hashInput: Array.from(pixels16), error: gl.getError()};
+    } catch (error) {
+      info.readPixels.rgba16 = {ok: false, error: String(error)};
+    }
+    return info;
+  }
+
+  async function audioProbe() {
+    try {
+      const context = new OfflineAudioContext(1, 4410, 44100);
+      const oscillator = context.createOscillator();
+      const compressor = context.createDynamicsCompressor();
+      oscillator.type = 'triangle'; oscillator.frequency.value = 10000;
+      compressor.threshold.value = -50; compressor.knee.value = 40;
+      compressor.ratio.value = 12; compressor.attack.value = 0; compressor.release.value = 0.25;
+      oscillator.connect(compressor); compressor.connect(context.destination); oscillator.start(0);
+      const rendered = await context.startRendering();
+      const samples = rendered.getChannelData(0);
+      return {available: true, hash: await sha256(new Uint8Array(samples.buffer))};
+    } catch (error) {
+      return {available: false, error: String(error)};
+    }
+  }
+
+  async function rtcProbe() {
+    const candidates = [];
+    let pc;
+    try {
+      pc = new RTCPeerConnection({iceServers: []});
+      pc.createDataChannel('probe');
+      pc.onicecandidate = event => { if (event.candidate) candidates.push(event.candidate.candidate); };
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      return {available: true, candidates};
+    } catch (error) {
+      return {available: false, error: String(error), candidates};
+    } finally {
+      if (pc) pc.close();
+    }
+  }
+
+  window.__mienProbe = async () => {
+    const raw = canvasProbe();
+    const {_full, _sub, _fullRegion, ...canvasRest} = raw;
+    const canvas = {
+      fullHash: await sha256(_full),
+      subRegionHash: await sha256(new Uint8Array(_sub)),
+      fullRegionHash: await sha256(new Uint8Array(_fullRegion)),
+      subRegionMatchesFull:
+        _fullRegion.length === _sub.length && _fullRegion.every((value, index) => value === _sub[index]),
+      ...canvasRest,
+    };
+    const webgl = webglProbe();
+    for (const entry of Object.values(webgl.readPixels || {})) {
+      if (entry.hashInput) {
+        entry.hash = await sha256(new Uint8Array(new Uint8Array(entry.hashInput).buffer));
+      }
+    }
+    if (webgl.readPixels?.['1']?.hashInput && webgl.readPixels?.['8']?.hashInput) {
+      webgl.readbackComparison = {
+        firstPixelMatches: webgl.readPixels['1'].hashInput.every(
+          (value, index) => value === webgl.readPixels['8'].hashInput[index],
+        ),
+      };
+    }
+    const uaCh = navigator.userAgentData
+      ? await navigator.userAgentData.getHighEntropyValues([
+          'architecture', 'bitness', 'brands', 'fullVersionList',
+          'mobile', 'model', 'platform', 'platformVersion', 'wow64',
+        ])
+      : null;
+    return {
+      collectedAt: new Date().toISOString(),
+      userAgent: navigator.userAgent,
+      uaCh,
+      webdriver: navigator.webdriver,
+      platform: navigator.platform,
+      language: navigator.language,
+      languages: navigator.languages,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      timezoneOffsetMinutes: new Date().getTimezoneOffset(),
+      hardwareConcurrency: navigator.hardwareConcurrency,
+      deviceMemory: navigator.deviceMemory ?? null,
+      screen: {
+        width: screen.width, height: screen.height,
+        availWidth: screen.availWidth, availHeight: screen.availHeight,
+        colorDepth: screen.colorDepth, pixelDepth: screen.pixelDepth,
+      },
+      canvas,
+      webgl,
+      audio: await audioProbe(),
+      rtc: await rtcProbe(),
+    };
+  };
+})();
+</script>

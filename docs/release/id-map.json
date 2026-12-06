@@ -600,5 +600,14 @@
   "reality_requires_server_name_and_short_id",
   "ws_and_grpc_transports_are_named_in_stream_settings",
   "vless_traffic_traverses_shared_engine"
+ ],
+ "KERNEL-002": [
+  "canvas_and_webgl_readback_survive_and_report_their_difference"
+ ],
+ "KERNEL-003": [
+  "loading_local_pages_repeatedly_keeps_the_renderer_alive"
+ ],
+ "KERNEL-004": [
+  "every_fingerprint_field_is_collectable"
  ]
 }
