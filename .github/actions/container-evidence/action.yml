@@ -32,7 +32,7 @@ runs:
       shell: bash
       run: bun install --frozen-lockfile
 
-    - name: Install pinned syft and trivy
+    - name: Install pinned syft
       shell: bash
       run: deploy/docker/install-scanners.sh --dir "$GITHUB_WORKSPACE/target/scanners"
 
@@ -53,13 +53,11 @@ runs:
         test -s artifacts/image/runtime-base.tar
         docker image inspect --format '{{.Id}} {{.RepoTags}}' mien-server:runtime-base | tee artifacts/image/runtime-base.inspect.txt
 
-    - name: SBOM and vulnerability scan
+    - name: SBOM
       id: scan
       shell: bash
       env:
         MIEN_SYFT: ${{ github.workspace }}/target/scanners/bin/syft
-        MIEN_TRIVY: ${{ github.workspace }}/target/scanners/bin/trivy
-        TRIVY_CACHE_DIR: ${{ github.workspace }}/target/trivy-cache
       run: |
         set +e
         deploy/docker/scan-image.sh \

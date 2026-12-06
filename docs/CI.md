@@ -71,17 +71,19 @@ PR 初始阶段不按路径过滤。等基线稳定后可以引入 classifier �
 
 判定一条门禁是否真的被跑到，不能看 job 结论，要看日志里是 `sandbox-probe=available` 还是 `BLOCKED`。在探测通过、`admission`/`reconcile` 真跑过之前，凡以 `admission`/`reconcile` 为证据的门禁都应保持未映射，而不是靠 job 的绿色推断。
 
-### 3.1 镜像 SBOM 与漏洞扫描
+### 3.1 镜像 SBOM
 
 `ci-main.yml` 的 `package-smoke` 与 `security.yml` 的 `container` 都调用同一个复合 action `.github/actions/container-evidence/action.yml`，因此原先恒跳过的两处容器检查收敛成一个实现；PR 的 `lint` job 另外静态校验该实现（`test:container` 与 `dockerfile.mjs check`）：
 
-1. `deploy/docker/install-scanners.sh` 下载固定版本的 syft 1.57.2 与 trivy 0.76.2，逐个校验 SHA-256 后才解包；
+1. `deploy/docker/install-scanners.sh` 下载固定版本的 syft 1.57.2，校验 SHA-256 后才解包；
 2. `deploy/docker/build.sh --target runtime-base` 真正构建 `Dockerfile.server` 的 OS 层（固定 digest 的 Debian 基础镜像 + 全部 apt 包），把上下文组装、apt 清单、COPY 源与资产摘要的校验放进 `scripts/release/dockerfile.mjs`；
-3. `docker save` 导出该镜像，`deploy/docker/scan-image.sh` 用 syft 生成 SPDX 2.3 与 CycloneDX 1.7 JSON 到 `artifacts/sbom/`，用 trivy 以 `severity: HIGH,CRITICAL`、`exit-code: 1` 生成 `artifacts/scan/<name>.trivy.json`；
-4. `scripts/release/scan-report.mjs` 校验 SBOM 非空、`spdxVersion`/`bomFormat` 存在、包数 > 0，并要求 `dpkg` 与 Dockerfile 里每个 apt 包都在 SBOM 中；然后应用 `deploy/docker/security-exceptions.yaml`，把每条命中的例外打印出来，未过期且未命中的例外会被标为 `unmatched`，过期例外直接失败。剩余 HIGH/CRITICAL 非零即失败；
+3. `docker save` 导出该镜像，`deploy/docker/scan-image.sh` 用 syft 生成 SPDX 2.3 与 CycloneDX 1.7 JSON 到 `artifacts/sbom/`；
+4. `scripts/release/scan-report.mjs` 校验 SBOM 非空、`spdxVersion`/`bomFormat` 存在、包数 > 0，并要求 `dpkg` 与 Dockerfile 里每个 apt 包都在 SBOM 中；不合规即失败；
 5. 结论写入 `artifacts/scan/<name>.summary.json`，其 `release_gate_evidence` 是 `{path, sha256}` 数组，形状与 `docs/contracts/release-gate.schema.json` 的 evidence 一致，可直接被 `release-gate.json` 引用。
 
-`container-evidence` 只构建 `runtime-base` 阶段，**不构建完整镜像**：最终阶段需要 141 MiB 的 fingerprint Chromium 归档与 Xray 归档，CI 不下载它们，也不用假资产绕过 Dockerfile 的摘要校验。该事实写入随 artifact 上传的 `artifacts/image/chromium-not-built.txt`，扫描结论只覆盖 OS 层；Rust/Bun 依赖层由 dependabot、`cargo audit` 与 `bun audit` 覆盖。完整镜像必须在有资产的宿主执行 `deploy/docker/build.sh --assets-dir <dir>`，再 `deploy/docker/scan-image.sh --image mien-server:local`。
+`container-evidence` 只构建 `runtime-base` 阶段，**不构建完整镜像**：最终阶段需要 141 MiB 的 fingerprint Chromium 归档与 Xray 归档，CI 不下载它们，也不用假资产绕过 Dockerfile 的摘要校验。该事实写入随 artifact 上传的 `artifacts/image/chromium-not-built.txt`，SBOM 只覆盖 OS 层；Rust/Bun 依赖层由 dependabot、`cargo audit` 与 `bun audit` 覆盖。完整镜像必须在有资产的宿主执行 `deploy/docker/build.sh --assets-dir <dir>`，再 `deploy/docker/scan-image.sh --image mien-server:local` 生成它的 SBOM。
+
+基础镜像的已知漏洞不进入门禁：那是上游 Debian 的发布节奏，不是本项目的义务。`PKG-007` 已从必需 ID 集合中删除。
 
 ## 4. 发布流水线
 

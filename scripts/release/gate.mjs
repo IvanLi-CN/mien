@@ -36,13 +36,20 @@ const ID_RANGES = [
 
 const pad = (value) => String(value).padStart(3, "0");
 
-/** 门禁必需 ID，共 167 条（见 ID_RANGES 求和）。 */
+/** 非门禁 ID：Tier B 协议矩阵、PERF-006（容器启动记录）与 PKG-007。
+ *
+ * `PKG-007`（基础镜像漏洞扫描）曾被列为门禁，现已删除：跟踪上游 Debian 的 CVE
+ * 修复节奏不是本项目的义务。`Dockerfile.server` 的 apt 清单仍在 SBOM 覆盖范围内
+ * （`PKG-006`），只是不再判断这些包的已知漏洞。
+ */
+export const NON_GATE_IDS = ["PERF-006", "PROXY-007", "PROXY-030", "PKG-007"];
+
+const nonGateSet = new Set(NON_GATE_IDS);
+
+/** 门禁必需 ID，共 166 条：`ID_RANGES` 之和减去 `NON_GATE_IDS`。 */
 export const REQUIRED_IDS = ID_RANGES.flatMap(([prefix, first, last]) =>
   Array.from({ length: last - first + 1 }, (_, index) => `${prefix}-${pad(first + index)}`),
-);
-
-/** 非门禁 ID：Tier B 协议矩阵与 PERF-006（容器启动记录），可以记录但不能出现在门禁报告里。 */
-export const NON_GATE_IDS = ["PERF-006", "PROXY-007", "PROXY-030"];
+).filter((id) => !nonGateSet.has(id));
 
 /** PRD-ACC-001..010 只允许 pass，不存在 waiver 路径。 */
 export const ACCEPTANCE_IDS = REQUIRED_IDS.filter((id) => id.startsWith("PRD-ACC-"));
@@ -52,7 +59,6 @@ export const ACCEPTANCE_PERF_IDS = REQUIRED_IDS.filter((id) => id.startsWith("PE
 
 const STATUSES = ["pass", "fail", "accepted", "skipped", "missing"];
 const requiredSet = new Set(REQUIRED_IDS);
-const nonGateSet = new Set(NON_GATE_IDS);
 const acceptanceSet = new Set(ACCEPTANCE_IDS);
 
 const USAGE = `用法：

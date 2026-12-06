@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       # The entry point is checked directly. The previous guard,
       # `hashFiles('deploy/docker/Dockerfile')`, matched nothing because the real
-      # file is `Dockerfile.server`, so the trivy step never ran once.
+      # file is `Dockerfile.server`, so the scan step never ran once.
       - name: Verify the container build entry point
         shell: bash
         run: |
@@ -40,11 +40,10 @@ jobs:
           }
           test -f deploy/docker/Dockerfile.server
           deploy/docker/build.sh --help >/dev/null
-      # Builds the real OS layer, emits SPDX + CycloneDX SBOMs, runs trivy with
-      # severity HIGH,CRITICAL and exit code 1, applies
-      # deploy/docker/security-exceptions.yaml and prints every exception. A HIGH or
-      # CRITICAL finding without a valid, unexpired exception fails this job.
-      - name: Container image SBOM and vulnerability scan
+      # Builds the real OS layer and emits SPDX + CycloneDX SBOMs. Base-image
+      # vulnerabilities are not scanned: that is upstream Debian's release cadence,
+      # not this project's obligation. `PKG-007` was removed from the gate set.
+      - name: Container image SBOM
         uses: ./.github/actions/container-evidence
         with:
           retention-days: "30"

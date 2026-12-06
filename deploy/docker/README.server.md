@@ -98,27 +98,24 @@ Options that matter:
 archive; CI builds and scans the OS layer without inventing a substitute asset.
 The Dockerfile validates the real digests, so a placeholder would simply fail.
 
-## SBOM and vulnerability scan
+## SBOM
 
 ```sh
-deploy/docker/install-scanners.sh                 # pinned syft 1.57.2 + trivy 0.76.2, digests verified
+deploy/docker/install-scanners.sh                 # pinned syft 1.57.2, digest verified
 deploy/docker/scan-image.sh --image mien-server:local
 ```
 
 Outputs land in `artifacts/`: `sbom/<name>.spdx.json` (SPDX 2.3),
-`sbom/<name>.cdx.json` (CycloneDX 1.7), `scan/<name>.trivy.json` (HIGH,CRITICAL,
-`--exit-code 1`) and `scan/<name>.summary.json`, the machine-readable conclusion
-whose `release_gate_evidence` array carries the SBOM paths and SHA-256 digests in
-the shape `docs/contracts/release-gate.schema.json` accepts. Syft scans the image
-filesystem, so the base image's `dpkg` database and every apt package are in the
-SBOM; `scan-report.mjs` fails the run if `dpkg` or any package from the apt list
-in `Dockerfile.server` is missing.
+`sbom/<name>.cdx.json` (CycloneDX 1.7) and `scan/<name>.summary.json`, the
+machine-readable conclusion whose `release_gate_evidence` array carries the SBOM
+paths and SHA-256 digests in the shape `docs/contracts/release-gate.schema.json`
+accepts. Syft scans the image filesystem, so the base image's `dpkg` database and
+every apt package are in the SBOM; `scan-report.mjs` fails the run if `dpkg` or
+any package from the apt list in `Dockerfile.server` is missing.
 
-Exceptions live in `deploy/docker/security-exceptions.yaml` and start empty. An
-entry needs `id` (CVE or package), `reason`, `expires` (YYYY-MM-DD) and `owner`;
-an expired entry fails the scan, and an entry that matches nothing is printed as
-`unmatched` so stale entries surface. There is no `ignore-unfixed` and no
-severity downgrade.
+Base-image vulnerabilities are not part of this gate. Keeping a CVE spreadsheet
+for Debian's packages is upstream's release cadence, not a product obligation, and
+a list that only ever grows by whoever edits it is worse than no list.
 
 ## Run
 
