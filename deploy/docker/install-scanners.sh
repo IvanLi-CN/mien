@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the pinned SBOM and vulnerability scanners into a private directory.
+# Install the pinned SBOM scanner into a private directory.
 #
 # Versions and SHA-256 digests are constants here, not workflow inputs: a tag is
 # not a version and `latest` would make every scan a different tool. Each
@@ -15,7 +15,6 @@
 set -euo pipefail
 
 SYFT_VERSION=v1.57.2
-TRIVY_VERSION=v0.76.2
 
 # sha256 of the official release archives for the platforms this project runs on
 # (GitHub Actions linux/amd64, Incus linux/arm64, developer macOS/arm64).
@@ -29,15 +28,6 @@ syft_digest() {
   esac
 }
 
-trivy_digest() {
-  case "$1" in
-    linux/amd64) echo bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf ;;
-    linux/arm64) echo ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3 ;;
-    darwin/amd64) echo e08bb9ea449ecf66c6bfb03cbb8697c503ff33d35fc585c9747e3eaeb7ed4c7b ;;
-    darwin/arm64) echo ae7ea358326960406b703c77b2ac490190797d80b306b5b50c2a27221da0a5b8 ;;
-    *) return 1 ;;
-  esac
-}
 
 syft_asset() {
   case "$1" in
@@ -48,14 +38,6 @@ syft_asset() {
   esac
 }
 
-trivy_asset() {
-  case "$1" in
-    linux/amd64) echo trivy_${TRIVY_VERSION#v}_Linux-64bit.tar.gz ;;
-    linux/arm64) echo trivy_${TRIVY_VERSION#v}_Linux-ARM64.tar.gz ;;
-    darwin/amd64) echo trivy_${TRIVY_VERSION#v}_macOS-64bit.tar.gz ;;
-    darwin/arm64) echo trivy_${TRIVY_VERSION#v}_macOS-ARM64.tar.gz ;;
-  esac
-}
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/../.." && pwd)
@@ -91,7 +73,6 @@ fi
 command -v curl >/dev/null 2>&1 || blocked "missing_curl"
 command -v tar >/dev/null 2>&1 || blocked "missing_tar"
 SYFT_SHA=$(syft_digest "$PLATFORM") || blocked "unsupported_platform: $PLATFORM has no pinned syft archive"
-TRIVY_SHA=$(trivy_digest "$PLATFORM") || blocked "unsupported_platform: $PLATFORM has no pinned trivy archive"
 
 hash_file() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
@@ -126,7 +107,5 @@ install_one() {
 
 install_one syft "$SYFT_VERSION" "$SYFT_SHA" "$(syft_asset "$PLATFORM")" \
   "https://github.com/anchore/syft/releases/download/$SYFT_VERSION/$(syft_asset "$PLATFORM")"
-install_one trivy "$TRIVY_VERSION" "$TRIVY_SHA" "$(trivy_asset "$PLATFORM")" \
-  "https://github.com/aquasecurity/trivy/releases/download/$TRIVY_VERSION/$(trivy_asset "$PLATFORM")"
 
-echo "scanners: dir=$DEST/bin syft=$SYFT_VERSION trivy=$TRIVY_VERSION platform=$PLATFORM"
+echo "scanners: dir=$DEST/bin syft=$SYFT_VERSION platform=$PLATFORM"

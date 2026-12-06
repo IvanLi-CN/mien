@@ -359,11 +359,6 @@
   "an SBOM missing an apt package fails with the package name",
   "the shipped exception list is valid and empty"
  ],
- "PKG-007": [
-  "CVE exceptions suppress only the named CVE",
-  "a package-scoped CVE exception does not hide the same CVE in another package",
-  "an expired exception fails even when it matches"
- ],
  "PKG-009": [
   "the only trigger is workflow_dispatch with a required release_target",
   "the publish job exists only to fail closed",

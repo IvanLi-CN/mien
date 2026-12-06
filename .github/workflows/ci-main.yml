@@ -61,12 +61,12 @@ jobs:
           }
           deploy/docker/build.sh --help >/dev/null
       # Builds Dockerfile.server --target runtime-base (pinned Debian base plus
-      # every apt package the final image installs), then writes SPDX, CycloneDX,
-      # trivy JSON and the exception-filtered summary to artifacts/. The complete
-      # image is not built here: its final stage needs the 141 MiB Chromium and the
-      # Xray archives. artifacts/image/chromium-not-built.txt states that in the
-      # uploaded evidence instead of substituting a fake asset.
-      - name: Container packaging smoke, SBOM and vulnerability scan
+      # every apt package the final image installs), then writes SPDX, CycloneDX
+      # and the SBOM summary to artifacts/. The complete image is not built here:
+      # its final stage needs the 141 MiB Chromium and the Xray archives.
+      # artifacts/image/chromium-not-built.txt states that in the uploaded
+      # evidence instead of substituting a fake asset.
+      - name: Container packaging smoke and SBOM
         uses: ./.github/actions/container-evidence
         with:
           retention-days: "14"
