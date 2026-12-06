@@ -14,9 +14,12 @@ import process from "node:process";
 const ROOT = process.env.CONTRACTS_ROOT ?? process.cwd();
 const read = (...parts) => readFileSync(path.join(ROOT, ...parts), "utf8");
 
+/** 台账覆盖的三类 ID：功能需求、非功能需求、验收场景。 */
+const ID_PATTERN = "PRD-(?:FR|NFR|ACC)-\\d{3}";
+
 /** PRD 中出现的全部需求 ID。 */
 export function prdIds(prd) {
-  return [...new Set(prd.match(/PRD-FR-\d{3}/g) ?? [])].sort();
+  return [...new Set(prd.match(new RegExp(ID_PATTERN, "g")) ?? [])].sort();
 }
 
 /**
@@ -26,7 +29,7 @@ export function prdIds(prd) {
 export function ledgerRows(markdown) {
   const rows = [];
   for (const line of markdown.split("\n")) {
-    const match = /^\|\s*(PRD-FR-\d{3})\s*\|([^|]*)\|([^|]*)\|([^|]*)\|/.exec(line);
+    const match = new RegExp(`^\\|\\s*(${ID_PATTERN})\\s*\\|([^|]*)\\|([^|]*)\\|([^|]*)\\|`).exec(line);
     if (!match) continue;
     rows.push({
       id: match[1],
@@ -71,6 +74,12 @@ export function isTestEvidence(relative, readFile = null) {
     /_test\.(rs|py)$/.test(relative) ||
     /(^|\/)test_[^/]+\.(rs|py)$/.test(relative)
   ) {
+    return true;
+  }
+  // 容器验收脚本：`verify-server.sh` 之类不是测试框架，但它的每条断言都真的
+  // 跑在容器里并打印 `PASS`/`FAIL`，退出码即结论。把它排除在外会让
+  // `PRD-ACC-002`（Docker 首次部署）永远找不到合格证据。
+  if (/(^|\/)verify[-_][^/]+\.sh$/.test(relative)) {
     return true;
   }
   // Rust 的单元测试常写在被测文件底部的 `mod tests` 里。只按路径判断会把

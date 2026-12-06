@@ -1321,6 +1321,66 @@ fn real_kernel_start_reports_running_and_stops_cleanly() {
 }
 
 // ---------------------------------------------------------------------------
+// 管理操作延迟（PRD-NFR-002）
+// ---------------------------------------------------------------------------
+
+/// `PRD-NFR-002`：管理操作在本地网络下反馈不超过 300 毫秒。
+///
+/// 测的是单次管理 API 的往返，不是吞吐。本地回环上的 SQLite 读写远低于这个
+/// 上限，所以这条只在真的引入 N+1、全表扫描或同步 IO 时才会撞线——把额度写死
+/// 成契约值，不给机器抖动留余量，因为 300ms 对这个量级的操作本来就是宽裕的。
+///
+/// 每次操作前先建一个新档案，避免测到「读同一行」的缓存红利。
+#[test]
+fn management_operations_answer_within_the_local_network_budget() {
+    let (_dir, state) = state();
+    let rt = runtime();
+    rt.block_on(async move {
+        let app = router(state);
+        let session = login(app.clone()).await;
+        const BUDGET: std::time::Duration = std::time::Duration::from_millis(300);
+
+        for index in 0..5 {
+            let started = std::time::Instant::now();
+            let created = create_profile(app.clone(), &session, &format!("mgmt-{index:02}")).await;
+            let create_elapsed = started.elapsed();
+            assert!(
+                create_elapsed < BUDGET,
+                "NFR-002: profile create #{index} took {create_elapsed:?}, budget is 300ms"
+            );
+            let id = created["id"].as_str().expect("id").to_owned();
+
+            let started = std::time::Instant::now();
+            let read = Call::new(Method::GET, format!("/api/v1/profiles/{id}"))
+                .cookie(&session)
+                .send(app.clone())
+                .await;
+            let read_elapsed = started.elapsed();
+            assert_eq!(read.status(), StatusCode::OK);
+            assert!(
+                read_elapsed < BUDGET,
+                "NFR-002: profile read #{index} took {read_elapsed:?}, budget is 300ms"
+            );
+
+            let started = std::time::Instant::now();
+            let updated = Call::new(Method::PATCH, format!("/api/v1/profiles/{id}"))
+                .cookie(&session)
+                .csrf(&session)
+                .origin()
+                .json(serde_json::json!({ "name": format!("mgmt-{index:02}-renamed") }))
+                .send(app.clone())
+                .await;
+            let update_elapsed = started.elapsed();
+            assert_eq!(updated.status(), StatusCode::OK);
+            assert!(
+                update_elapsed < BUDGET,
+                "NFR-002: profile update #{index} took {update_elapsed:?}, budget is 300ms"
+            );
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
 // 列表首屏性能（PERF-004）
 // ---------------------------------------------------------------------------
 
