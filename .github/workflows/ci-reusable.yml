@@ -377,8 +377,11 @@ jobs:
             # 得到 Inconclusive 也成立。PROXY-016/017/018 的证据只在这里产生。
             # `runtime_integration` 的 100 次启动/停止是 `RT-002` 的唯一证据。
             # 它原先只在 macOS 上声明，而本 job 是 ubuntu，于是从没跑过。
+            # `kernel_probe` 覆盖 KERNEL-002/003/004：canvas 与 WebGL 读回不崩、
+            # 本地页面反复加载不崩、指纹字段可采集。它不用 `--disable-gpu`，
+            # 因为探针要真的读到 WebGL。
             cargo test -p mien-core --test admission --test reconcile --test mode_matrix \
-              --test network_canary --test runtime_integration \
+              --test network_canary --test runtime_integration --test kernel_probe \
               -- --nocapture --test-threads=1
           else
             # 中性结论：既不通过也不失败。写成绿会让门禁以为证据存在，

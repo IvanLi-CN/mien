@@ -4,12 +4,13 @@
 // `Dockerfile.server` 里每个 apt 包都在里面。基础镜像的 CVE 不在这里判断：
 // 那是上游 Debian 的发布节奏，`PKG-007` 已从门禁集合移除。
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { aptPackages, parseDockerfile } from "./dockerfile.mjs";
-import { validateSbom } from "./scan-report.mjs";
+import { main, validateSbom } from "./scan-report.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -90,4 +91,59 @@ test("a CycloneDX document without bomFormat is rejected", () => {
     result.errors.some((error) => error.includes("bomFormat")),
     `bomFormat must be required, got ${JSON.stringify(result.errors)}`,
   );
+});
+
+test("the CLI end to end: real Dockerfile, real SBOM, exit 0", () => {
+  // 这条走 `main()`，不是 `validateSbom()`：`main` 里的导入缺失、路径错误、
+  // 参数解析回归，只有跑一遍 CLI 才看得见。上一版就是因为只测了纯函数，
+  // 删 `yaml` 时带走了 `existsSync`，本地全绿、CI 才炸。
+  const dir = mkdtempSync(path.join(tmpdir(), "mien-scan-"));
+  try {
+    const required = shippedPackages();
+    const names = ["dpkg", ...required];
+    const spdxPath = path.join(dir, "image.spdx.json");
+    const cdxPath = path.join(dir, "image.cdx.json");
+    const summaryPath = path.join(dir, "image.summary.json");
+    writeFileSync(spdxPath, JSON.stringify(spdx(names)));
+    writeFileSync(cdxPath, JSON.stringify(cyclonedx(names)));
+
+    const status = main([
+      "--spdx",
+      spdxPath,
+      "--cyclonedx",
+      cdxPath,
+      "--summary",
+      summaryPath,
+      "--root",
+      root,
+      "--image",
+      "mien-server:test",
+    ]);
+    assert.equal(status, 0, "a complete SBOM must exit 0");
+
+    const summary = JSON.parse(readFileSync(summaryPath, "utf8"));
+    assert.deepEqual(summary.gate_ids, ["SEC-004", "PKG-006"]);
+    assert.equal(summary.sbom.length, 2);
+    assert.equal(summary.release_gate_evidence.length, 2);
+    assert.ok(summary.ok);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the CLI end to end: a missing SBOM file exits 1 instead of throwing", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "mien-scan-"));
+  try {
+    const status = main([
+      "--spdx",
+      path.join(dir, "absent.spdx.json"),
+      "--cyclonedx",
+      path.join(dir, "absent.cdx.json"),
+      "--root",
+      root,
+    ]);
+    assert.equal(status, 1, "a missing input is a reported failure, not a crash");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
