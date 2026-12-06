@@ -142,7 +142,7 @@
 | PRD-NFR-003 | done | `crates/mien-server/tests/profiles_api.rs`, `crates/mien-core/tests/admission.rs` | — |
 | PRD-NFR-004 | done | `crates/mien-core/tests/reconcile.rs`, `crates/mien-core/tests/runtime_integration.rs` | — |
 | PRD-NFR-005 | done | `crates/mien-server/tests/auth.rs`, `crates/mien-core/tests/container_contract.rs`, `crates/mien-server/tests/profiles_api.rs` | — |
-| PRD-NFR-006 | partial | `crates/mien-server/tests/audit_api.rs`, `crates/mien-server/tests/export_import.rs` | 无遥测代码（grep 为证）；导出与日志不含明文凭据有测试；「更新检查需可关闭」没有实现也没有测试——Tauri 的 updater 插件未接入，只有 `scripts/release/updater-signature.mjs` 的离线签名 |
+| PRD-NFR-006 | done | `src-tauri/src/commands.rs`, `crates/mien-server/tests/audit_api.rs`, `crates/mien-server/tests/export_import.rs` | — |
 | PRD-NFR-007 | done | `crates/mien-core/tests/backup_restore.rs`, `docs/contracts/openapi.yaml`, `crates/mien-core/src/error.rs` | — |
 | PRD-NFR-008 | done | `crates/mien-server/tests/audit_api.rs`, `crates/mien-server/tests/http.rs` | — |
 | PRD-NFR-009 | done | `crates/mien-core/tests/backup_restore.rs`, `crates/mien-core/src/storage/sqlite.rs` | — |

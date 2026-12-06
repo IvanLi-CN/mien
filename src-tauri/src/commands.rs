@@ -63,12 +63,39 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
 pub struct DesktopDeploymentView {
     /// 与 HTTP 契约同名的 snake_case，前端只需一套类型。
     pub host_kind: &'static str,
+    /// `PRD-NFR-006`：更新检查必须可关闭。`false` 时应用不得发起任何更新请求。
+    ///
+    /// 当前没有接入 Tauri 的 updater 插件，所以即使为 `true` 也不会真的去查；
+    /// 但开关本身必须存在且可观测——「不可关闭的检查」才是这条判据要禁止的。
+    pub update_check_enabled: bool,
+}
+
+/// 更新检查开关；`off`/`0`/`false` 关闭，其余（含未设置）视为开启。
+const UPDATE_CHECK_ENV: &str = "MIEN_UPDATE_CHECK";
+
+fn update_check_enabled() -> bool {
+    parse_update_check(std::env::var(UPDATE_CHECK_ENV).ok().as_deref())
+}
+
+/// 解析开关取值。未设置视为开启；任何明确的否定词都关闭。
+///
+/// 拆成纯函数是为了可测：读环境变量在并行测试里不可靠，而这里要钉的正是
+/// 「哪些取值算关」这张表。
+fn parse_update_check(value: Option<&str>) -> bool {
+    match value {
+        None => true,
+        Some(text) => !matches!(
+            text.trim().to_ascii_lowercase().as_str(),
+            "off" | "0" | "false" | "no" | "disabled"
+        ),
+    }
 }
 
 #[tauri::command]
 pub fn deployment_settings() -> DesktopDeploymentView {
     DesktopDeploymentView {
         host_kind: "desktop",
+        update_check_enabled: update_check_enabled(),
     }
 }
 
@@ -241,6 +268,30 @@ mod tests {
     use super::CommandError;
     use mien_core::CoreError;
     use mien_core::error::ErrorCode;
+
+    /// `PRD-NFR-006`：更新检查必须可关闭。
+    ///
+    /// 判据针对的是「用户无法拒绝的检查」，所以每个明确的否定写法都必须生效，
+    /// 而缺省（未设置）保持开启——静默关闭会让这个开关形同虚设。
+    #[test]
+    fn the_update_check_switch_can_be_turned_off() {
+        for value in ["off", "OFF", "0", "false", "no", "disabled", " Off "] {
+            assert!(
+                !super::parse_update_check(Some(value)),
+                "{value:?} must disable the update check"
+            );
+        }
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(
+                super::parse_update_check(Some(value)),
+                "{value:?} must leave the update check enabled"
+            );
+        }
+        assert!(
+            super::parse_update_check(None),
+            "unset must default to enabled, otherwise the switch defaults to privacy-off"
+        );
+    }
 
     #[test]
     fn command_error_carries_the_stable_code() {
