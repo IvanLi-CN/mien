@@ -53,8 +53,6 @@ jobs:
     uses: ./.github/workflows/ci-reusable.yml
     with:
       job: proxy-e2e
-  # `macos-desktop`（`PERF-001`、`PKG-002`）不列在这里：这个账户分配不到 macOS
-  # runner，job 会永远排队。它仍然存在、仍然会跑，但排队不该挡住别人的 PR。
   macos-desktop:
     name: macos desktop
     needs: [contracts]
@@ -64,7 +62,7 @@ jobs:
   required:
     name: required
     if: always()
-    needs: [lint, rust, web, contracts, integration, e2e-smoke, proxy-e2e, kernel-tests]
+    needs: [lint, rust, web, contracts, integration, e2e-smoke, proxy-e2e, kernel-tests, macos-desktop]
     runs-on: ubuntu-latest
     continue-on-error: false
     steps:
@@ -72,12 +70,12 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
-          printf '%s' "$NEEDS_JSON" | jq -e 'length == 8 and all(.[]; .result == "success")' >/dev/null || {
+          printf '%s' "$NEEDS_JSON" | jq -e 'length == 9 and all(.[]; .result == "success")' >/dev/null || {
             echo 'One or more validation jobs failed, were cancelled, or were unexpectedly skipped.'
             printf '%s\n' "$NEEDS_JSON" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
             exit 1
           }
-          if ! printf '%s' "$NEEDS_JSON" | jq -e 'keys | sort == ["contracts", "e2e-smoke", "integration", "kernel-tests", "lint", "proxy-e2e", "rust", "web"]' >/dev/null; then
+          if ! printf '%s' "$NEEDS_JSON" | jq -e 'keys | sort == ["contracts", "e2e-smoke", "integration", "kernel-tests", "lint", "macos-desktop", "proxy-e2e", "rust", "web"]' >/dev/null; then
             echo 'Unexpected validation set in needs aggregation.'
             exit 1
           fi

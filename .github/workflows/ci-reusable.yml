@@ -345,9 +345,7 @@ jobs:
     # （1 秒失败、无 runner 分配）。`-intel` 后缀的是 x86_64 镜像；两个判据都
     # 不依赖架构。
     runs-on: macos-15-intel
-    # 故意不响应 `job: all`：这个账户分配不到 macOS runner，job 会永远排队；
-    # 让它在 `all` 里出现会把 main 的 `verify` 一起拖死。要跑必须显式点名。
-    if: always() && inputs.job == 'macos-desktop'
+    if: always() && (inputs.job == 'all' || inputs.job == 'macos-desktop')
     continue-on-error: false
     timeout-minutes: 40
     steps:

@@ -36,59 +36,16 @@
 
 这两个判据只有在 macOS 上才有意义：桌面冷启动要读 WindowServer 的窗口列表，
 Gatekeeper 行为要 `spctl`。实现在 `cargo run -p xtask -- desktop-cold-start`
-与 `scripts/release/verify-gatekeeper.sh`，两者都在本机实测通过
-（冷启动 p95 325ms / 预算 3s；Gatekeeper 四条断言全过）。
+与 `scripts/release/verify-gatekeeper.sh`。
 
-它们由 `ci-reusable.yml` 的 `macos-desktop` job 承载，但**不在 `required` 的
-依赖里，也不响应 `job: all`**。原因：本仓库当前分配不到任何 macOS runner。
-`macos-14` 报 `The configuration 'macos-14-arm64-us-default' is not supported`，
-`macos-13` 与 `macos-15-intel` 会一直排队、job 永远拿不到机器。
+它们由 `ci-reusable.yml` 的 `macos-desktop` job 承载，跑在 `macos-15-intel` 上，
+并且在 `required` 的依赖里——和其它 job 一样守着 PR。
 
-排队不该挡住别人的 PR，所以它被排除在外。要跑必须显式
-`gh workflow run ... -f job=macos-desktop`。等 runner 可用时，把它加回
-`ci-pr.yml` 的 `required.needs` 即可——job 本身不需要改。
+用 `-intel` 后缀的原因：`macos-14` 在本仓库解析成 `macos-14-arm64-us-default`，
+这个账户拿不到该配置。`macos-15-intel` 是 x86_64 镜像，两个判据都不依赖架构。
 
-**这不是「已通过」**：它只是「会尝试，但当前环境跑不了」。在 runner 可用之前，
-这两个门禁的证据只能来自本机执行。
-
-```mermaid
-flowchart TD
-  PR[PR 或 merge queue] --> R[ci-reusable]
-  R --> L[lint]
-  R --> T[rust 单元与集成]
-  R --> W[web 单元与构建]
-  R --> C[契约与迁移]
-  L --> I[integration]
-  T --> I
-  W --> I
-  C --> I
-  I --> E[e2e smoke]
-  E --> G[CI PR / required]
-```
-
-| Job | 主要命令 | 说明 |
-| --- | --- | --- |
-| `lint` | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo deny check`、`bun run license:check`、`bunx biome check .`、`bunx tsc --noEmit`、`bun run test:release-gate`、`bun run test:repro-compare`、`python3 -m py_compile scripts/release/repro-record.py`、`actionlint` | Rust、前端依赖与静态检查；前端许可扫描失败阻断；不使用 `continue-on-error`；`actionlint` 覆盖 `.github/workflows/*.yml` 全部文件，含 `reproducibility.yml` |
-| `rust` | `cargo nextest run --workspace` | 单元和库级集成；失败上传 nextest JUnit 报告 |
-| `web` | `bun install --frozen-lockfile`、`bun run typecheck`、`bun run test`、`bun run build` | 前端类型、测试和静态资源构建 |
-| `contracts` | JSON Schema 编译与 fixture 校验、OpenAPI 生成差异与 lint、内部 `$ref` 与相对链接/锚点解析、ErrorCode 目录/OpenAPI/events schema 与逐码 HTTP/retryable 映射双向比对、事件 schema 校验、SQLite DDL/迁移测试、`spec_contract_check`、seccomp 与 AppArmor 配置结构/SHA-256 校验与宿主路径加载测试、导入导出 fixture、`cargo run -q -p xtask -- licenses --check` | 对应 `docs/contracts/`、`docs/ERROR-CODES.md`、`docs/specs/`、`docs/DATABASE-SCHEMA.md` 与 `deploy/docker/seccomp/`；seccomp 文件必须与 `PROVENANCE.json` 摘要一致；许可报告漂移、生成差异、未知错误码、映射漂移、断链或任一校验失败均阻断；本任务只给 T1 workflow 补丁建议，不直接修改 workflow |
-| `integration` | 服务端启动、SQLite、档案生命周期、API 鉴权、代理配置与 Xray fixture | 使用真实进程和临时数据目录；不连接外部网络 |
-| `e2e smoke` | Docker `linux/amd64` + Xvfb + Playwright | PR 只跑一条代表性有头启动/停止链路；完整矩阵留在 main 与 release |
-| `proxy e2e` | 下载固定 Xray v26.11.9（校验 sha256）后跑 `cargo test -p mien-core --test proxy_e2e` | 受控节点端到端；未设置 `MIEN_XRAY_BIN` 时测试会 skip，所以这个 job 是 `PROXY-002`/`PROXY-004`/`PROXY-005`/`PROXY-006` 唯一的真实证据来源。`PROXY-001`（缺 SOCKS5 出站）与 `PROXY-003`（缺 REALITY/WS/gRPC）不在此列，门禁如实记为缺口。`MIEN_ENGINE_LOGLEVEL=debug` 让失败带出引擎自己的原因 |
-| `kernel tests` | 下载固定 Chromium 与 Xray 资产后跑 `cargo test -p mien-core --test admission --test reconcile` | 真实内核的准入与对账。产品判定 namespace sandbox 以浏览器进程自己的 `/proc/<pid>/ns` 为基准；探测读不到 `/proc/self/ns/*` 时输出 `BLOCKED sandbox-probe=unavailable` 并以 0 退出。绿色 job 不等于证据存在，要以日志里的 `sandbox-probe=` 为准 |
-| `required` | 聚合 `needs` 结果 | `if: always()`；任何上游 `failure`、`cancelled` 或意外 `skipped` 都判失败；`needs` 必须恰好是八个校验 job（含 `kernel-tests`），集合变化本身即失败 |
-
-PR 初始阶段不按路径过滤。等基线稳定后可以引入 classifier 减少无关 workload，但 required 聚合 job 必须始终存在并覆盖实际改动域；不能用 paths filter 让 required check 缺席。
-
-`ci-main.yml` 复用同一套验证，但增加完整 e2e、镜像证据（SBOM + 漏洞扫描）、容量 smoke 和 macOS 打包 smoke。main 失败不回滚已合并代码，但阻断后续 release。
-
-`e2e smoke` 在 `CI Main` 上会跑容器验收（`deploy/docker/verify-server.sh`）。容器内创建 user namespace 受宿主策略限制：Ubuntu 24.04 默认 `kernel.apparmor_restrict_unprivileged_userns=1`，该 job 先尝试放开再探测。仍不可用时明确输出 `BLOCKED userns=unavailable` 并以 0 退出——这时产品行为是正确的（fail-closed 拒绝启动未进 namespace 的 Chromium），被阻断的是「在托管 runner 上验证 namespace sandbox」这件事本身，日志会写明哪些断言没有执行。要覆盖这些断言需要允许嵌套 user namespace 的 runner。
-
-`kernel tests` 是同一个模式，但影响面更大。它先尝试放开 AppArmor 与 userns 开关，再探测 `/proc/self/ns/user` 与 `/proc/self/ns/pid` 是否可读；读不到就输出 `BLOCKED sandbox-probe=unavailable` 并以 0 退出，此时 `admission` 与 `reconcile` 一条都不会执行。
-
-早期版本以 PID 1 的 `/proc/1/ns/*` 作为探测基准，而那组文件属于 init、非特权进程读不到，于是每个托管 runner 都判成 `BLOCKED`。产品侧同样以 PID 1 为基准判定「子进程是否离开初始化命名空间」，判据实际问的是「是否离开*浏览器进程*的命名空间」，PID 1 只是代理。现在两处都改用 `/proc/<root_pid>/ns`，与判据一致，也不需要特权。
-
-判定一条门禁是否真的被跑到，不能看 job 结论，要看日志里是 `sandbox-probe=available` 还是 `BLOCKED`。在探测通过、`admission`/`reconcile` 真跑过之前，凡以 `admission`/`reconcile` 为证据的门禁都应保持未映射，而不是靠 job 的绿色推断。
+第一次排队很久不代表拿不到 runner：`macos-13` 那个已退役标签才是真的永远排不上，
+`macos-15-intel` 只是需要时间。判据是要看实际执行的，不是看排队的。
 
 ### 3.1 镜像 SBOM
 
