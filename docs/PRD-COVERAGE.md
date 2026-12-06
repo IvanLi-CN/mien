@@ -48,7 +48,7 @@ JS/TS 找字符串字面量、shell 找 `pass 名字`）。
 
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
-| PRD-FR-016 | done | `crates/mien-core/tests/proxy_e2e.rs::http_auth_traffic_traverses_shared_engine`, `crates/mien-server/tests/profiles_api.rs::starting_a_direct_profile_requires_the_server_direct_egress_switch` | — |
+| PRD-FR-016 | done | `crates/mien-core/tests/proxy_e2e.rs::vless_traffic_traverses_shared_engine`, `crates/mien-core/tests/proxy_e2e.rs::vmess_traffic_traverses_shared_engine`, `crates/mien-core/tests/proxy_e2e.rs::shadowsocks_traffic_traverses_shared_engine`, `crates/mien-core/tests/proxy_e2e.rs::trojan_traffic_traverses_shared_engine`, `crates/mien-server/tests/profiles_api.rs::starting_a_direct_profile_requires_the_server_direct_egress_switch` | — |
 | PRD-FR-017 | done | `crates/mien-core/tests/proxy_storage.rs::credentials_never_appear_in_database_bytes`, `crates/mien-server/tests/proxies_api.rs::crud_round_trip_returns_only_redacted_views` | — |
 | PRD-FR-018 | done | `crates/mien-core/src/proxy/gateway.rs::allocated_config_is_fixed_loopback`, `crates/mien-core/tests/proxy_e2e.rs::http_auth_traffic_traverses_shared_engine` | — |
 | PRD-FR-019 | done | `crates/mien-core/src/network/mod.rs::network_classify_dns_reports_a_local_target_lookup`, `crates/mien-core/tests/network_canary.rs::network_canary_measures_dns_webrtc_ipv6_and_doh` | — |
@@ -78,7 +78,7 @@ JS/TS 找字符串字面量、shell 找 `pass 名字`）。
 
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
-| PRD-FR-033 | done | `crates/mien-core/tests/container_contract.rs::the_runtime_stage_switches_to_a_non_root_user` | — |
+| PRD-FR-033 | done | `crates/mien-core/tests/container_contract.rs::the_runtime_stage_switches_to_a_non_root_user`, `crates/mien-server/tests/static_ui.rs::index_is_served_as_html_with_a_strict_csp` | — |
 | PRD-FR-034 | done | `crates/mien-core/tests/container_contract.rs::the_entrypoint_makes_the_x11_socket_directory_usable` | — |
 | PRD-FR-035 | done | `crates/mien-server/tests/viewer.rs::the_viewer_is_closed_until_a_base_url_is_configured`, `crates/mien-server/tests/viewer.rs::a_viewer_link_is_single_use_and_stored_only_as_a_hash` | — |
 | PRD-FR-036 | done | `crates/mien-core/tests/mode_matrix.rs::reduced_assurance_truth_table` | — |
@@ -146,7 +146,7 @@ JS/TS 找字符串字面量、shell 找 `pass 名字`）。
 | ID | status | evidence | gap |
 | --- | --- | --- | --- |
 | PRD-NFR-001 | done | `crates/mien-core/tests/host_bundle.rs::the_bundle_declares_macos_13_as_the_minimum`, `crates/mien-core/tests/container_contract.rs::the_runtime_stage_switches_to_a_non_root_user` | — |
-| PRD-NFR-002 | done | `crates/mien-server/tests/profiles_api.rs::management_operations_answer_within_the_local_network_budget`, `crates/mien-core/tests/runtime_integration.rs::real_kernel_lifecycle_crash_and_hundred_cycles` | — |
+| PRD-NFR-002 | done | `crates/mien-server/tests/profiles_api.rs::management_operations_answer_within_the_local_network_budget`, `crates/mien-core/tests/runtime_integration.rs::real_kernel_lifecycle_crash_and_hundred_cycles`, `xtask/src/perf.rs::percentile_takes_the_upper_rank` | — |
 | PRD-NFR-003 | done | `crates/mien-server/tests/profiles_api.rs::listing_one_hundred_profiles_returns_the_first_page_within_the_budget`, `crates/mien-core/src/runtime/admission.rs::admission_rejects_beyond_the_limit_and_frees_on_drop` | — |
 | PRD-NFR-004 | done | `crates/mien-core/tests/reconcile.rs::reconcile_kills_only_attributable_leftovers`, `crates/mien-core/tests/runtime_integration.rs::real_kernel_lifecycle_crash_and_hundred_cycles` | — |
 | PRD-NFR-005 | done | `crates/mien-server/tests/auth.rs::a_cookie_write_without_csrf_is_rejected`, `crates/mien-core/tests/container_contract.rs::the_runtime_stage_switches_to_a_non_root_user` | — |
@@ -163,7 +163,7 @@ JS/TS 找字符串字面量、shell 找 `pass 名字`）。
 | PRD-ACC-001 | done | `docs/acceptance/macos.md`, `src-tauri/tests/command_acceptance.rs::create_start_status_stop_start_through_the_command_layer` | — |
 | PRD-ACC-002 | done | `deploy/docker/verify-server.sh::prd_acc_002_docker_first_run_before_restart` | — |
 | PRD-ACC-003 | done | `crates/mien-core/tests/fingerprint_consistency.rs::golden_consistency_fixture_matches_all_three_launches` | — |
-| PRD-ACC-004 | done | `crates/mien-core/tests/proxy_e2e.rs::http_auth_traffic_traverses_shared_engine`, `crates/mien-core/tests/network_canary.rs::network_canary_measures_dns_webrtc_ipv6_and_doh` | — |
+| PRD-ACC-004 | done | `crates/mien-core/tests/proxy_e2e.rs::vless_traffic_traverses_shared_engine`, `crates/mien-core/tests/proxy_e2e.rs::vmess_traffic_traverses_shared_engine`, `crates/mien-core/tests/proxy_e2e.rs::shadowsocks_traffic_traverses_shared_engine`, `crates/mien-core/tests/proxy_e2e.rs::trojan_traffic_traverses_shared_engine`, `crates/mien-core/tests/network_canary.rs::network_canary_measures_dns_webrtc_ipv6_and_doh` | — |
 | PRD-ACC-005 | done | `crates/mien-core/tests/mode_matrix.rs::three_modes_launch_with_explicit_guarantees` | — |
 | PRD-ACC-006 | done | `crates/mien-core/tests/reconcile.rs::real_kernel_reconciles_after_control_plane_restart`, `crates/mien-core/tests/runtime_integration.rs::real_kernel_lifecycle_crash_and_hundred_cycles` | — |
 | PRD-ACC-007 | done | `crates/mien-server/tests/export_import.rs::encrypted_round_trip_preserves_the_fingerprint`, `crates/mien-server/tests/export_import.rs::a_failure_in_a_later_item_rolls_back_every_row_and_directory` | — |
