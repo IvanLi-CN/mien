@@ -31,7 +31,7 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "net", "time", "signal", "io-util", "sync", "fs"] }
 toml = "0.8"
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["set-header", "trace"] }
+tower-http = { version = "0.6", features = ["set-header", "timeout", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tonic = { version = "0.14", features = ["transport"] }

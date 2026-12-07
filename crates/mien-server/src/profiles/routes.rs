@@ -8,7 +8,7 @@ use std::future::Future;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -58,11 +58,17 @@ pub fn routes() -> Router<AppState> {
         )
         .route(
             "/api/v1/profiles/import",
-            post(super::export_import::import_handler),
+            post(super::export_import::import_handler)
+                // 导入信封可达 8 MiB；全局层是 2 MiB，这里按载荷上限覆盖。
+                .layer(DefaultBodyLimit::max(
+                    mien_core::storage::profile::export::MAX_IMPORT_BYTES,
+                )),
         )
         .route(
             "/api/v1/profiles/import/validate",
-            post(super::export_import::validate_handler),
+            post(super::export_import::validate_handler).layer(DefaultBodyLimit::max(
+                mien_core::storage::profile::export::MAX_IMPORT_BYTES,
+            )),
         )
 }
 
