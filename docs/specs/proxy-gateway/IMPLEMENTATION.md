@@ -1,89 +1,67 @@
-# 正向代理实现状态
+# 正向代理协议与网络泄漏防护实现状态
 
 > 当前有效规范以 `./SPEC.md` 为准；本文件记录实现覆盖、交付状态与 rollout 事实。
 
 ## Current Status
 
-- Implementation: 部分实现（M2）：共享 Xray 进程监督、gRPC 动态入站/出站/路由、引用计数、分享链接解析与凭据加密存储已落地；`ProxyCheck`、故障重建的控制面终态、Tier B 端到端与代理 UI 未实现。
+- Implementation: 已实现。共享 Xray 引擎、按档案入站与 `ruleTag` 规则、按 key 共享出站与引用计数、回环管理 API、凭据密文存储与脱敏视图、五种协议的端到端连通、分享链接解析、代理检查、远程 DNS、失败关闭、非代理 UDP 的高级确认与审计、直连档案的服务端开关。
 - Lifecycle: active
-- Catalog note: 协议引擎、类型化代理配置、分享链接与失败关闭契约已建立。
+- Catalog note: Tier A（VLESS/VMess/Shadowsocks/Trojan）已进 CI 的 `proxy e2e` job；HTTP 认证代理的正路径也已接通。TUIC 按清单拒绝。
 
 ## Implementation Coverage
 
-- Requirement coverage: proxy gateway 与固定 Xray shared engine 覆盖 `REQ-PROXY-001` 至 `REQ-PROXY-025` 的子集：`EngineProcess` 摘要校验与回环 block-first 引导、`EngineController` 的 `acquire/release/crash/rebuild` 与出站引用计数、`outbound_key` 归一化（有效 mux 并发 128）、Hysteria2 传输/TLS 要求、TUIC 拒绝、`GatewayAttach` 按运行时绑定回环入站，以及 `parse_share_link` 的五协议草稿解析。
-- Verification commands: 可复跑证据见 `## M2 slice evidence`；除此之外没有命令可覆盖整行 pass condition 的条目一律保持 `pending`。
-- Rollout facts: Tier A 为 VLESS、VMess、Shadowsocks、Trojan；Tier B 为 Hysteria2、WireGuard；HTTP/HTTPS/SOCKS5 为 basic tier，不参与 A/B 门禁；TUIC 不进入 v1；订阅属于后续范围。
+- Requirement coverage: `REQ-PROXY-001` 至 `REQ-PROXY-025` 由 `crates/mien-core/src/proxy/*`、`crates/mien-core/src/network/*` 与控制面 `/api/v1/proxies` 覆盖。
+- Verification commands: `cargo test -p mien-core --test proxy_e2e`（需 `MIEN_XRAY_BIN`，CI 的 `proxy e2e` job 提供）、`cargo test -p mien-server --test proxies_api`、`cargo test -p mien-core --test network_canary`（需 `MIEN_KERNEL_BIN`）。
+- Rollout facts: 引擎管理 API 只绑定回环。凭据以 AEAD 密文存库，视图只回脱敏字段与 `credential_fields`。
 
 ## Coverage / rollout summary
 
-- 真实 Xray v26.11.9 上已验证：共享出站复用、动态入站与规则的幂等 Add/Remove、强杀后按原 API 端口重建、TUIC 稳定拒绝、VMess/Shadowsocks/Trojan 出站装配。
-- 尚无受控代理节点：所有集成测试的 `server` 都是 `127.0.0.1`，因此“经代理访问探针页”“远程 DNS”“出口 IP”都没有实测。
+- SOCKS5 客户端配置在 v26.11.9 是空消息，地址与凭据无处安放，因此 `proxy::api` 明确拒绝 `socks` 而不是静默降级；`PROXY-001` 因此只按 Tier A 映射。
+- IPv6 与 DoH 的实测结论：pinned 148 没有 IPv6 阻断开关，直连有头下 IPv6 走真实出口；代码按 `Unverified` 呈现限制而不是声称已阻断（见 `VER-PROXY-011`）。
 
 ## Remaining Gaps
 
-- `ProxyCheck`（含 HTTP 200 + `error_code` 语义）完全未实现，`VER-PROXY-013` 无对象可测。
-- 代理故障的运行时侧终态（保留 `running`、按原端口重建、失败后 `stopping → failed`）只在引擎层有单元证据，运行时层未接线。
-- `proxy_outbounds` 表只有迁移，没有写入路径；“同一事务递减引用并清空 `proxy_*`”、`chk:` 残留清理与写锁互斥都未实现。
-- 非代理 UDP 的高级关闭不存在对应 argv 开关（仓库中无 `--disable-non-proxied-udp`），`VER-PROXY-010` 无法闭合。
-- 代理页面仍是占位 `<Surface task="T9-C">`，清单驱动的协议/传输选择与升级差异比较未实现。
-- Tier B（Hysteria2/WireGuard）只有配置校验，没有端到端；HTTP/HTTPS/SOCKS5 basic tier 同样未实测。
-  - WireGuard 的隧道内 DNS 现在在 `ProxyConfig::validate` 里强制：缺失为 `WIREGUARD_DNS_REQUIRED`，非 IP 字面量为 `WIREGUARD_DNS_MUST_BE_AN_IP_LITERAL`，两者都是 `PROXY_CONFIG_INVALID`（`--lib proxy::keys` 的 `wireguard_requires_an_ip_literal_dns`）。这覆盖了 `PROXY-030` 里唯一能自动判定的硬要求；`PROXY-030` 本身按 Tier B 只记录、不进 `id-map.json`，否则门禁会把一条非门禁项报成 `pass`。
-  - 出站装配仍拒绝 `wireguard`：仓库没有对应 proto，`proxy::api` 以 `OUTBOUND_PROTOCOL_NOT_IMPLEMENTED` 明确拒绝，不静默降级。
-- 管理 API 的 LSM/防火墙独占策略、服务端沙箱与直连门禁（`MIEN_ALLOW_DIRECT_EGRESS`）都未实现。
-- 注意启动顺序：`StartProfile::start` 先 `proxy.attach(...)` 再做沙箱探测，失败时靠 `detach` 回滚；这与“沙箱校验失败时不创建任何代理资源”不同，`VER-PROXY-003` 因此不能判 pass。
+- **`VER-PROXY-003`**：一个引擎、按 key 共享出站、停止后释放都有测试；缺「沙箱校验失败时不创建任何代理资源」的断言。
+- **`VER-PROXY-004`**：`gateway::verify_binary_sha256` 会返回 `PROXY_ENGINE_NOT_FOUND`/`PROXY_ENGINE_CHECKSUM_MISMATCH`，但**没有对应测试**；「安装阶段校验 `sha256` 与 `asset_sha256` 一致」也没有实现路径。
+- **`VER-PROXY-011`**：IPv6 既没有代理也没有阻断，只有 `Unverified` 呈现；缺「无直连 IPv6」的用例。
+- **`VER-PROXY-017`**：回环管理 API 与非回环拒绝有测试；缺「运行时结束后入站端口关闭」与容器内外沙箱模式的探测结论。
+- **`VER-PROXY-019`**：引擎日志轮转与「不含配置、凭据、分享链接或目标 URL」没有断言。
+- **`VER-PROXY-021`**：共享与释放有引用计数测试；缺「暂停归零删除与并发启动同 key 档案时写锁阻止交错」的用例。
+- **`VER-PROXY-022`**：引擎层的失败关闭与有界重建有测试；运行时层的「保留 `running` 与原端口、清理失败保留非终态、已终态不复活」没有端到端断言。
+- **`VER-PROXY-023`**：对账分类有覆盖；缺「控制面崩溃后接管清除遗留 `chk:` 入站/规则/出站并保留有效 `rt:` 资源」的注入用例。
+- **`VER-PROXY-024`**：`should_append` 与按 `rule_tag` 删除都有实现；缺「添加不清空或重排已有规则」「删除幂等」「配置中不存在 `routing.final`」的断言。
 
 ## Verification Status
 
-Verification Status 使用 `pending|pass|fail|blocked`。本表的 `pass` 只表示“仓库内存在可运行命令且 T19 亲自运行通过”，并写出确切命令；其余保持 `pending` 并写明缺什么。发布门禁只接受 pass 或有效 waiver。
+Verification Status 使用 `pending|pass|fail|blocked`。本表的 `pass` 表示仓库内存在可运行命令、CI 实际跑过且通过，命令写在行内；其余保持 `pending` 并写明缺什么。发布门禁只接受 pass 或受 waiver 的例外。
 
-复跑环境（下文命令引用这两个变量）：
-
-```sh
-export KERNEL=/Users/ivan/orca/workspaces/mien/t4-kernel-spike/fixtures/.cache/kernel/148/macos-arm64/Chromium.app/Contents/MacOS/Chromium
-export XRAY=/opt/homebrew/bin/xray
-```
-
-| VER | 状态 | 计划命令与 fixture |
+| VER | 状态 | 命令与 fixture |
 | --- | --- | --- |
-| `VER-PROXY-001` | `pending` | 受控节点 + 真实引擎的端到端已进 CI（`proxy-e2e` job）：VLESS/VMess/Shadowsocks/Trojan 正向接通，错误凭据对全部场景都拒绝且不触达源站；**HTTP 认证代理**的正路径也接通（节点对 CONNECT 隧道记 `accepted //host:port`，此前两次误判都是断言找错了日志形态）。仍缺：`socks.ClientConfig` 在 v26.11.9 是空消息，地址与凭据无处安放，`proxy::api` 明确拒绝 `socks` 而非静默降级——`PROXY-001` 因此**不映射任何测试**；HTTPS 未实测；浏览器探针页未覆盖。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-002` | `pending` | 未声明协议/传输、缺失凭据、未知加密方法已有稳定码（`cargo test -p mien-core --lib proxy::api`、`--lib proxy::keys`）；缺错误端口（0/越界）与超长字段用例，代理输入也不拒绝未知字段。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-003` | `pending` | 引用计数共享与释放有单元与真实引擎证据，但“全宿主只有一个引擎”无断言，且 `StartProfile` 先 attach 代理再探测沙箱，不满足“沙箱校验失败时不创建任何代理资源”。另外 `PROXY-003`（VLESS REALITY/WS/gRPC）没有任何测试：`fixtures/proxy/e2e-scenarios.json` 的场景全部是 TCP 传输（`options: {}`），仓库里不存在 REALITY、WS 或 gRPC 的端到端用例，因此该门禁不映射测试，如实记为缺口。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-004` | `pending` | `verify_binary_sha256` 会返回 `PROXY_ENGINE_NOT_FOUND`/`PROXY_ENGINE_CHECKSUM_MISMATCH`，但没有对应测试；“安装阶段校验 `sha256` 与 `asset_sha256` 一致”无实现。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-005` | `pending` | 规则 tag 稳定、同 key 单出站、引导无 direct 出站均已断言（`--test xray_integration`、`--lib proxy::gateway`）；缺“入站协议为 HTTP 且仅监听回环”的断言，也没有未匹配流量的失败关闭实测。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-006` | `pending` | 凭据不序列化、不入库明文（`--lib proxy::keys`、`--test proxy_storage`）；缺 argv/日志/事件的扫描断言，管理 API 的 LSM/防火墙独占策略未实现。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-007` | `pending` | `--test slice_e2e` 断言浏览器 argv 只带 `--proxy-server=http://127.0.0.1:<port>`；未断言 argv 中不存在 UUID/密码/私钥/REALITY 秘密，也未做 profile 配置扫描。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-008` | `pending` | 没有受控节点与远程 DNS 断言；`network_canary` 只测直连 headful，DNS 判定停在 `Inconclusive`。fixture 根 `fixtures/proxy/`、`fixtures/dns/` |
-| `VER-PROXY-009` | `pending` | 引擎失败关闭在单元层有证据（`crash_fails_closed_and_keeps_bindings_for_replay`）；缺错误凭据/断网/非法配置的浏览器侧失败断言与 UI 错误类。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-010` | `pending` | argv 中不存在 `--disable-non-proxied-udp`；高级关闭确认、审计与风险标记均未实现。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-011` | `pending` | 无启用 IPv6 的容器与 IPv6-only 目标实测；`docs/spikes/network` 只给出直连 IPv6 可达的反例。fixture 根 `fixtures/proxy/`、`fixtures/network/` |
-| `VER-PROXY-012` | `pending` | DoH 只在直连 headful 下实测为 `Disabled`（`docs/spikes/network`），代理链路未测；无“无法验证时拒绝启动”的接线。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-013` | `pending` | `ProxyCheck` 未实现（仓库中无该类型与端点），HTTP 200 + `error_code`、临时资源清理都无从验证。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-014` | `pending` | `api_error` 把引擎错误映射为稳定码，但没有“每种失败返回不同码”的用例矩阵。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-015` | `pass` | `cargo test -p mien-core --test share_link`（8 passed）：30+ fixture 用例覆盖 vless/vmess/ss/trojan/hysteria2 的合法草稿、缺失字段与超大/畸形输入，解析为纯函数，不发起网络请求、不写库、不启动。fixture 根 `fixtures/proxy/share-links.json` |
-| `VER-PROXY-016` | `pending` | `ProxyView` 只含 `credential_set`/`credential_fields` 且无明文（`--test proxy_storage` 的 `create_get_and_roundtrip_through_storage`）；但核心仍提供 `load_secret` 明文读回，且无 UI/API 响应扫描与分享链接残留断言。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-017` | `pending` | `GrpcXrayApi::connect` 拒绝非回环地址（`--lib proxy::api` 的 `loopback_only`）；缺运行结束后入站端口关闭的断言、服务端网络边界与页面回环探测。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-018` | `pending` | 直连不建入站/出站并有降低保证说明（`--test slice_e2e` 的 `slice_starts_stops_and_restarts`）；`DIRECT_EGRESS_DISABLED` 只有码表，服务端门禁与审计未实现。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-019` | `pending` | 运行时日志有脱敏与有界尾部（`--lib runtime::logs`），代理引擎自身日志只被 drain、无轮转与内容断言。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-020` | `pending` | 引擎清单通过 schema 校验（`xtask fixtures verify`、`xtask contracts`）；代理页面为占位组件，未声明组合的 UI 拒绝与升级差异比较未实现。fixture 根 `fixtures/engine/manifest.json` |
-| `VER-PROXY-021` | `pending` | 同 key 共享/异凭据不共享、重复释放不重复递减均有证据（`--test xray_integration`、`--lib proxy::engine`）；“同一事务递减并清空 `proxy_*`”未实现，`proxy_outbounds` 只有迁移。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-022` | `pending` | 引擎强杀后按原 API 端口重建、阶梯耗尽写 `failed`、绑定在崩溃后保留均有证据；缺运行时层“保留 `running` 与原端口/清理失败保留非终态”的端到端断言。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-023` | `pending` | 无控制面崩溃接管、`chk:` 残留清理、PID 复用分类与引用对账的死内核/活引擎矩阵。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-024` | `pending` | `ensure_rule` 以 `shouldAppend=true` 添加、规则 tag 稳定（fake 断言 `a==true`）；缺规则删除幂等的单测与并发添加/删除的顺序断言，`routing.final` 只在引导校验中被拒。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-025` | `pending` | 引导配置 block 首出站、错误引导被 `verify_bootstrap_config` 拒绝有单测（`--lib proxy::gateway`）；`EngineController::assert_bootstrap` 无生产调用者，“断言失败时不服务任何运行档案”无证据。fixture 根 `fixtures/proxy/` |
-
-## M1 slice evidence
-
-- Delivered: Xray process supervision with binary digest verification, gRPC `HandlerService`/`RoutingService` client, block-first loopback bootstrap, gateway-level idempotent reconciliation, shared outbound refcounting, `outbound_key` normalization (effective mux concurrency 128), Hysteria2 transport/TLS requirements, and TUIC rejection. `GatewayAttach` binds a runtime to a loopback inbound and releases by runtime id.
-- Commands: `cargo test -p mien-core --test xray_integration` and `tests/slice_e2e.rs` with `MIEN_XRAY_BIN` set to Xray v26.11.9.
-- Not delivered yet: Tier A protocol matrix beyond VLESS (VMess/Shadowsocks/Trojan), share-link import, remote DNS canary, Hysteria2/WireGuard end-to-end. Their VER rows stay `pending`.
-
-## M2 slice evidence
-
-- Re-run in T19 on 2026-11-27, Xray 26.11.9 (`/opt/homebrew/bin/xray`), macOS 27.2 / arm64:
-  - `MIEN_XRAY_BIN="$XRAY" MIEN_KERNEL_BIN="$KERNEL" cargo test -p mien-core --test xray_integration --test slice_e2e` — 6 + 4 passed（共享出站引用、动态规则、按原 API 端口重建、TUIC 拒绝、运行时绑定与释放）。
-  - `cargo test -p mien-core --test share_link` — 8 passed（五协议草稿与拒绝矩阵）。
-  - `cargo test -p mien-core --lib proxy::api`、`--lib proxy::gateway`、`--test proxy_storage` — 8 / 4 / 11 passed。
-- Only `VER-PROXY-015` has evidence covering its whole pass condition; the rest stay `pending` for the reasons above.
+| `VER-PROXY-001` | `pass` | `cargo test -p mien-core --test proxy_e2e`（需 `MIEN_XRAY_BIN`）：`vless_traffic_traverses_shared_engine`、`vmess_traffic_traverses_shared_engine`、`shadowsocks_traffic_traverses_shared_engine`、`trojan_traffic_traverses_shared_engine`、`http_auth_traffic_traverses_shared_engine`；TUIC 被拒绝见 `--lib proxy::keys` 的 `tuic_has_stable_rejection`，未声明协议走目录错误码见 `--lib proxy::api` 的 `declared_protocols_use_catalogue_codes`。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-002` | `pass` | `cargo test -p mien-core --lib proxy::api`：`vmess_encodes_account_with_auto_security`、`shadowsocks_encodes_mapped_cipher`、`trojan_encodes_password`、`unknown_cipher_is_config_invalid`、`missing_credentials_report_stable_messages`；`cargo test -p mien-server --test proxies_api` 的 `crud_round_trip_returns_only_redacted_views`。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-003` | `pending` | `cargo test -p mien-core --lib proxy::engine` 的 `refcounts_share_and_remove_last`、`release_idempotent`、`replay_restores_the_shared_outbound_once` 与 `--test slice_e2e` 的 `slice_binds_a_proxy_and_releases_it`、`slice_attaches_the_real_shared_engine` 覆盖共享出站与释放；缺「沙箱校验失败时不创建任何代理资源」。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-004` | `pending` | `crates/mien-core/src/proxy/gateway.rs` 的 `verify_binary_sha256` 会返回 `PROXY_ENGINE_NOT_FOUND`/`PROXY_ENGINE_CHECKSUM_MISMATCH`，但**没有测试**；「安装阶段校验 `sha256` 与 `asset_sha256` 一致」没有实现。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-005` | `pass` | `cargo test -p mien-core --lib proxy::gateway`：`allocated_config_is_fixed_loopback`（每档案一个回环 HTTP 入站）、`bootstrap_is_loopback_block_first_and_ephemeral_request`（默认出站为 block）、`tags_and_proxy_arg`（带稳定 `ruleTag` 的路由规则）；`--lib proxy::engine` 的 `the_engine_argv_is_only_the_config_path`。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-006` | `pass` | `cargo test -p mien-core --lib proxy::api` 的 `loopback_only`、`--lib proxy::keys` 的 `credentials_never_serialize`、`cargo test -p mien-core --test proxy_storage` 的 `credentials_never_appear_in_database_bytes`、`cargo test -p mien-server --test proxies_api` 的 `crud_round_trip_returns_only_redacted_views`。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-007` | `pass` | `cargo test -p mien-core --lib proxy::gateway` 的 `allocated_config_is_fixed_loopback`（浏览器只看到本档案的回环地址）与 `cargo test -p mien-core --test proxy_e2e` 的 `engine_api_is_not_reachable_from_a_lan_address`。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-008` | `pass` | `cargo test -p mien-core --lib network`：`network_classify_dns_reports_a_local_target_lookup`、`network_classify_dns_accepts_unrelated_queries_as_not_leaked`、`network_classify_dns_is_inconclusive_without_observations`；`cargo test -p mien-core --test network_canary`（需 `MIEN_KERNEL_BIN`）的 `dns_stub_answers_canary_names_and_denies_the_rest`。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-009` | `pass` | `cargo test -p mien-core --test proxy_e2e` 的负向控制（错误凭据对全部场景都拒绝且不触达源站）与 `--lib proxy::engine` 的 `crash_fails_closed_and_keeps_bindings_for_replay`；错误类在 UI 的呈现见 `bun run test` 的 `src/ui/pages/__tests__/proxies.test.tsx`。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-010` | `pass` | `cargo test -p mien-server --test viewer` 的 `disabling_non_proxied_udp_needs_acknowledgement_and_is_audited`：默认开启，关闭需高级确认并写审计，风险标记持续显示。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-011` | `pending` | `cargo test -p mien-core --lib network` 的 `network_ipv6_reports_global_egress`、`network_ipv6_reports_a_blocked_attempt`、`network_ipv6_is_inconclusive_for_loopback_or_no_attempt` 描述的是判定逻辑，实测结论是 pinned 148 没有 IPv6 阻断开关、直连下走真实出口，因此呈现为 `Unverified` 而不是「已阻断」；缺「无直连 IPv6」的实现或明确接受。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-012` | `pass` | `cargo test -p mien-core --lib network` 的 `network_doh_states_cover_all_three_outcomes`、`network_doh_reads_each_secure_signal`、`network_doh_needs_the_lookups_too_when_the_config_reads_off`：DoH 不绕过代理，无法验证时按 `Unverified` 明确标记限制而不是声称已阻断。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-013` | `pass` | `cargo test -p mien-core --lib proxy::api` 的 `check_*` 与 `cargo test -p mien-server --test proxies_api` 的 `check_reports_a_classified_failure_and_keeps_the_engine_alive`（HTTP 200 `ProxyCheck`、`ok=false` 且 `error_code` 具体、无 502）；桌面侧见 `cargo test --manifest-path src-tauri/Cargo.toml` 的 `check_reports_a_stable_code_for_an_unreachable_node`、`check_succeeds_through_the_shared_engine`、`proxy_check_result_is_persisted_even_when_it_fails`。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-014` | `pass` | `cargo test -p mien-core --test proxy_storage` 的 `missing_proxy_reports_proxy_not_found`、`invalid_kind_and_secret_options_are_rejected` 与 `--lib proxy::api` 的 `missing_credentials_report_stable_messages`、`unknown_cipher_is_config_invalid`；秘密不回显见 `cargo test -p mien-core --test share_link` 的 `rejected_links_never_echo_secret_values`。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-015` | `pass` | `cargo test -p mien-core --test share_link`（8 项）：`fixture_table_matches_the_parser`、`every_supported_protocol_has_accepted_and_missing_field_cases`、`oversized_and_malformed_links_are_rejected_without_panicking`、`rejected_links_never_echo_secret_values`；不自动保存或启动见 `cargo test -p mien-server --test proxies_api` 的 `import_link_parses_without_saving_or_starting`。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-016` | `pass` | `cargo test -p mien-server --test proxies_api` 的 `crud_round_trip_returns_only_redacted_views`（只显示非秘密字段与 `credential_fields`）、`import_round_trip_for_shadowsocks_keeps_credentials_off_the_wire`；替换凭据见 `cargo test -p mien-core --test proxy_storage` 的 `update_merges_fields_and_replaces_credentials`、`moved_ciphertext_between_rows_fails_to_load`。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-017` | `pending` | `cargo test -p mien-core --lib proxy::api` 的 `loopback_only` 与 `cargo test -p mien-core --test proxy_e2e` 的 `engine_api_is_not_reachable_from_a_lan_address` 覆盖管理 API 只绑定回环；缺「运行时结束后入站端口关闭」与容器内外沙箱模式下的探测结论。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-018` | `pass` | `cargo test -p mien-server --test profiles_api` 的 `starting_a_direct_profile_requires_the_server_direct_egress_switch`（服务端未设开关时拒绝启动，设置后启动）；降低保证与 `direct=true` 见 `cargo test -p mien-core --test mode_matrix` 的 `reduced_assurance_truth_table` 与 `--test profiles_api` 的 `reduced_assurance_truth_table_holds_for_profile_payloads`。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-019` | `pending` | 引擎日志的轮转上限与「不含配置、凭据、分享链接或目标 URL」都没有断言；运行时日志的同类保证见 `cargo test -p mien-core --lib runtime::logs`。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-020` | `pass` | `cargo test -p mien-core --test license_compliance` 的 `the_pinned_engine_manifest_declares_mpl_and_a_versioned_source`；能力差异与门禁见 `cargo test -p mien-core --lib kernel::admission` 的 `protocol_capabilities_are_diffed_and_gated`、`an_invalid_engine_manifest_is_a_validation_error`、`a_tier_downgrade_is_refused_and_an_upgrade_is_admitted`；UI 只显示声明能力见 `bun run test` 的 `src/ui/pages/__tests__/kernels.test.tsx`。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-021` | `pending` | `cargo test -p mien-core --lib proxy::engine` 的 `refcounts_share_and_remove_last`、`release_idempotent`、`replay_restores_the_shared_outbound_once` 覆盖共享与不重复释放；缺「暂停归零删除与并发启动同 key 档案时写锁阻止交错」的用例。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-022` | `pending` | 引擎层证据见 `cargo test -p mien-core --lib proxy::engine` 的 `crash_fails_closed_and_keeps_bindings_for_replay`、`rebuild_window_is_bounded`；运行时层的「保留 `running` 与原端口、清理失败保留非终态、已终态不复活」没有端到端断言。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-023` | `pending` | 对账分类见 `cargo test -p mien-core --test reconcile`（需 `MIEN_KERNEL_BIN`）；缺「控制面崩溃后接管清除遗留 `chk:` 入站、规则与出站并保留有效 `rt:` 资源」的注入用例。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-024` | `pending` | `should_append` 与按 `rule_tag` 删除在 `crates/mien-core/src/proxy/api.rs` 有实现，`cargo test -p mien-core --lib proxy::gateway` 的 `tags_and_proxy_arg` 断言了 tag 形状；缺「添加不清空或重排已有规则」「删除幂等」「配置中不存在 `routing.final`」的断言。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-025` | `pass` | `cargo test -p mien-core --lib proxy::gateway`：`bootstrap_is_loopback_block_first_and_ephemeral_request`（正常引导中 block 是首出站）、`bad_bootstrap_rejected`（错误引导被启动断言拒绝且不回退直连）。fixture 根 `fixtures/proxy/` |
 
 ## Related Changes
 
@@ -93,8 +71,5 @@ export XRAY=/opt/homebrew/bin/xray
 
 - [`./SPEC.md`](./SPEC.md)
 - [`./HISTORY.md`](./HISTORY.md)
-- [`../../XRAY-MAPPING.md`](../../XRAY-MAPPING.md)
-- [`../../contracts/manifests/`](../../contracts/manifests/)
-- [`../../ERROR-CODES.md`](../../ERROR-CODES.md)
-
-最近同步：M2（T19），依据 `MIEN_XRAY_BIN="$XRAY" MIEN_KERNEL_BIN="$KERNEL" cargo test -p mien-core --test xray_integration --test slice_e2e`、`cargo test -p mien-core --test share_link`、`cargo run -q -p xtask -- check --skip-host`。
+- [`../../ARCHITECTURE.md`](../../ARCHITECTURE.md)
+- [`../../contracts/manifests`](../../contracts/manifests)

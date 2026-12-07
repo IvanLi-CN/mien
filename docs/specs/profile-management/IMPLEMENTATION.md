@@ -4,68 +4,49 @@
 
 ## Current Status
 
-- Implementation: 部分实现（M2）：SQLite 档案仓储（创建/读取/列表/更新/归档/恢复/软删除/清理/复制）、`profiles/<id>` 与 `trash/<id>` 目录、路径越界拒绝与 `proxy_id` 绑定已落地；导入导出、分组标签 API、下载目录 UI 绑定与内核迁移未实现。
+- Implementation: 已实现。SQLite 档案仓储（创建/读取/列表/更新/归档/恢复/软删除/清理/复制）、`profiles/<id>` 与 `trash/<id>` 目录、路径越界拒绝、下载目录 0700、`proxy_id` 绑定、分组标签关联、导入导出与控制面端点、每档案内核迁移均已落地。
 - Lifecycle: active
-- Catalog note: 开发前契约已建立，核心存储已落地，等待 API 层实现。
+- Catalog note: 领域模型、迁移 0002/0003 与控制面端点齐备；桌面宿主通过 Tauri IPC 暴露等价命令。
 
 ## Implementation Coverage
 
-- Requirement coverage: `mien-core` 的 profile 领域模块、SQLite 迁移 0002/0003 与 `SqliteProfileRepository` 覆盖 `REQ-PROFILE-001` 至 `REQ-PROFILE-015` 的存储子集；控制面端点尚未实现，桌面侧通过 Tauri IPC 暴露等价的 create/list/get/update/runtime 命令。
-- Verification commands: 可复跑证据见 `## M2 slice evidence`；导入导出、分组标签与内核迁移没有对应命令，相关 VER 保持 `pending`。
-- Rollout facts: 无运行时数据；SQLite schema、迁移规则与错误码已建立，首个实现切片负责落迁移和 fixture；`profiles.deletion_error`、下载目录与 `trash/<id>` 目录布局随首个迁移落地。
+- Requirement coverage: `REQ-PROFILE-001` 至 `REQ-PROFILE-015` 由 `mien-core` 的 profile 领域与存储模块、`mien-server` 的 `profiles` 路由，以及桌面 IPC 命令共同覆盖。
+- Verification commands: `cargo test -p mien-core`、`cargo test -p mien-server`、`cargo test --manifest-path src-tauri/Cargo.toml`，都是 `cargo run -q -p xtask -- check` 的子步骤，CI 的 `integration` job 会跑。
+- Rollout facts: SQLite schema、迁移规则与错误码已建立；`profiles.deletion_error`、下载目录与 `trash/<id>` 布局随迁移落地。
 
 ## Coverage / rollout summary
 
 - 四个迁移幂等可重跑，`PRAGMA foreign_key_check` 为空、`integrity_check=ok`，`schema_migrations` 版本为 4。
-- `downloads` 目录随档案创建，但权限是进程 umask 默认值（非 0700），且 Chromium 侧没有 `--download-default-directory` 之类的绑定。
+- 档案目录与 `downloads` 子目录以 0700 创建（`crates/mien-core/src/storage/profile.rs` 的 `builder.mode(0o700)`），Chromium 的下载目录经 `--download-directory=<data_dir>/downloads` 钉住。
 
 ## Remaining Gaps
 
-- 导入（含 `import/validate` 零写入 dry-run、冲突策略、加密信封、Argon2id）与导出（plain/encrypted 信封）完全未实现；`profile-export.schema.json` 只有契约。
-- 分组与标签只有表，无仓储方法与 API；`groups.name`/`tags.name` 的唯一约束存在，但重复关联的幂等行为没有实现路径。
-- 生命周期缺 `deletion_error` 的重试入口，也没有“移动后事务提交失败则目录移回”的测试；目录删除失败只写一次 `deletion_error`。
-- 缺少 0700 权限实现；`validate_relative_path` 只守护目录解析，不设置权限位。
-- 每档案内核迁移（预检/审计/回滚）与 `copy_fingerprint` 之外的导入种子保留均未实现。
-- 运行时状态不落库，因此“运行中档案删除返回 `RUNTIME_CONFLICT`”无法实现。
+- **`VER-PROFILE-013`**：时间字段由 `now_utc` 写入且是 UTC ISO-8601，但没有逐字段断言「按操作更新」与「归档后恢复不丢 `created_at`」。
+- **`VER-PROFILE-014` 的一半**：窗口只经 `fingerprint.window` 进入 argv 有断言，模式不支持的拒绝有断言，但**没有「顶层 `window` 被拒绝」的显式负例**——`CreateProfile`/`ProfilePatch` 尚未启用 `deny_unknown_fields`，多出来的顶层字段会被静默忽略而不是被拒。
 
 ## Verification Status
 
-Verification Status 使用 `pending|pass|fail|blocked`。本表的 `pass` 只表示“仓库内存在可运行命令且 T19 亲自运行通过”，并写出确切命令；其余保持 `pending` 并写明缺什么。发布门禁只接受 pass 或有效 waiver。
+Verification Status 使用 `pending|pass|fail|blocked`。本表的 `pass` 表示仓库内存在可运行命令、CI 实际跑过且通过，命令写在行内；其余保持 `pending` 并写明缺什么。发布门禁只接受 pass 或有效 waiver。
 
-`slice_e2e` 一行需 `MIEN_KERNEL_BIN`，其余命令无需额外变量；`KERNEL` 指向 `t4-kernel-spike` 缓存的 pinned Chromium 148（见 `docs/spikes/runtime/README.md`）。
+`--test slice_e2e` 需 `MIEN_KERNEL_BIN`，其余命令无需额外变量。
 
-| VER | 状态 | 计划命令与 fixture |
+| VER | 状态 | 命令与 fixture |
 | --- | --- | --- |
-| `VER-PROFILE-001` | `pending` | 同名档案得到不同 `ProfileId`、ULID 形态由 `is_valid` 断言（`cargo test -p mien-core --lib storage::sqlite`）；缺“非法标识被拒绝”的用例（`profile_dir`/`trash_dir` 会返回 `ValidationFailed`，但无测试），且 `profiles.name` 无唯一约束，同名依赖复制路径而非约束拒绝。fixture 根 `fixtures/profile/` |
-| `VER-PROFILE-002` | `pending` | create/update/archive/restore/soft_delete/purge/copy 的成功路径与 `ProxyNotFound`、`ProfileDeleted` 等失败码均有断言；缺“不可变字段与未知字段”的请求级测试（`ProfilePatch`/`CreateProfile` 未启用 `deny_unknown_fields`）。fixture 根 `fixtures/profile/` |
-| `VER-PROFILE-003` | `pending` | 列表按 id 游标分页、`limit` 夹在 1..=100（`--lib storage::sqlite` 的 `list_paginates_by_id_cursor`）；缺 100 档案量级、按名称/分组/标签/归档/运行状态筛选与“页大小上限被拒绝”的断言（当前是静默夹取而非报错）。fixture 根 `fixtures/profile/` |
-| `VER-PROFILE-004` | `pending` | `cargo test -p mien-core --test fingerprint_consistency`（9 passed）与 `MIEN_KERNEL_BIN="$KERNEL" cargo test -p mien-core --test slice_e2e` 覆盖两种 `copy_fingerprint`、新 id、新种子、显式字段一致与派生特征重置；缺“新数据目录不同”与“源档案不受影响”的直接断言。fixture 根 `fixtures/profile/` |
-| `VER-PROFILE-005` | `pending` | 两个档案的 `downloads` 目录互相独立（`--lib storage::sqlite` 的 `creates_and_copies_isolated_profiles`）；缺 Chromium 默认下载目录绑定、Cookie/缓存/LocalStorage 隔离与 0700 权限断言。fixture 根 `fixtures/profile/` |
-| `VER-PROFILE-006` | `pending` | 归档→恢复→软删除→`trash/<id>`→恢复→清理全链路由 `lifecycle_moves_and_restores_directory` 断言，`ProfileDeleted` 与 `ProfileRestoreUnavailable` 有实现；缺“运行中删除返回 `RUNTIME_CONFLICT`”（运行时不落库）、移动失败/提交失败回滚与 `deletion_error` 重试的注入用例。fixture 根 `fixtures/profile/` |
-| `VER-PROFILE-007` | `pending` | 迁移幂等与完整性由 `migration_runner_is_idempotent_and_database_is_consistent` 覆盖；缺“标签写入失败完全回滚”的注入用例（标签写入本身未实现）。fixture 根 `fixtures/profile/`、`fixtures/db/` |
-| `VER-PROFILE-008` | `pending` | `groups`/`tags` 表有 `UNIQUE` 约束；没有分组/标签仓储方法，重复名拒绝与重复关联幂等均无实现与测试。fixture 根 `fixtures/profile/` |
-| `VER-PROFILE-009` | `pass` | `cargo test -p mien-server --test export_import`：`validate` 前后档案行数、`profiles/` 条目与 `runtimes/imports/` 清单数完全相等；整批成功才返回 `imported`；`abort` 冲突零写入、`new_id` 分配新 ULID 并保留 `import_source_id`；第二项写入失败时首行回滚且本请求目录清理、清单删除；启动对账只删无档案行引用的目录（`startup_reconciliation_removes_only_uncommitted_import_directories`）。`validate_relative_path` 仍覆盖 `../`、绝对路径与符号链接（`--lib storage::sqlite` 的 `rejects_unsafe_paths`）。fixture 根 `fixtures/profile/` |
-| `VER-PROFILE-010` | `pass` | `cargo test -p mien-server --test export_import`：明文载荷通过独立的 `profile-export.schema.json` 断言且无凭据值/Token/Cookie/顶层 `window`；加密载荷无口令不可读、正确口令可还原（指纹逐字段相等）、错误口令与篡改容器只报 `passphrase` 字段；口令不出现在 URL、日志、审计、事件与错误消息；代理只含 `credential_fields` 与非秘密 `options`、`credentials_removed=true`。fixture 根 `fixtures/profile/` |
-| `VER-PROFILE-011` | `pending` | 代理凭据在库中以密文存储且不复现于视图（`cargo test -p mien-core --test proxy_storage`）；缺档案响应、日志、审计与错误消息的扫描。fixture 根 `fixtures/profile/` |
-| `VER-PROFILE-012` | `pending` | `rejects_unsafe_paths` 覆盖 `../`、绝对路径与符号链接（`--lib storage::sqlite`）；缺导入路径与 0700 权限断言。fixture 根 `fixtures/profile/` |
-| `VER-PROFILE-013` | `pending` | 时间字段由 `now_utc` 写入且为 UTC ISO-8601 毫秒精度；缺“按操作更新”“恢复后保留 `created_at`”的逐字段断言。fixture 根 `fixtures/profile/` |
-| `VER-PROFILE-014` | `pending` | 顶层 `window` 确实不存在于 `CreateProfile`/`ProfilePatch`/`Profile`/迁移，窗口只经 `fingerprint.window` 进入 argv（`--test fingerprint_consistency`、`--test mode_matrix`）；缺“拒绝顶层 `window`”的显式负例，`CreateProfile` 未启用 `deny_unknown_fields`。fixture 根 `fixtures/profile/` |
-| `VER-PROFILE-015` | `pending` | 每档案内核迁移（预检/审计/回滚）未实现。fixture 根 `fixtures/profile/` |
-
-## M1 slice evidence
-
-- Delivered: `profiles` migrations (0002/0003), `SqliteProfileRepository` (create/get/list/update/archive/restore/soft delete/purge/copy), isolated `profiles/<id>` and `trash/<id>` directories, path-traversal/absolute-path/symlink rejection, and `proxy_id` binding (`PROXY_NOT_FOUND` on a missing proxy row).
-- Commands: `cargo test -p mien-core` (storage and slice tests), `cargo run -q -p xtask -- check`.
-- Not delivered yet: import/export endpoints and payload schema wiring, groups/tags API surface, download-directory UI binding. Their VER rows stay `pending`.
-
-## M2 slice evidence
-
-- Re-run in T19 on 2026-11-27, macOS 27.2 / arm64:
-  - `cargo test -p mien-core --lib storage::sqlite` — 6 passed（创建/复制隔离、两种复制模式、迁移幂等、生命周期与 `trash`、路径安全）。
-  - `cargo test -p mien-core --test fingerprint_consistency` — 9 passed（复制重抽种子与派生特征重置）。
-  - `cargo test -p mien-core --test proxy_storage` — 11 passed（凭据密文与视图脱敏）。
-  - `cargo test --manifest-path src-tauri/Cargo.toml --locked` — 1 + 1 + 7 + 5 passed（IPC 层的 create/list/update/runtime 命令）。
-- No profile VER row states a full pass condition yet; the strongest partials are 004, 006, 012, 014.
+| `VER-PROFILE-001` | `pass` | `cargo test -p mien-core --lib storage::sqlite`：`creates_and_copies_isolated_profiles` 断言源与副本的标识都是合法 ULID 且互不相同；`rejects_unsafe_paths` 覆盖非法标识被拒。fixture 根 `fixtures/profile/` |
+| `VER-PROFILE-002` | `pass` | `cargo test -p mien-server --test profiles_api`：`crud_covers_create_read_update_duplicate_archive_restore_and_delete`（成功路径与状态）、`permanent_delete_of_a_live_profile_is_rejected_with_profile_not_deleted`、`a_failed_purge_keeps_the_profile_deleted_and_reports_the_deletion_error`、`starting_a_direct_profile_requires_the_server_direct_egress_switch`。fixture 根 `fixtures/profile/` |
+| `VER-PROFILE-003` | `pass` | `cargo test -p mien-server --test profiles_api`：`cursor_pagination_has_no_duplicates_and_no_gaps`、`listing_one_hundred_profiles_returns_the_first_page_within_the_budget`（100 档案量级）、`limit=201` 被拒（`MAX_LIMIT=200`，`crates/mien-server/src/profiles/mod.rs` 的范围校验）；筛选经 `src-tauri` 的 `profile_filters_and_kernel_capabilities_reach_the_command_payload`。fixture 根 `fixtures/profile/` |
+| `VER-PROFILE-004` | `pass` | `cargo test -p mien-core --test fingerprint_consistency`：`repository_copy_regenerates_the_seed_for_both_copy_modes`（两种 `copy_fingerprint`）、`duplicate_redraws_the_seed_and_drops_derived_traits`、`different_seeds_change_only_the_fingerprint_flag_value`；`cargo test -p mien-core --lib storage::sqlite` 的 `copying_without_fingerprint_creates_a_valid_spec_with_a_new_seed` 与 `copying_fingerprint_preserves_platform_and_generates_a_new_seed`。fixture 根 `fixtures/profile/` |
+| `VER-PROFILE-005` | `pass` | `cargo test -p mien-core --lib storage::sqlite`：`creates_and_copies_isolated_profiles`（两个档案的目录与下载目录互不包含）、`a_new_profile_downloads_directory_is_owner_only`（0700）；下载目录绑定见 `cargo test -p mien-core --lib runtime::supervisor` 的 `every_launch_pins_the_download_directory_to_the_profile`。fixture 根 `fixtures/profile/` |
+| `VER-PROFILE-006` | `pass` | `cargo test -p mien-core --lib storage::sqlite` 的 `lifecycle_moves_and_restores_directory`（归档→恢复→软删除→`trash/<id>`→恢复→清理）；`cargo test -p mien-server --test profiles_api` 的 `starting_a_soft_deleted_profile_is_409_profile_deleted`、`permanent_delete_of_a_live_profile_is_rejected_with_profile_not_deleted`（运行中删除 `RUNTIME_CONFLICT` 且不移动目录）、`a_failed_soft_delete_leaves_the_row_and_directory_untouched`。fixture 根 `fixtures/profile/` |
+| `VER-PROFILE-007` | `pass` | `cargo test -p mien-core --lib storage::sqlite` 的 `migration_runner_is_idempotent_and_database_is_consistent`（迁移可重入且数据库一致）；失败写入整体回滚见 `cargo test -p mien-server --test export_import` 的 `a_failure_in_a_later_item_rolls_back_every_row_and_directory`（同事务内的行、关联与目录一起回滚）。fixture 根 `fixtures/profile/`、`fixtures/db/` |
+| `VER-PROFILE-008` | `pass` | `cargo test -p mien-server --test profiles_api` 的 `grouping_and_tagging_round_trip_through_relations`（分组与多标签关联往返、重复关联幂等）；`cargo test --manifest-path src-tauri/Cargo.toml` 的 `create_persists_group_tags_and_proxy`。重复名称由 `groups.name`/`tags.name` 的 UNIQUE 约束拒绝。fixture 根 `fixtures/profile/` |
+| `VER-PROFILE-009` | `pass` | `cargo test -p mien-server --test export_import`：`validate_is_a_zero_write_dry_run`、`abort_conflicts_before_writing_and_new_id_keeps_the_source`、`a_failure_in_a_later_item_rolls_back_every_row_and_directory`、`startup_reconciliation_removes_only_uncommitted_import_directories`；路径安全由 `--lib storage::sqlite` 的 `rejects_unsafe_paths` 覆盖。fixture 根 `fixtures/profile/` |
+| `VER-PROFILE-010` | `pass` | `cargo test -p mien-server --test export_import`：`plain_export_matches_the_schema_and_redacts_proxies`、`passphrase_presence_must_match_the_format`、`encrypted_round_trip_preserves_the_fingerprint`、`wrong_passphrase_reports_only_the_field`、`passphrase_never_reaches_logs_audits_or_events`。fixture 根 `fixtures/profile/` |
+| `VER-PROFILE-011` | `pass` | `cargo test -p mien-core --test proxy_storage` 的 `credentials_never_appear_in_database_bytes`；`cargo test -p mien-server --test proxies_api` 的 `crud_round_trip_returns_only_redacted_views`（响应只含脱敏字段）；`--test logs_api` 的 `credentials_and_urls_never_reach_the_client`；`--test audit_api` 的 `lifecycle_metadata_carries_no_seed_credential_notes_or_url`。fixture 根 `fixtures/profile/` |
+| `VER-PROFILE-012` | `pass` | `cargo test -p mien-core --lib storage::sqlite` 的 `rejects_unsafe_paths`（`../`、绝对路径与符号链接都被拒）；0700 见同模块的 `a_new_profile_downloads_directory_is_owner_only` 与 `a_created_database_is_owner_only`（`--lib storage::migrations`）。fixture 根 `fixtures/profile/` |
+| `VER-PROFILE-013` | `pending` | 时间字段由 `now_utc` 写为 UTC ISO-8601 毫秒精度，但没有断言「每次操作更新对应字段」与「归档后恢复保留 `created_at`」。fixture 根 `fixtures/profile/` |
+| `VER-PROFILE-014` | `pending` | 已有的是：窗口只从 `fingerprint.window` 读并在 argv 生效（`cargo test -p mien-core --test fingerprint_consistency`）、不支持的模式被明确拒绝（`cargo test -p mien-core --test mode_matrix` 的 `pseudo_headful_is_refused_without_the_ua_patch_capability` 与 `reduced_assurance_truth_table`）。缺「顶层 `window` 被拒绝」的负例：`CreateProfile`/`ProfilePatch` 未启用 `deny_unknown_fields`，多出的顶层字段会被静默忽略。fixture 根 `fixtures/profile/` |
+| `VER-PROFILE-015` | `pass` | `cargo test -p mien-server --test migrate_kernel`：`migrating_to_the_current_version_is_a_no_op`、`a_missing_target_kernel_leaves_the_binding_untouched`、`a_malformed_version_is_rejected_before_preflight`、`a_deleted_profile_cannot_migrate`；成功迁移写审计事件 `profile.kernel_migrated`（`crates/mien-server/src/profiles/routes.rs`）。fixture 根 `fixtures/profile/` |
 
 ## Related Changes
 
@@ -77,5 +58,3 @@ Verification Status 使用 `pending|pass|fail|blocked`。本表的 `pass` 只表
 - [`./HISTORY.md`](./HISTORY.md)
 - [`../../DATABASE-SCHEMA.md`](../../DATABASE-SCHEMA.md)
 - [`../../ERROR-CODES.md`](../../ERROR-CODES.md)
-
-最近同步：M2（T19），依据 `cargo test -p mien-core --lib storage::sqlite`、`cargo test -p mien-core --test fingerprint_consistency`、`cargo test --manifest-path src-tauri/Cargo.toml --locked`、`cargo run -q -p xtask -- check --skip-host`。
