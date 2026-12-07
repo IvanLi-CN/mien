@@ -70,6 +70,7 @@ pub fn router_with_timeout(state: AppState, timeout: Duration) -> Router {
         .merge(routes::profile_routes())
         .merge(routes::proxy_routes())
         .merge(routes::kernel_routes())
+        .merge(routes::openapi_routes())
         .merge(routes::settings_routes())
         .merge(audit::routes())
         .layer(TimeoutLayer::with_status_code(

@@ -45,7 +45,8 @@ async fn call(app: axum::Router, method: &str, path: &str) -> Response {
 }
 
 async fn json(response: Response) -> serde_json::Value {
-    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+    // 1 MiB：契约端点返回的 openapi.json 约 130 KiB，64 KiB 会直接 LengthLimitError。
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
         .await
         .expect("body");
     serde_json::from_slice(&bytes).expect("json body")
@@ -334,5 +335,34 @@ fn a_request_that_outlives_the_timeout_is_closed_with_408() {
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    });
+}
+
+// VER-API-002
+/// 运行时契约端点：与仓库文档是同一份，且无需认证。
+///
+/// 快照由 `bun run contracts:generate` 从 `openapi.yaml` 产出，
+/// `contracts:check` 拒绝任何漂移——所以这里能取到就说明两边一致。
+#[test]
+fn the_openapi_document_is_served_without_authentication() {
+    let (_dir, state, _pool) = migrated_root();
+    let rt = runtime();
+    rt.block_on(async move {
+        let app = router(state);
+        let response = call(app, "GET", "/api/v1/openapi.json").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("application/json")
+        );
+        let document = json(response).await;
+        assert_eq!(document["openapi"], "3.1.0");
+        assert!(
+            document["paths"]["/api/v1"].is_object(),
+            "the served document must be the same contract, not a stub"
+        );
     });
 }
