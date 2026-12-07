@@ -742,6 +742,88 @@ mod tests {
         let _ = std::fs::remove_dir_all(path);
     }
 
+    /// 时间戳必须是 `YYYY-MM-DDTHH:MM:SS.mmmZ`，不接受本地时区或秒精度。
+    fn assert_utc_iso8601(stamp: &str) {
+        let bytes = stamp.as_bytes();
+        assert_eq!(
+            bytes.len(),
+            24,
+            "expected YYYY-MM-DDTHH:MM:SS.mmmZ, got {stamp}"
+        );
+        for (index, expected) in [
+            (4, b'-'),
+            (7, b'-'),
+            (10, b'T'),
+            (13, b':'),
+            (16, b':'),
+            (19, b'.'),
+            (23, b'Z'),
+        ] {
+            assert_eq!(bytes[index], expected, "{stamp} is not UTC ISO-8601");
+        }
+        for (index, byte) in bytes.iter().enumerate() {
+            if matches!(index, 4 | 7 | 10 | 13 | 16 | 19 | 23) {
+                continue;
+            }
+            assert!(byte.is_ascii_digit(), "{stamp} is not UTC ISO-8601");
+        }
+    }
+
+    // VER-PROFILE-013
+    #[test]
+    fn timestamps_are_utc_iso8601_and_survive_archive_and_restore() {
+        let (runtime, repository, path) = setup();
+        runtime.block_on(async {
+            let created = repository
+                .create(input("timestamps"))
+                .await
+                .expect("create");
+            assert_utc_iso8601(&created.created_at);
+            assert_utc_iso8601(&created.updated_at);
+            assert_eq!(created.archived_at, None);
+            assert_eq!(created.deleted_at, None);
+
+            let archived = repository.archive(&created.id).await.expect("archive");
+            let archived_at = archived
+                .archived_at
+                .clone()
+                .expect("archived_at is written");
+            assert_utc_iso8601(&archived_at);
+            assert_eq!(archived.created_at, created.created_at);
+
+            let restored = repository
+                .restore(&created.id)
+                .await
+                .expect("restore archive");
+            assert_eq!(restored.archived_at, None, "恢复要清空 archived_at");
+            assert_eq!(
+                restored.created_at, created.created_at,
+                "归档后恢复不得丢失创建时间"
+            );
+            assert_utc_iso8601(&restored.updated_at);
+
+            let deleted = repository
+                .soft_delete(&created.id)
+                .await
+                .expect("soft delete");
+            assert_utc_iso8601(
+                deleted
+                    .deleted_at
+                    .as_deref()
+                    .expect("deleted_at is written"),
+            );
+            assert_eq!(deleted.created_at, created.created_at);
+
+            let back = repository
+                .restore(&created.id)
+                .await
+                .expect("restore deleted");
+            assert_eq!(back.deleted_at, None, "恢复要清空 deleted_at");
+            assert_eq!(back.created_at, created.created_at);
+        });
+        let _ = std::fs::remove_dir_all(path);
+    }
+
     #[cfg(unix)]
     #[test]
     fn rejects_unsafe_paths() {
