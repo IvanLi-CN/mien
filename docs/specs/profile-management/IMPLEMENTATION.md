@@ -21,7 +21,6 @@
 
 ## Remaining Gaps
 
-- **`VER-PROFILE-013`**：时间字段由 `now_utc` 写入且是 UTC ISO-8601，但没有逐字段断言「按操作更新」与「归档后恢复不丢 `created_at`」。
 - **`VER-PROFILE-014` 的一半**：窗口只经 `fingerprint.window` 进入 argv 有断言，模式不支持的拒绝有断言，但**没有「顶层 `window` 被拒绝」的显式负例**——`CreateProfile`/`ProfilePatch` 尚未启用 `deny_unknown_fields`，多出来的顶层字段会被静默忽略而不是被拒。
 
 ## Verification Status
@@ -44,7 +43,7 @@ Verification Status 使用 `pending|pass|fail|blocked`。本表的 `pass` 表示
 | `VER-PROFILE-010` | `pass` | `cargo test -p mien-server --test export_import`：`plain_export_matches_the_schema_and_redacts_proxies`、`passphrase_presence_must_match_the_format`、`encrypted_round_trip_preserves_the_fingerprint`、`wrong_passphrase_reports_only_the_field`、`passphrase_never_reaches_logs_audits_or_events`。fixture 根 `fixtures/profile/` |
 | `VER-PROFILE-011` | `pass` | `cargo test -p mien-core --test proxy_storage` 的 `credentials_never_appear_in_database_bytes`；`cargo test -p mien-server --test proxies_api` 的 `crud_round_trip_returns_only_redacted_views`（响应只含脱敏字段）；`--test logs_api` 的 `credentials_and_urls_never_reach_the_client`；`--test audit_api` 的 `lifecycle_metadata_carries_no_seed_credential_notes_or_url`。fixture 根 `fixtures/profile/` |
 | `VER-PROFILE-012` | `pass` | `cargo test -p mien-core --lib storage::sqlite` 的 `rejects_unsafe_paths`（`../`、绝对路径与符号链接都被拒）；0700 见同模块的 `a_new_profile_downloads_directory_is_owner_only` 与 `a_created_database_is_owner_only`（`--lib storage::migrations`）。fixture 根 `fixtures/profile/` |
-| `VER-PROFILE-013` | `pending` | 时间字段由 `now_utc` 写为 UTC ISO-8601 毫秒精度，但没有断言「每次操作更新对应字段」与「归档后恢复保留 `created_at`」。fixture 根 `fixtures/profile/` |
+| `VER-PROFILE-013` | `pass` | `cargo test -p mien-core --lib storage::sqlite` 的 `timestamps_are_utc_iso8601_and_survive_archive_and_restore`：创建、归档、恢复、软删除后各时间戳都是 `YYYY-MM-DDTHH:MM:SS.mmmZ`；归档与软删除分别写 `archived_at`/`deleted_at`；两次恢复都清空对应字段，且 `created_at` 全程不变。fixture 根 `fixtures/profile/` |
 | `VER-PROFILE-014` | `pending` | 已有的是：窗口只从 `fingerprint.window` 读并在 argv 生效（`cargo test -p mien-core --test fingerprint_consistency`）、不支持的模式被明确拒绝（`cargo test -p mien-core --test mode_matrix` 的 `pseudo_headful_is_refused_without_the_ua_patch_capability` 与 `reduced_assurance_truth_table`）。缺「顶层 `window` 被拒绝」的负例：`CreateProfile`/`ProfilePatch` 未启用 `deny_unknown_fields`，多出的顶层字段会被静默忽略。fixture 根 `fixtures/profile/` |
 | `VER-PROFILE-015` | `pass` | `cargo test -p mien-server --test migrate_kernel`：`migrating_to_the_current_version_is_a_no_op`、`a_missing_target_kernel_leaves_the_binding_untouched`、`a_malformed_version_is_rejected_before_preflight`、`a_deleted_profile_cannot_migrate`；成功迁移写审计事件 `profile.kernel_migrated`（`crates/mien-server/src/profiles/routes.rs`）。fixture 根 `fixtures/profile/` |
 
