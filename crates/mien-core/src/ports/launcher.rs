@@ -1,6 +1,4 @@
 //! 进程启动器端口：参数数组、独立进程组、超时终止，不经 shell。
-//!
-//! 占位归属：T9-D。
 
 use crate::error::CoreError;
 

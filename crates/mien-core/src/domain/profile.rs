@@ -1,6 +1,4 @@
 //! 档案聚合。数据模型见 `docs/ARCHITECTURE.md` §6 与 `docs/DATABASE-SCHEMA.md`。
-//!
-//! 占位归属：T9-A（创建/复制/导入/生命周期），启动入口由 T9-D 接入。
 
 use serde::{Deserialize, Serialize};
 

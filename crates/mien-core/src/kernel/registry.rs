@@ -1,6 +1,4 @@
 //! 已安装内核与能力清单。manifest schema：`docs/contracts/kernel-manifest.schema.json`。
-//!
-//! 占位归属：T4（清单结论）、T9-B（能力门禁）。
 
 use serde::{Deserialize, Serialize};
 
@@ -29,12 +27,4 @@ pub fn binary_sha256(path: &std::path::Path) -> Result<String, CoreError> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
-}
-
-/// 运行时校验可执行文件摘要；不符返回 `KERNEL_CHECKSUM_MISMATCH`。
-///
-/// # Errors
-/// 文件缺失或摘要不符。
-pub fn verify_binary(_install: &KernelInstall) -> Result<(), CoreError> {
-    todo!("T9-B：binary_sha256 校验")
 }

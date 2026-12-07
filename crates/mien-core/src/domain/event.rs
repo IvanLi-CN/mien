@@ -1,6 +1,4 @@
 //! 领域事件。先写 `event_log` 再广播（ADR-0008）；payload 契约见 `docs/contracts/events.schema.json`。
-//!
-//! 占位归属：T8（事件枚举与 payload），T9-D 落地 `EventSink` 适配。
 
 use serde::{Deserialize, Serialize};
 

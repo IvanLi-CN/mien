@@ -1,6 +1,4 @@
 //! 分组。名称唯一，冲突返回 `GROUP_NAME_CONFLICT`。
-//!
-//! 占位归属：T9-A。
 
 use serde::{Deserialize, Serialize};
 

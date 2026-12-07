@@ -618,5 +618,45 @@
   "dmg_contains_the_app",
   "gatekeeper_refuses_quarantined_adhoc_app",
   "release_notes_explain_checksum_and_manual_release"
+ ],
+ "KERNEL-010": [
+  "the_148_manifests_register_the_documented_known_issues",
+  "every_148_manifest_keeps_a_platform_sandbox_as_the_mitigation"
+ ],
+ "PRD-ACC-001": [
+  "create_start_status_stop_start_through_the_command_layer"
+ ],
+ "PRD-ACC-003": [
+  "golden_consistency_fixture_matches_all_three_launches"
+ ],
+ "PRD-ACC-004": [
+  "vless_traffic_traverses_shared_engine",
+  "vmess_traffic_traverses_shared_engine",
+  "shadowsocks_traffic_traverses_shared_engine",
+  "trojan_traffic_traverses_shared_engine",
+  "network_canary_measures_dns_webrtc_ipv6_and_doh"
+ ],
+ "PRD-ACC-005": [
+  "three_modes_launch_with_explicit_guarantees"
+ ],
+ "PRD-ACC-006": [
+  "real_kernel_reconciles_after_control_plane_restart",
+  "real_kernel_lifecycle_crash_and_hundred_cycles"
+ ],
+ "PRD-ACC-007": [
+  "encrypted_round_trip_preserves_the_fingerprint",
+  "a_failure_in_a_later_item_rolls_back_every_row_and_directory"
+ ],
+ "PRD-ACC-008": [
+  "a_cross_origin_cookie_write_is_rejected",
+  "engine_api_is_not_reachable_from_a_lan_address"
+ ],
+ "PRD-ACC-009": [
+  "management_operations_answer_within_the_local_network_budget",
+  "the_default_gate_admits_ten_and_refuses_the_eleventh"
+ ],
+ "PRD-ACC-010": [
+  "quarantine_attribute_present",
+  "清单覆盖每个可执行文件，未分类即阻断"
  ]
 }
