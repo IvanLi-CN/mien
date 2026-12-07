@@ -1950,3 +1950,31 @@ fn passphrase_never_reaches_logs_audits_or_events() {
         let _ = dir;
     });
 }
+
+// VER-API-013
+/// 导入载荷上限（8 MiB）独立于普通 JSON 上限（2 MiB）。
+///
+/// 一个 3 MiB 的信封必须能到达处理函数——否则全局层会把合法导入先拒掉。
+/// 载荷故意不是合法信封：能进到解析、而不是被 413 拦在门外，就是这条要证明的。
+#[test]
+fn an_import_body_above_the_global_limit_still_reaches_the_handler() {
+    let (_dir, state) = state();
+    let app = router(state);
+
+    runtime().block_on(async {
+        let session = login(app.clone()).await;
+        let body = vec![b'x'; mien_server::MAX_REQUEST_BODY_BYTES + 1024];
+        let response = Call::new(Method::POST, "/api/v1/profiles/import/validate")
+            .cookie(&session)
+            .csrf(&session)
+            .origin()
+            .json_bytes(body)
+            .send(app)
+            .await;
+        assert_ne!(
+            response.status(),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "the import route must accept bodies above the global 2 MiB limit"
+        );
+    });
+}

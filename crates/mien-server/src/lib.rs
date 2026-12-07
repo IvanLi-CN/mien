@@ -25,18 +25,28 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::extract::Request;
+use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::get};
 use serde::Serialize;
 use tower_http::set_header::SetResponseHeaderLayer;
+use tower_http::timeout::TimeoutLayer;
 
 use crate::state::AppState;
 
 /// 请求标识响应头。
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
+
+/// 普通 JSON 请求体上限。
+///
+/// 导入走自己的上限（`MAX_IMPORT_BYTES`），在各自路由上覆盖——否则 8 MiB 的
+/// 导入信封会在到达处理函数前就被这个层拒掉。
+pub const MAX_REQUEST_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+/// 单请求处理上限。WebSocket 升级不经过它：长连接不能被请求超时掐断。
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// `REQ-API-015` 的内容安全策略：同源资源、禁止内联脚本、禁止被嵌入。
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
@@ -45,7 +55,13 @@ pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'
 
 /// 组合完整路由。请求标识与安全头在全局层生效，包括 404 兜底。
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    router_with_timeout(state, REQUEST_TIMEOUT)
+}
+
+/// 与 [`router`] 相同，但请求超时可配；测试用它把超时压到毫秒级。
+pub fn router_with_timeout(state: AppState, timeout: Duration) -> Router {
+    // WebSocket 升级单独合并：长连接不能被请求超时掐断。
+    let request_scoped = Router::new()
         .route("/healthz", get(health::healthz))
         .route("/readyz", get(health::readyz))
         .route("/api/v1", get(discovery::discover))
@@ -55,11 +71,19 @@ pub fn router(state: AppState) -> Router {
         .merge(routes::proxy_routes())
         .merge(routes::kernel_routes())
         .merge(routes::settings_routes())
-        .merge(routes::event_routes())
         .merge(audit::routes())
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            timeout,
+        ));
+
+    Router::new()
+        .merge(request_scoped)
+        .merge(routes::event_routes())
         // 兜底先判定 API 面，再尝试静态文件与 SPA 入口（`REQ-API-004`）。
         .fallback(web::fallback)
         .with_state(state.clone())
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(middleware::from_fn_with_state(state, auth::enforce))
         .layer(middleware::from_fn(request_id))
         .layer(SetResponseHeaderLayer::overriding(

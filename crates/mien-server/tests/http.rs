@@ -282,3 +282,57 @@ fn migrations_are_applied_by_open() {
         .expect("version");
     assert!(version.unwrap_or(0) >= 1);
 }
+
+// VER-API-013
+/// 超过全局上限的 JSON 体在解析前就被拒，不会先分配再报错。
+#[test]
+fn an_oversized_json_body_is_rejected_before_it_is_parsed() {
+    let (_dir, state, _pool) = migrated_root();
+    let rt = runtime();
+    rt.block_on(async move {
+        let app = router(state);
+        let body = vec![b'x'; mien_server::MAX_REQUEST_BODY_BYTES + 1];
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    });
+}
+
+// VER-API-013
+/// 超时要把请求关掉，而不是让处理函数无限期跑下去。
+#[test]
+fn a_request_that_outlives_the_timeout_is_closed_with_408() {
+    let (_dir, state, _pool) = migrated_root();
+    let rt = runtime();
+    rt.block_on(async move {
+        // 用一个慢速请求体制造确定的慢请求：处理函数读 body 时会停在流上，
+        // 1ms 的超时必然先到期。比「打一个本来就慢的接口」可靠，也不依赖
+        // argon2 的耗时。
+        let app = mien_server::router_with_timeout(state, std::time::Duration::from_millis(1));
+        let stream = futures_util::stream::once(async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"{}"))
+        });
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from_stream(stream))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    });
+}
