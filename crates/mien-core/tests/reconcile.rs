@@ -403,6 +403,13 @@ async fn real_kernel_reconciles_after_control_plane_restart() {
         outcomes.first().map(|row| row.runtime_id.clone()),
         Some(runtime_id.clone())
     );
+    // 终止是异步的：孤儿进程的父级是 init，在它被回收前 `kill(-pgid, 0)`
+    // 仍会成功。瞬时断言会把「刚发完信号」读成「没杀掉」，所以有界轮询，
+    // 超时才判失败。
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while process_group_alive(pgid) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert!(!process_group_alive(pgid), "leftover group terminated");
     assert!(!root.join(&runtime_id).join("runtime.json").exists());
 
