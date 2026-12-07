@@ -66,6 +66,7 @@ fn launcher_args(options: &RuntimeOptions, headless: bool) -> Vec<String> {
             let owned_by_launcher = [
                 "--user-data-dir=",
                 "--remote-debugging-port=",
+                "--remote-debugging-address=",
                 "--use-mock-keychain",
                 "--password-store=",
                 // 下载落地区由 `RT-018` 钉在档案自己的目录里，调用方不得覆盖。
@@ -97,7 +98,10 @@ fn launcher_args(options: &RuntimeOptions, headless: bool) -> Vec<String> {
         }
     }
     if options.automation_api {
+        // 端口与地址成对出现：只给端口时内核会监听它自己的默认地址，
+        // 而 `REQ-RUNTIME-013` 要求 CDP 只能在回环上被访问。
         args.push("--remote-debugging-port=0".into());
+        args.push("--remote-debugging-address=127.0.0.1".into());
     }
     args
 }
@@ -1375,6 +1379,68 @@ mod tests {
                 .count(),
             1,
             "the keychain flag must not be duplicated: {args:?}"
+        );
+    }
+
+    // VER-RUNTIME-013
+    /// CDP 必须显式绑定回环，且调用方不能把它指到别处。
+    ///
+    /// 只给端口时内核会用自己编译进去的默认地址；那个默认值今天是回环，
+    /// 明天不保证——契约要求的是我们写下来的那个值。
+    #[test]
+    fn automation_binds_cdp_to_loopback_explicitly() {
+        let mut options = RuntimeOptions::new(
+            "rt-cdp",
+            ProfileId::new(),
+            "/tmp/kernel",
+            "unused",
+            "/tmp/rt-cdp",
+        );
+        options.automation_api = true;
+        // 档案 argv 试图把调试端口暴露到全网：必须被剔除。
+        options.launch_args = vec!["--remote-debugging-address=0.0.0.0".to_owned()];
+
+        let args = launcher_args(&options, false);
+
+        assert!(
+            args.iter()
+                .any(|arg| arg == "--remote-debugging-address=127.0.0.1"),
+            "CDP must be pinned to loopback: {args:?}"
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "--remote-debugging-address=0.0.0.0"),
+            "a caller must not expose CDP beyond loopback: {args:?}"
+        );
+        assert_eq!(
+            args.iter()
+                .filter(|arg| arg.starts_with("--remote-debugging-address="))
+                .count(),
+            1,
+            "the address flag must appear exactly once: {args:?}"
+        );
+    }
+
+    // VER-RUNTIME-013
+    /// 未开启自动化时不得出现任何调试端口。
+    #[test]
+    fn a_launch_without_automation_has_no_debug_port() {
+        let options = RuntimeOptions::new(
+            "rt-nocdp",
+            ProfileId::new(),
+            "/tmp/kernel",
+            "unused",
+            "/tmp/rt-nocdp",
+        );
+
+        let args = launcher_args(&options, false);
+
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.starts_with("--remote-debugging-")),
+            "no debugging flags without automation: {args:?}"
         );
     }
 
