@@ -147,4 +147,40 @@ mod tests {
         assert_eq!(rule_tag("x"), "rt:x:rule");
         assert_eq!(proxy_server_arg(9), "http://127.0.0.1:9")
     }
+
+    // VER-PROXY-004
+    /// 缺失的引擎二进制必须报「找不到」，而不是「摘要不符」。
+    ///
+    /// 两者对上层的含义不同：前者是没装，后者是被换过。混成一个码会让
+    /// 「有人替换了引擎」看起来像「环境没准备好」。
+    #[test]
+    fn a_missing_engine_binary_reports_not_found() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let error = verify_binary_sha256(&dir.path().join("xray"), "00").unwrap_err();
+        assert_eq!(error.code(), ErrorCode::ProxyEngineNotFound);
+    }
+
+    // VER-PROXY-004
+    /// 被换过的二进制必须报摘要不符：这是「这份文件就是清单钉的那个引擎」的唯一保证。
+    #[test]
+    fn a_swapped_engine_binary_reports_a_checksum_mismatch() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let binary = dir.path().join("xray");
+        std::fs::write(&binary, b"not the pinned engine").expect("write");
+        let error = verify_binary_sha256(&binary, &"00".repeat(32)).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::ProxyEngineChecksumMismatch);
+    }
+
+    // VER-PROXY-004
+    #[test]
+    fn a_matching_digest_is_accepted() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let binary = dir.path().join("xray");
+        std::fs::write(&binary, b"engine bytes").expect("write");
+        let digest = super::super::keys::sha256(b"engine bytes")
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        verify_binary_sha256(&binary, &digest).expect("a matching digest is accepted");
+    }
 }

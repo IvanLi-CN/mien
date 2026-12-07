@@ -22,7 +22,7 @@
 ## Remaining Gaps
 
 - **`VER-PROXY-003`**：一个引擎、按 key 共享出站、停止后释放都有测试；缺「沙箱校验失败时不创建任何代理资源」的断言。
-- **`VER-PROXY-004`**：`gateway::verify_binary_sha256` 会返回 `PROXY_ENGINE_NOT_FOUND`/`PROXY_ENGINE_CHECKSUM_MISMATCH`，但**没有对应测试**；「安装阶段校验 `sha256` 与 `asset_sha256` 一致」也没有实现路径。
+- **`VER-PROXY-004`**：运行时摘要校验已补齐测试（缺失、被换、匹配三条）。仍缺「安装阶段校验清单 `sha256` 与安装记录 `asset_sha256` 一致」——引擎没有安装流程可挂，这一半不是补测试能解决的。
 - **`VER-PROXY-011`**：IPv6 既没有代理也没有阻断，只有 `Unverified` 呈现；缺「无直连 IPv6」的用例。
 - **`VER-PROXY-017`**：回环管理 API 与非回环拒绝有测试；缺「运行时结束后入站端口关闭」与容器内外沙箱模式的探测结论。
 - **`VER-PROXY-019`**：引擎日志轮转与「不含配置、凭据、分享链接或目标 URL」没有断言。
@@ -40,7 +40,7 @@ Verification Status 使用 `pending|pass|fail|blocked`。本表的 `pass` 表示
 | `VER-PROXY-001` | `pass` | `cargo test -p mien-core --test proxy_e2e`（需 `MIEN_XRAY_BIN`）：`vless_traffic_traverses_shared_engine`、`vmess_traffic_traverses_shared_engine`、`shadowsocks_traffic_traverses_shared_engine`、`trojan_traffic_traverses_shared_engine`、`http_auth_traffic_traverses_shared_engine`；TUIC 被拒绝见 `--lib proxy::keys` 的 `tuic_has_stable_rejection`，未声明协议走目录错误码见 `--lib proxy::api` 的 `declared_protocols_use_catalogue_codes`。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-002` | `pass` | `cargo test -p mien-core --lib proxy::api`：`vmess_encodes_account_with_auto_security`、`shadowsocks_encodes_mapped_cipher`、`trojan_encodes_password`、`unknown_cipher_is_config_invalid`、`missing_credentials_report_stable_messages`；`cargo test -p mien-server --test proxies_api` 的 `crud_round_trip_returns_only_redacted_views`。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-003` | `pending` | `cargo test -p mien-core --lib proxy::engine` 的 `refcounts_share_and_remove_last`、`release_idempotent`、`replay_restores_the_shared_outbound_once` 与 `--test slice_e2e` 的 `slice_binds_a_proxy_and_releases_it`、`slice_attaches_the_real_shared_engine` 覆盖共享出站与释放；缺「沙箱校验失败时不创建任何代理资源」。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-004` | `pending` | `crates/mien-core/src/proxy/gateway.rs` 的 `verify_binary_sha256` 会返回 `PROXY_ENGINE_NOT_FOUND`/`PROXY_ENGINE_CHECKSUM_MISMATCH`，但**没有测试**；「安装阶段校验 `sha256` 与 `asset_sha256` 一致」没有实现。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-004` | `pending` | 运行时摘要校验：`cargo test -p mien-core --lib proxy::gateway` 的 `a_missing_engine_binary_reports_not_found`（缺失 → `PROXY_ENGINE_NOT_FOUND`）、`a_swapped_engine_binary_reports_a_checksum_mismatch`（被换 → `PROXY_ENGINE_CHECKSUM_MISMATCH`）、`a_matching_digest_is_accepted`；`EngineProcess::start` 走的就是这条路径。仍缺「安装阶段校验清单 `sha256` 与安装记录 `asset_sha256` 一致」——引擎没有安装流程。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-005` | `pass` | `cargo test -p mien-core --lib proxy::gateway`：`allocated_config_is_fixed_loopback`（每档案一个回环 HTTP 入站）、`bootstrap_is_loopback_block_first_and_ephemeral_request`（默认出站为 block）、`tags_and_proxy_arg`（带稳定 `ruleTag` 的路由规则）；`--lib proxy::engine` 的 `the_engine_argv_is_only_the_config_path`。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-006` | `pass` | `cargo test -p mien-core --lib proxy::api` 的 `loopback_only`、`--lib proxy::keys` 的 `credentials_never_serialize`、`cargo test -p mien-core --test proxy_storage` 的 `credentials_never_appear_in_database_bytes`、`cargo test -p mien-server --test proxies_api` 的 `crud_round_trip_returns_only_redacted_views`。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-007` | `pass` | `cargo test -p mien-core --lib proxy::gateway` 的 `allocated_config_is_fixed_loopback`（浏览器只看到本档案的回环地址）与 `cargo test -p mien-core --test proxy_e2e` 的 `engine_api_is_not_reachable_from_a_lan_address`。fixture 根 `fixtures/proxy/` |
