@@ -21,7 +21,6 @@
 
 ## Remaining Gaps
 
-- **`VER-FP-003`**：只断言 3–4 次逐字节相同，没有 100 次，也没有改变时钟与区域设置。
 - **`VER-FP-005`**：没有三平台品牌版本矩阵；清单只声明一个内核版本。
 - **`VER-FP-006`**：语言格式有 `valid_language` 校验，但没有对应用例，也没有规范化与代理地区冲突警告。
 - **`VER-FP-007`**：并发数只断言 8 被拒、12 通过；缺边界取值与三种清单形态（`per_platform_values`、仅 `values`、两者皆缺）的 fixture。
@@ -38,7 +37,7 @@ Verification Status 使用 `pending|pass|fail|blocked`。本表的 `pass` 表示
 | --- | --- | --- |
 | `VER-FP-001` | `pass` | `cargo test -p mien-core --lib fingerprint`：`validates_verified_spec_and_keeps_derived_traits_separate`、`rejects_unverified_manifest_values`、`rejects_unknown_credentials_and_missing_window`、`golden_argv_matches_exactly_and_builds_repeatably`（单个 `window-size`）；顶层 `window` 不在档案载荷、导出与数据库里，由 `cargo test -p mien-server --test export_import` 的 `plain_export_matches_the_schema_and_redacts_proxies` 断言。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-002` | `pass` | `cargo test -p mien-core --test fingerprint_consistency`：`generated_seed_is_cryptographically_sourced_and_nonzero`、`fresh_specs_never_repeat_a_seed_within_one_process`、`repository_copy_regenerates_the_seed_for_both_copy_modes`、`seed_derivation_is_deterministic_and_changes_with_seed`；导入保留种子可复现见 `cargo test -p mien-server --test export_import` 的 `encrypted_round_trip_preserves_the_fingerprint`。fixture 根 `fixtures/fingerprint/` |
-| `VER-FP-003` | `pending` | 现有断言是 3–4 次逐字节相同（`golden_argv_matches_exactly_and_builds_repeatably`、`repeated_launches_of_one_profile_produce_byte_identical_argv`），未做 100 次，也未改变时钟与区域设置。fixture 根 `fixtures/fingerprint/golden-argv/` |
+| `VER-FP-003` | `pass` | `cargo test -p mien-core --test fingerprint_consistency` 的 `one_hundred_builds_are_byte_identical_and_ignore_the_host_environment`：同一规格构造 100 次逐字节相同，并在改掉 `TZ`/`LANG`/`LC_ALL` 后仍逐字节相同。fixture 根 `fixtures/fingerprint/golden-argv/` |
 | `VER-FP-004` | `pass` | `cargo test -p mien-core --test kernel_probe`（需 `MIEN_KERNEL_BIN`，CI 的 `kernel tests` job 提供）：`every_fingerprint_field_is_collectable`、`canvas_and_webgl_readback_survive_and_report_their_difference`；不一致组合被拒由 `--lib fingerprint` 的 `rejects_unverified_manifest_values` 覆盖。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-005` | `pending` | 只有内联的 `brand_version` 主版本不得高于清单内核版本；没有三平台品牌版本矩阵，清单也只声明一个内核版本。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-006` | `pending` | `validate_spec_with_manifest` 会校验空语言、格式与重复项，但没有对应用例，也没有规范化与代理地区冲突警告。fixture 根 `fixtures/fingerprint/` |

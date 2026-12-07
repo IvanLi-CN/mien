@@ -256,6 +256,44 @@ fn repeated_launches_of_one_profile_produce_byte_identical_argv() {
     assert!(first.argv.iter().any(|arg| arg == "--fingerprint=148001"));
 }
 
+// VER-FP-003
+/// 100 次构造必须逐字节相同，且宿主环境不得进入参数数组。
+///
+/// 环境变量在这里是**改掉**再看：`TZ`/`LANG`/`LC_ALL` 一旦影响输出，同一份规格
+/// 在不同机器上就会得到不同 argv，「同种子可复现」随之失效。
+#[test]
+fn one_hundred_builds_are_byte_identical_and_ignore_the_host_environment() {
+    let manifest = load_pinned_manifest().expect("pinned manifest");
+    let profile = spec(148_001);
+    let baseline = build_launch_argv(&profile, &manifest, Path::new(PROFILE_DIR))
+        .expect("launch")
+        .argv;
+
+    for launch in 0..100 {
+        let next = build_launch_argv(&profile, &manifest, Path::new(PROFILE_DIR))
+            .unwrap_or_else(|error| panic!("launch {launch}: {error}"));
+        assert_eq!(next.argv, baseline, "launch {launch} is not byte-identical");
+    }
+
+    for (key, value) in [
+        ("TZ", "Pacific/Kiritimati"),
+        ("LANG", "tr_TR.UTF-8"),
+        ("LC_ALL", "tr_TR.UTF-8"),
+    ] {
+        let previous = std::env::var_os(key);
+        // SAFETY: 本二进制里的其余用例都不读这三个变量，也不并发读写进程环境。
+        unsafe { std::env::set_var(key, value) };
+        let plan = build_launch_argv(&profile, &manifest, Path::new(PROFILE_DIR))
+            .unwrap_or_else(|error| panic!("{key}: {error}"));
+        // SAFETY: 同上；恢复原值后再断言，避免把环境影响留给后面的用例。
+        match previous {
+            Some(previous) => unsafe { std::env::set_var(key, previous) },
+            None => unsafe { std::env::remove_var(key) },
+        }
+        assert_eq!(plan.argv, baseline, "{key} must not reach argv");
+    }
+}
+
 #[test]
 fn different_seeds_change_only_the_fingerprint_flag_value() {
     let manifest = load_pinned_manifest().expect("pinned manifest");
