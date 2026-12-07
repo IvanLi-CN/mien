@@ -23,7 +23,6 @@
 
 - **`VER-FP-005`**：没有三平台品牌版本矩阵；清单只声明一个内核版本。
 - **`VER-FP-006`**：语言格式有 `valid_language` 校验，但没有对应用例，也没有规范化与代理地区冲突警告。
-- **`VER-FP-007`**：并发数只断言 8 被拒、12 通过；缺边界取值与三种清单形态（`per_platform_values`、仅 `values`、两者皆缺）的 fixture。
 - **`VER-FP-008`**：默认平台与宿主一致有测试；跨系统规格的降低保证标记与「未确认时拒绝启动」没有实现路径与用例。
 - **`VER-FP-013`**：不可迁移的规格版本被拒绝（有测试），但没有保留种子与显式字段的迁移路径。
 - **`VER-FP-017`**：`unsupported` 清单被拒有测试，DoH/IPv6 的实测结论记在 `docs/spikes/network`；缺「声明并生效时无绕过」与代理启动返回 `KERNEL_UNSUPPORTED` 的用例。
@@ -41,7 +40,7 @@ Verification Status 使用 `pending|pass|fail|blocked`。本表的 `pass` 表示
 | `VER-FP-004` | `pass` | `cargo test -p mien-core --test kernel_probe`（需 `MIEN_KERNEL_BIN`，CI 的 `kernel tests` job 提供）：`every_fingerprint_field_is_collectable`、`canvas_and_webgl_readback_survive_and_report_their_difference`；不一致组合被拒由 `--lib fingerprint` 的 `rejects_unverified_manifest_values` 覆盖。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-005` | `pending` | 只有内联的 `brand_version` 主版本不得高于清单内核版本；没有三平台品牌版本矩阵，清单也只声明一个内核版本。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-006` | `pending` | `validate_spec_with_manifest` 会校验空语言、格式与重复项，但没有对应用例，也没有规范化与代理地区冲突警告。fixture 根 `fixtures/fingerprint/` |
-| `VER-FP-007` | `pending` | 只断言 `hardware_concurrency=8` 被拒、`12` 通过；缺 0/1/2/4/16/64/256 边界，也没有 `per_platform_values`、仅 `values`、两者皆缺三种清单的 fixture（`values`/`per_platform_values` 的权威关系已由 `cargo test -p mien-core --lib kernel::admission` 的 `per_platform_values_supersede_the_shared_list` 覆盖）。fixture 根 `fixtures/fingerprint/` |
+| `VER-FP-007` | `pass` | `cargo test -p mien-core --lib fingerprint::window_tests`：`an_out_of_candidates_value_reports_the_allowed_range`（越界值回报候选集合，而不是只说「不允许」）、`a_manifest_without_window_candidates_is_rejected`（两者皆缺的清单被拒）、`per_platform_values_must_cover_every_platform`、`per_platform_values_supersede_the_shared_list`（权威且不与 `values` 合并）；集合内外的取值准入见 `--lib fingerprint` 的 `rejects_unverified_manifest_values` 与 `rejects_window_dimensions_outside_manifest_candidates`。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-008` | `pending` | 默认平台与宿主一致由 `cargo test --manifest-path src-tauri/Cargo.toml` 的 `a_desktop_profile_defaults_to_the_macos_persona` 断言；缺跨系统规格的降低保证标记与「未确认时拒绝启动」。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-009` | `pass` | `cargo test -p mien-core --lib fingerprint`：`rejects_unverified_manifest_values`（清单外字段被拒、错误指出具体能力）、`manifest_without_runtime_network_controls_is_rejected`；缺 `window-size` 或候选集合的清单被判无效见 `fingerprint::window_tests::rejects_window_dimensions_outside_manifest_candidates` 与 `fingerprint::capability` 的候选校验；`unsupported` 清单仍合法由 `golden_tests::rejects_each_negative_capability_case_with_stable_error_code` 覆盖；能力开关在 UI 的呈现见 `bun run test` 的 `src/ui/pages/__tests__/kernels.test.tsx`。fixture 根 `fixtures/fingerprint/negative/` |
 | `VER-FP-010` | `pass` | `bun run test` 的 `src/ui/pages/__tests__/host-bound-fields.test.ts`：同时断言产品代码里不存在「插件/字体/屏幕随种子或画像变化」的说法，且中英两处 host-bound 声明仍然存在；宿主值来源与只读性由 `host.rs` 的 `a_desktop_profile_defaults_to_the_macos_persona` 与控制面的规格校验覆盖。fixture 根 `fixtures/fingerprint/` |

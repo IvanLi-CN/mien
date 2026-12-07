@@ -256,9 +256,10 @@ pub fn validate_spec_with_manifest(
         return Err(capability::invalid("timezone has invalid format"));
     }
     if !(320..=7680).contains(&spec.window.width) || !(240..=4320).contains(&spec.window.height) {
-        return Err(capability::invalid(
-            "window dimensions are outside the allowed range",
-        ));
+        return Err(capability::invalid(format!(
+            "window dimensions are outside the allowed range (width 320..=7680, height 240..=4320), got {}x{}",
+            spec.window.width, spec.window.height
+        )));
     }
 
     manifest.supports_string(

@@ -159,6 +159,18 @@ impl CapabilityManifest {
             .unwrap_or(flag.values.as_slice())
     }
 
+    /// 把候选集合渲染成一行放进错误消息。
+    ///
+    /// `SPEC` 要求越界值回报可选范围：只说「不允许」对上层的排障没有帮助，
+    /// 而范围本来就来自清单，不是秘密。
+    fn allowed_values(candidates: &[Value]) -> String {
+        candidates
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     /// Check a string flag against its declared type and candidates.
     pub fn supports_string(
         &self,
@@ -181,7 +193,8 @@ impl CapabilityManifest {
                 .any(|candidate| candidate.as_str() == Some(value))
         {
             return Err(unsupported(format!(
-                "flag `{name}` does not allow `{value}`"
+                "flag `{name}` does not allow `{value}`; allowed: {}",
+                Self::allowed_values(candidates)
             )));
         }
         Ok(())
@@ -208,7 +221,8 @@ impl CapabilityManifest {
             .any(|candidate| candidate.as_u64() == Some(u64::from(value)))
         {
             return Err(unsupported(format!(
-                "flag `{name}` does not allow `{value}`"
+                "flag `{name}` does not allow `{value}`; allowed: {}",
+                Self::allowed_values(candidates)
             )));
         }
         Ok(())
