@@ -602,6 +602,14 @@ function generatedClientCheck() {
     const actual = readFileSync(generated, "utf8");
     if (snapshot !== actual)
       throw new Error("generated OpenAPI client snapshot differs; run bun run contracts:generate");
+
+    // 运行时端点的 JSON 快照：同一份文档的另一种序列化，也拒绝漂移。
+    const jsonSnapshotPath = rel("docs/contracts/generated/openapi.json");
+    if (!statSync(jsonSnapshotPath, { throwIfNoEntry: false })?.isFile())
+      throw new Error("generated OpenAPI JSON snapshot is missing");
+    const expectedJson = `${JSON.stringify(parse(read("docs/contracts/openapi.yaml"), { uniqueKeys: true }), null, 2)}\n`;
+    if (read("docs/contracts/generated/openapi.json") !== expectedJson)
+      throw new Error("generated OpenAPI JSON snapshot differs; run bun run contracts:generate");
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }

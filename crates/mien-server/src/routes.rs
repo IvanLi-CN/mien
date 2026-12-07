@@ -43,6 +43,25 @@ pub fn kernel_routes() -> Router<AppState> {
     crate::kernels::routes()
 }
 
+/// 运行时契约快照。
+///
+/// 与 `docs/contracts/openapi.yaml` 是同一份文档：快照由
+/// `bun run contracts:generate` 产出，`contracts:check` 拒绝任何漂移。
+/// 内嵌而不是启动时解析，服务端因此不需要 YAML 依赖。
+const OPENAPI_JSON: &str = include_str!("../../../docs/contracts/generated/openapi.json");
+
+async fn openapi_document() -> ([(axum::http::HeaderName, &'static str); 1], &'static str) {
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        OPENAPI_JSON,
+    )
+}
+
+/// 公开的契约端点；公开白名单在 [`crate::auth`] 里声明。
+pub fn openapi_routes() -> Router<AppState> {
+    Router::new().route("/api/v1/openapi.json", get(openapi_document))
+}
+
 /// 部署只读状态（`UI-017`）。
 pub fn settings_routes() -> Router<AppState> {
     crate::settings::routes()
