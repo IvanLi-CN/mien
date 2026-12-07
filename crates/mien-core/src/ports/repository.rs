@@ -1,6 +1,4 @@
 //! 档案仓储端口；SQLite 适配器在 `mien-core::storage::sqlite`。
-//!
-//! 占位归属：T9-A。
 
 use crate::domain::profile::{
     CopyOptions, CreateProfile, Profile, ProfileId, ProfilePage, ProfilePatch, ProfileQuery,
