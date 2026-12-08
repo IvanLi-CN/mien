@@ -1404,6 +1404,9 @@ pub async fn start(state: &AppState, id: &str) -> Result<view::RuntimeView, ApiE
         proxy,
         stop_timeout: Duration::from_secs(5),
         restart: RestartPolicy::none(),
+        // REQ-FP-008：HTTP 契约没有跨系统确认输入，控制面不得替调用方确认。
+        // 平台与宿主不一致的档案因此以 FINGERPRINT_INVALID 拒绝启动。
+        persona_confirmed: false,
     };
     let result = request.start(state.supervisor(), &runtime_id).await;
 

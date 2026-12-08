@@ -13,6 +13,8 @@ use std::time::Duration;
 
 use crate::domain::profile::{Profile, ProfileMode, ProfileStatus};
 use crate::error::{CoreError, ErrorCode};
+use crate::fingerprint::persona;
+use crate::fingerprint::spec::Platform;
 use crate::fingerprint::{
     CapabilityManifest, Enforcement, LaunchPlan, NetworkScope, build_launch_argv_for_mode,
 };
@@ -60,6 +62,11 @@ pub struct StartProfile<'a> {
     pub stop_timeout: Duration,
     /// 崩溃后的有界重启策略；`RestartPolicy::none()` 是最保守的选择。
     pub restart: RestartPolicy,
+    /// 调用方是否已显式确认跨系统画像（`REQ-FP-008`）。
+    ///
+    /// 这是启动输入，不是默认值：宿主对齐的画像不需要它，跨系统画像没它
+    /// 就被拒绝。调用方必须自己决定传什么，不能靠一个静默的 `Default`。
+    pub persona_confirmed: bool,
 }
 
 impl std::fmt::Debug for StartProfile<'_> {
@@ -97,7 +104,8 @@ impl StartProfile<'_> {
     /// # Errors
     /// Non-active profiles, a mode the kernel manifest cannot support
     /// (`RUNTIME_MODE_UNSUPPORTED`), unverified fingerprints, a missing proxy
-    /// engine, or a kernel that fails to start.
+    /// engine, an unconfirmed cross-system persona (`FINGERPRINT_INVALID`), or
+    /// a kernel that fails to start.
     pub async fn start(
         &self,
         supervisor: &RuntimeSupervisor,
@@ -114,8 +122,6 @@ impl StartProfile<'_> {
         }
 
         let data_dir = profile_data_dir(&self.data_root, &self.profile.id.0);
-        std::fs::create_dir_all(&data_dir).map_err(|_| CoreError::Storage)?;
-
         let scope = if self.profile.proxy_id.is_some() {
             NetworkScope::Proxied
         } else {
@@ -131,7 +137,18 @@ impl StartProfile<'_> {
             self.profile.mode,
             scope,
         )?;
+        // REQ-FP-008: a cross-system persona is refused before the profile
+        // directory exists or a kernel process is spawned, unless the caller
+        // passed the explicit confirmation. Host alignment is never assumed;
+        // a caller that attached proxy resources owns releasing them on error.
+        let persona = persona::admit_persona(
+            Platform::host(),
+            self.profile.fingerprint.platform,
+            self.persona_confirmed,
+        )?;
+        std::fs::create_dir_all(&data_dir).map_err(|_| CoreError::Storage)?;
         let mut disclosures = Vec::new();
+        persona.push_limitation(&mut disclosures);
         if let Some(limitation) = launch.limitation {
             disclosures.push(limitation.to_owned());
         }
@@ -337,12 +354,12 @@ mod tests {
     }
 
     fn profile(proxy_id: Option<&str>) -> Profile {
-        use crate::fingerprint::spec::{FingerprintSpec, Platform};
+        use crate::fingerprint::spec::FingerprintSpec;
         Profile {
             id: crate::domain::profile::ProfileId::new(),
             name: "slice".into(),
             status: ProfileStatus::Active,
-            fingerprint: FingerprintSpec::fresh(Platform::Macos).expect("fresh spec"),
+            fingerprint: FingerprintSpec::host_aligned().expect("host-aligned spec"),
             start_url: None,
             notes: None,
             kernel_version: "148".into(),
@@ -394,6 +411,7 @@ mod tests {
             proxy: None,
             stop_timeout: Duration::from_secs(1),
             restart: RestartPolicy::none(),
+            persona_confirmed: false,
         };
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let supervisor = RuntimeSupervisor::new(std::env::temp_dir());
@@ -421,6 +439,7 @@ mod tests {
             proxy: Some(&proxy),
             stop_timeout: Duration::from_secs(1),
             restart: RestartPolicy::none(),
+            persona_confirmed: false,
         };
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let supervisor = RuntimeSupervisor::new(dir.path());
@@ -457,6 +476,7 @@ mod tests {
             proxy: None,
             stop_timeout: Duration::from_secs(2),
             restart: RestartPolicy::none(),
+            persona_confirmed: false,
         };
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let supervisor = RuntimeSupervisor::new(dir.path());
@@ -508,6 +528,7 @@ mod tests {
             proxy: Some(&proxy),
             stop_timeout: Duration::from_secs(2),
             restart: RestartPolicy::none(),
+            persona_confirmed: false,
         };
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let supervisor = RuntimeSupervisor::new(dir.path());
@@ -562,5 +583,96 @@ mod tests {
             proxy.detached.lock().expect("lock").as_slice(),
             ["rt-proxied".to_owned()]
         );
+    }
+
+    /// 与宿主不同的画像平台；用于覆盖跨系统路径而不依赖具体宿主。
+    fn cross_system_platform() -> Platform {
+        match Platform::host().expect("supported host") {
+            Platform::Linux => Platform::Macos,
+            _ => Platform::Linux,
+        }
+    }
+
+    fn cross_system_profile() -> Profile {
+        let mut profile = profile(None);
+        profile.fingerprint.platform = cross_system_platform();
+        profile.fingerprint.platform_version = match profile.fingerprint.platform {
+            Platform::Windows => "10.0.0",
+            Platform::Macos => "14.5",
+            Platform::Linux => "6.8.0",
+        }
+        .to_owned();
+        profile
+    }
+
+    /// REQ-FP-008: 未确认的跨系统画像在创建目录、代理资源或进程之前被拒绝。
+    #[test]
+    fn an_unconfirmed_cross_system_persona_is_refused_before_any_resource() {
+        let manifest = load_pinned_manifest().expect("manifest");
+        let profile = cross_system_profile();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let request = StartProfile {
+            profile: &profile,
+            // 故意使用不存在的可执行文件：拒绝必须发生在任何资源之前。
+            binary: "/nonexistent".into(),
+            binary_sha256: String::new(),
+            manifest: &manifest,
+            data_root: dir.path().to_path_buf(),
+            sandbox_kind: "none".into(),
+            proxy: None,
+            stop_timeout: Duration::from_secs(1),
+            restart: RestartPolicy::none(),
+            persona_confirmed: false,
+        };
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let supervisor = RuntimeSupervisor::new(dir.path());
+        let error = runtime
+            .block_on(request.start(&supervisor, "rt-cross"))
+            .expect_err("an unconfirmed cross-system persona must not start");
+        assert_eq!(error.code(), ErrorCode::FingerprintInvalid);
+        assert_eq!(error.code_str(), "FINGERPRINT_INVALID");
+        assert!(supervisor.state("rt-cross").is_none());
+        assert!(
+            !profile_data_dir(dir.path(), &profile.id.0).exists(),
+            "a refused launch must not create the profile directory"
+        );
+    }
+
+    /// REQ-FP-008: 确认后可以启动，但启动结果必须带上降低保证标记。
+    #[cfg(unix)]
+    #[test]
+    fn a_confirmed_cross_system_launch_discloses_the_reduced_assurance_marker() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (binary, digest) = fake_kernel(dir.path());
+        let manifest = load_pinned_manifest().expect("manifest");
+        let profile = cross_system_profile();
+        let request = StartProfile {
+            profile: &profile,
+            binary,
+            binary_sha256: digest,
+            manifest: &manifest,
+            data_root: dir.path().to_path_buf(),
+            sandbox_kind: "none".into(),
+            proxy: None,
+            stop_timeout: Duration::from_secs(2),
+            restart: RestartPolicy::none(),
+            persona_confirmed: true,
+        };
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let supervisor = RuntimeSupervisor::new(dir.path());
+        let started = runtime
+            .block_on(request.start(&supervisor, "rt-confirmed"))
+            .expect("a confirmed cross-system launch is admitted");
+        assert!(
+            started
+                .disclosures
+                .iter()
+                .any(|line| line.contains("Cross-system persona")),
+            "a cross-system launch must disclose the reduction: {:?}",
+            started.disclosures
+        );
+        runtime
+            .block_on(supervisor.stop("rt-confirmed"))
+            .expect("stop");
     }
 }

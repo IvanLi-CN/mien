@@ -271,6 +271,42 @@ async fn create_profile(app: axum::Router, session: &Session, name: &str) -> Val
     body_json(response).await
 }
 
+/// 与上面相同，但指纹由调用方给出。
+async fn create_profile_with(
+    app: axum::Router,
+    session: &Session,
+    name: &str,
+    fingerprint: Value,
+) -> Value {
+    let mut input = profile_input(name);
+    input["fingerprint"] = fingerprint;
+    let response = Call::new(Method::POST, "/api/v1/profiles")
+        .cookie(session)
+        .csrf(session)
+        .origin()
+        .json(input)
+        .send(app)
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED, "create {name}");
+    body_json(response).await
+}
+
+/// 宿主对齐的指纹（`REQ-FP-008`）。
+///
+/// 跨系统画像需要显式确认，而 HTTP 启动契约没有该输入；真实内核用例要验证的是
+/// 启动与停止路径本身，所以它们的画像必须与宿主一致。
+fn host_fingerprint() -> Value {
+    let mut value = fingerprint();
+    if cfg!(target_os = "linux") {
+        value["platform"] = json!("linux");
+        value["platform_version"] = json!("6.8.0");
+    } else if cfg!(target_os = "windows") {
+        value["platform"] = json!("windows");
+        value["platform_version"] = json!("10.0.0");
+    }
+    value
+}
+
 // ---------------------------------------------------------------------------
 // CRUD 全链路
 // ---------------------------------------------------------------------------
@@ -744,7 +780,8 @@ fn idempotent_start_does_not_start_twice_and_conflicts_on_a_different_body() {
     rt.block_on(async move {
         let app = router(state.clone());
         let session = login(app.clone()).await;
-        let created = create_profile(app.clone(), &session, "idempotent").await;
+        let created =
+            create_profile_with(app.clone(), &session, "idempotent", host_fingerprint()).await;
         let id = created["id"].as_str().expect("id").to_owned();
 
         let first = Call::new(Method::POST, format!("/api/v1/profiles/{id}/start"))
@@ -1281,6 +1318,54 @@ fn query_parsing_rejects_unknown_grid_and_accepts_the_openapi_defaults() {
 // 真实内核
 // ---------------------------------------------------------------------------
 
+// REQ-FP-008
+/// 跨系统画像在 HTTP 启动路径上必须被拒绝：控制面不替调用方确认。
+///
+/// 拒绝发生在 `StartProfile::start` 内、进程创建之前，所以这里只需要一个存在
+/// 的内核文件，不需要可执行的内核。
+#[test]
+fn an_unconfirmed_cross_system_persona_is_refused_over_http() {
+    let (dir, state) = state();
+    let kernel = dir.path().join("kernel-not-spawned");
+    std::fs::write(&kernel, b"#!/bin/sh\n").expect("kernel placeholder");
+    let rt = runtime();
+    let state = state.with_kernel_bin(Some(kernel));
+    rt.block_on(async move {
+        let app = router(state.clone());
+        let session = login(app.clone()).await;
+        // 与宿主不同的画像平台；夹具的 macOS 画像在 macOS 宿主上不成立，换 linux。
+        let mut cross = fingerprint();
+        if cfg!(target_os = "macos") {
+            cross["platform"] = json!("linux");
+            cross["platform_version"] = json!("6.8.0");
+        }
+        let created = create_profile_with(app.clone(), &session, "cross-system", cross).await;
+        let id = created["id"].as_str().expect("id").to_owned();
+
+        let start = Call::new(Method::POST, format!("/api/v1/profiles/{id}/start"))
+            .cookie(&session)
+            .csrf(&session)
+            .origin()
+            .send(app)
+            .await;
+        assert_eq!(start.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body_json(start).await["code"], "FINGERPRINT_INVALID");
+
+        // 被拒绝的启动只留下终态的失败行，不产生运行中的运行时。
+        let rows: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT state, last_error FROM runtimes WHERE profile_id=?1")
+                .bind(&id)
+                .fetch_all(state.db().expect("db"))
+                .await
+                .expect("runtime rows");
+        assert_eq!(
+            rows,
+            vec![("failed".to_owned(), Some("FINGERPRINT_INVALID".to_owned()))],
+            "a refused cross-system start is terminal and names the stable code"
+        );
+    });
+}
+
 /// 真实启动一次：`MIEN_KERNEL_BIN` 缺失时显式跳过。
 ///
 /// 覆盖 `REQ-API-021` 的 `isolation`/`direct`/`reduced_assurance` 与
@@ -1301,7 +1386,8 @@ fn real_kernel_start_reports_running_and_stops_cleanly() {
     rt.block_on(async move {
         let app = router(state.clone());
         let session = login(app.clone()).await;
-        let created = create_profile(app.clone(), &session, "real-kernel").await;
+        let created =
+            create_profile_with(app.clone(), &session, "real-kernel", host_fingerprint()).await;
         let id = created["id"].as_str().expect("id").to_owned();
 
         let started = Call::new(Method::POST, format!("/api/v1/profiles/{id}/start"))

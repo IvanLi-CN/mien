@@ -474,6 +474,8 @@ async fn real_kernel_reconciles_after_control_plane_restart() {
         proxy: None,
         stop_timeout: Duration::from_secs(5),
         restart: RestartPolicy::none(),
+        // 夹具固定 macOS 画像；非 macOS 宿主上这是显式确认的跨系统启动。
+        persona_confirmed: true,
     };
     let runtime_id = format!("rt-{}", profile.id.0);
 

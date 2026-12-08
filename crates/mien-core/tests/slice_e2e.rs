@@ -153,6 +153,8 @@ async fn start_profile(
         proxy,
         stop_timeout: Duration::from_secs(5),
         restart: mien_core::runtime::RestartPolicy::none(),
+        // 夹具固定 macOS 画像；非 macOS 宿主上这是显式确认的跨系统启动。
+        persona_confirmed: true,
     };
     request
         .start(supervisor, &format!("rt-{}", profile.id.0))
@@ -327,6 +329,7 @@ fn inactive_profiles_are_refused() {
         proxy: None,
         stop_timeout: Duration::from_secs(2),
         restart: mien_core::runtime::RestartPolicy::none(),
+        persona_confirmed: true,
     };
     let error = runtime
         .block_on(request.start(&supervisor, "rt-archived"))
@@ -402,6 +405,7 @@ fn slice_attaches_the_real_shared_engine() {
         proxy: Some(&attach),
         stop_timeout: Duration::from_secs(5),
         restart: mien_core::runtime::RestartPolicy::none(),
+        persona_confirmed: true,
     };
     let started = runtime
         .block_on(async { request.start(&supervisor, &runtime_id).await })

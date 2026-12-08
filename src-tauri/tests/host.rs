@@ -90,8 +90,8 @@ fn creates_lists_and_updates_profiles() {
 
 /// `PRD-FR-009`：主机对齐预设 —— macOS 宿主默认 macOS 画像。
 ///
-/// 桌面端在 `fingerprint: None` 时走 `FingerprintSpec::fresh(Platform::Macos)`。
-/// 这条默认值是「默认主机对齐」这一承诺的落点，必须有人钉住：换成别的平台，
+/// 桌面端在 `fingerprint: None` 时走 `FingerprintSpec::host_aligned()`（`REQ-FP-008`）。
+/// 这条默认值是「默认主机对齐」这一承诺的落点，必须有人钉住：换成写死的平台，
 /// 或者让调用方自己传，都会让用户在不知情的情况下拿到跨系统画像。
 #[test]
 fn a_desktop_profile_defaults_to_the_macos_persona() {
@@ -116,8 +116,13 @@ fn a_desktop_profile_defaults_to_the_macos_persona() {
             .expect("create");
         assert_eq!(
             created.profile.fingerprint.platform,
+            mien_core::fingerprint::spec::Platform::host().expect("supported host"),
+            "a profile created without a fingerprint must take the host persona"
+        );
+        assert_eq!(
+            created.profile.fingerprint.platform,
             mien_core::fingerprint::spec::Platform::Macos,
-            "a profile created without a fingerprint must take the macOS persona on this host"
+            "the desktop build runs on macOS, so the host persona is macOS"
         );
     });
 }
@@ -245,7 +250,7 @@ fn runtime_start_without_a_kernel_reports_kernel_not_found() {
             .await
             .expect("create");
         let error = state
-            .start_runtime(&created.profile.id.0)
+            .start_runtime(&created.profile.id.0, false)
             .await
             .expect_err("missing kernel must fail closed");
         assert_eq!(error.code_str(), "KERNEL_NOT_FOUND");
@@ -282,7 +287,7 @@ fn runtime_start_with_a_missing_kernel_bin_fails_closed() {
             .await
             .expect("create");
         let error = state
-            .start_runtime(&created.profile.id.0)
+            .start_runtime(&created.profile.id.0, false)
             .await
             .expect_err("missing kernel must fail closed");
         assert_eq!(error.code_str(), "KERNEL_NOT_FOUND");
@@ -325,7 +330,7 @@ fn proxy_bound_profiles_are_refused_until_the_engine_exists() {
             .expect("bind proxy");
 
         let error = state
-            .start_runtime(&profile.profile.id.0)
+            .start_runtime(&profile.profile.id.0, false)
             .await
             .expect_err("proxy binding without an engine must fail closed");
         assert_eq!(error.code_str(), "PROXY_ENGINE_NOT_READY");

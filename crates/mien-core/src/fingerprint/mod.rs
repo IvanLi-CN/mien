@@ -21,6 +21,12 @@ pub mod json;
 pub mod locale;
 #[cfg(test)]
 mod locale_tests;
+pub mod matrix;
+#[cfg(test)]
+mod matrix_tests;
+pub mod persona;
+#[cfg(test)]
+mod persona_tests;
 pub mod readback;
 #[cfg(test)]
 mod schema_tests;
@@ -43,6 +49,8 @@ pub use classify::{
 };
 pub use json::{LoadedSpec, parse_spec_json};
 pub use locale::{LocaleWarning, NormalizedLocale, normalize_locale};
+pub use matrix::{BrandMatrix, BrandSupport};
+pub use persona::{CROSS_SYSTEM_LIMITATION, PersonaAssurance, admit_persona};
 pub use readback::{ReadbackRecord, ReadbackVerdict};
 pub use spec::{
     FingerprintSpec, NetworkDowngrade, validate_spec, validate_spec_acknowledged,

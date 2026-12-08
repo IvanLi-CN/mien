@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::error::{CoreError, ErrorCode};
 
+use super::matrix::BrandMatrix;
 use super::spec::{Platform, Window};
 
 const PINNED_MANIFEST: &str = include_str!(
@@ -91,6 +92,14 @@ impl CapabilityManifest {
     /// Load the pinned macOS ARM64 manifest shipped with this source tree.
     pub fn pinned() -> Result<Self, CoreError> {
         Self::from_json_str(PINNED_MANIFEST)
+    }
+
+    /// Explicit brand/platform/version matrix (`REQ-FP-005`).
+    ///
+    /// # Errors
+    /// The manifest is invalid or cannot describe a brand matrix.
+    pub fn brand_matrix(&self) -> Result<BrandMatrix, CoreError> {
+        BrandMatrix::from_manifest(self)
     }
 
     /// Validate manifest invariants required by fingerprint admission.
@@ -240,7 +249,7 @@ pub fn load_pinned_manifest() -> Result<CapabilityManifest, CoreError> {
     CapabilityManifest::pinned()
 }
 
-fn manifest_error(detail: impl Into<String>) -> CoreError {
+pub(crate) fn manifest_error(detail: impl Into<String>) -> CoreError {
     CoreError::validation(
         ErrorCode::KernelUnsupported,
         format!("kernel capability manifest is invalid: {}", detail.into()),
