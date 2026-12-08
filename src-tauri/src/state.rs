@@ -673,6 +673,15 @@ impl AppState {
         self.supervisor.events()
     }
 
+    /// 共享代理引擎是否已在本进程落地。
+    ///
+    /// 桌面端只在内核校验通过后才创建引擎；启动前失败必须为 `false`，
+    /// 否则失败路径已经创建了入站、路由或出站引用。
+    #[allow(dead_code)]
+    pub fn proxy_engine_attached(&self) -> bool {
+        self.engine.get().is_some()
+    }
+
     /// 解析本次启动使用的内核；缺失时返回 `KERNEL_NOT_FOUND`。
     ///
     /// # Errors

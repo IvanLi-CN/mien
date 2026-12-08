@@ -336,3 +336,226 @@ fn proxy_bound_profiles_are_refused_until_the_engine_exists() {
         assert_eq!(error.code_str(), "PROXY_ENGINE_NOT_READY");
     });
 }
+
+// ---------------------------------------------------------------------------
+// VER-RUNTIME-004：运行时只比对安装记录里的 `binary_sha256`
+// ---------------------------------------------------------------------------
+
+/// 循环睡住的脚本内核；桌面端启动不需要真实 Chromium。
+#[cfg(target_os = "macos")]
+fn script_kernel(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, "#!/bin/sh\nwhile :; do sleep 1; done\n").expect("kernel script");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
+/// 按桌面安装流程登记一次安装：发布资产摘要 + 解包后的可执行文件摘要。
+#[cfg(target_os = "macos")]
+async fn install_kernel(state: &AppState, executable: &std::path::Path) {
+    state
+        .install_kernel(
+            &state.manifest_kernel_version(),
+            executable,
+            &state.manifest_asset_sha256(),
+        )
+        .await
+        .expect("install");
+    state
+        .record_kernel_executable(&state.manifest_kernel_version(), executable)
+        .await
+        .expect("record executable");
+}
+
+#[cfg(target_os = "macos")]
+async fn create_direct_profile(state: &AppState, name: &str) -> String {
+    state
+        .create_profile(CreateProfileInput {
+            name: name.into(),
+            fingerprint: None,
+            mode: None,
+            start_url: None,
+            notes: None,
+            automation_api: None,
+            group_id: None,
+            tags: Vec::new(),
+            proxy_id: None,
+            kernel_version: None,
+        })
+        .await
+        .expect("create")
+        .profile
+        .id
+        .0
+}
+
+/// 命令行带该运行时 id 的进程；内核校验失败时一个也不该出现。
+#[cfg(target_os = "macos")]
+fn kernel_processes(runtime_id: &str) -> Vec<String> {
+    let output = std::process::Command::new("pgrep")
+        .args(["-fl", "--", &format!("--mien-runtime-id={runtime_id}")])
+        .output()
+        .expect("pgrep");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// 拒绝启动之后：没有子进程、没有代理资源、没有运行时记录或中间态行。
+#[cfg(target_os = "macos")]
+async fn assert_refused_without_residue(state: &AppState, profile_id: &str) {
+    let runtime_id = format!("rt-{profile_id}");
+    assert!(
+        kernel_processes(&runtime_id).is_empty(),
+        "a refused launch must not leave a kernel process"
+    );
+    assert!(
+        !state
+            .data_root()
+            .join("profiles")
+            .join(profile_id)
+            .join("runtime.json")
+            .exists(),
+        "a refused launch must not leave a runtime lease"
+    );
+    assert!(
+        state
+            .runtime_events()
+            .iter()
+            .all(|event| event.payload.runtime_id != runtime_id),
+        "a refused launch must not emit a runtime event"
+    );
+    assert!(
+        !state.proxy_engine_attached(),
+        "the shared engine must not start before the kernel is verified"
+    );
+    let status = state.runtime_status(profile_id).await.expect("status");
+    assert_eq!(
+        status.state,
+        RuntimeState::Stopped,
+        "a refused launch must not record a runtime"
+    );
+    let pool = state.pool();
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM runtimes WHERE profile_id=?1")
+        .bind(profile_id)
+        .fetch_one(pool)
+        .await
+        .expect("count runtime rows");
+    assert_eq!(
+        rows, 0,
+        "a refused launch must not write an intermediate runtime row"
+    );
+    let outbounds: i64 = sqlx::query_scalar("SELECT count(*) FROM proxy_outbounds")
+        .fetch_one(pool)
+        .await
+        .expect("count outbounds");
+    assert_eq!(
+        outbounds, 0,
+        "a refused launch must not reference a shared outbound"
+    );
+}
+
+// VER-RUNTIME-004
+/// 只改发布资产摘要、`binary_sha256` 仍匹配时必须启动。
+///
+/// 清单的 `sha256` 只是发布资产摘要；运行时的准入证据是安装记录里的
+/// 解包后可执行文件摘要。
+#[cfg(target_os = "macos")]
+#[test]
+fn a_changed_asset_digest_with_a_matching_binary_digest_still_starts() {
+    let directory = tempdir().expect("temporary directory");
+    let kernel = script_kernel(directory.path(), "kernel.sh");
+    let state = AppState::open_at_with_kernel(directory.path().join("data"), Some(kernel.clone()))
+        .expect("host state");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let profile_id = create_direct_profile(&state, "changed-asset").await;
+        install_kernel(&state, &kernel).await;
+        // 只改发布资产摘要：运行时不得因此拒绝启动。
+        let rewritten = "b".repeat(64);
+        sqlx::query("UPDATE kernel_installs SET asset_sha256=?1 WHERE version=?2 AND platform=?3")
+            .bind(&rewritten)
+            .bind(state.manifest_kernel_version())
+            .bind(state.manifest_platform())
+            .execute(state.pool())
+            .await
+            .expect("rewrite the asset digest");
+
+        let started = state
+            .start_runtime(&profile_id, false)
+            .await
+            .expect("a matching binary digest must start even when the asset digest changed");
+        assert_eq!(started.state, RuntimeState::Running);
+        let status = state.runtime_status(&profile_id).await.expect("status");
+        assert_eq!(status.state, RuntimeState::Running);
+        assert_eq!(
+            status.proxy_port, None,
+            "a direct launch creates no proxy inbound"
+        );
+        let stopped = state.stop_runtime(&profile_id).await.expect("stop");
+        assert_eq!(stopped.state, RuntimeState::Stopped);
+    });
+}
+
+// VER-RUNTIME-004
+/// 已安装文件缺失：`KERNEL_NOT_FOUND`，且没有子进程、代理资源或运行时记录。
+#[cfg(target_os = "macos")]
+#[test]
+fn a_missing_kernel_file_is_kernel_not_found_without_residue() {
+    let directory = tempdir().expect("temporary directory");
+    let kernel = script_kernel(directory.path(), "kernel.sh");
+    let state = AppState::open_at_with_kernel(directory.path().join("data"), Some(kernel.clone()))
+        .expect("host state");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let profile_id = create_direct_profile(&state, "missing-kernel").await;
+        install_kernel(&state, &kernel).await;
+        std::fs::remove_file(&kernel).expect("remove the installed kernel");
+
+        let error = state
+            .start_runtime(&profile_id, false)
+            .await
+            .expect_err("a missing kernel must fail closed");
+        assert_eq!(error.code_str(), "KERNEL_NOT_FOUND");
+        assert_refused_without_residue(&state, &profile_id).await;
+    });
+}
+
+// VER-RUNTIME-004
+/// 可执行文件被替换：摘要与安装记录不符即 `KERNEL_CHECKSUM_MISMATCH`，
+/// 即使发布资产摘要仍然匹配。
+#[cfg(target_os = "macos")]
+#[test]
+fn a_swapped_executable_is_a_checksum_mismatch_even_when_the_asset_digest_matches() {
+    let directory = tempdir().expect("temporary directory");
+    let kernel = script_kernel(directory.path(), "kernel.sh");
+    let state = AppState::open_at_with_kernel(directory.path().join("data"), Some(kernel.clone()))
+        .expect("host state");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let profile_id = create_direct_profile(&state, "swapped-kernel").await;
+        install_kernel(&state, &kernel).await;
+        std::fs::write(&kernel, "#!/bin/sh\nexit 0\n").expect("swap the executable");
+        // 发布资产摘要仍是清单里的那个值：失败只能来自可执行文件摘要。
+        let asset: String = sqlx::query_scalar(
+            "SELECT asset_sha256 FROM kernel_installs WHERE version=?1 AND platform=?2",
+        )
+        .bind(state.manifest_kernel_version())
+        .bind(state.manifest_platform())
+        .fetch_one(state.pool())
+        .await
+        .expect("install record");
+        assert_eq!(asset, state.manifest_asset_sha256());
+
+        let error = state
+            .start_runtime(&profile_id, false)
+            .await
+            .expect_err("a swapped executable must fail closed");
+        assert_eq!(error.code_str(), "KERNEL_CHECKSUM_MISMATCH");
+        assert_refused_without_residue(&state, &profile_id).await;
+    });
+}
