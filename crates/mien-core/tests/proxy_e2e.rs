@@ -1189,7 +1189,7 @@ async fn live_xray_rebuild_restores_a_live_kernel_on_its_original_port() {
         proxy: Some(&attach),
         stop_timeout: Duration::from_secs(2),
         restart: RestartPolicy::none(),
-        persona_confirmed: false,
+        persona_confirmed: true,
     };
     let started = request
         .start(&supervisor, &runtime_id)
