@@ -4,7 +4,10 @@ use super::{
     keys::{OutboundKey, OutboundSpec},
 };
 use crate::error::{CoreError, ErrorCode};
-use crate::runtime::admission::Backoff;
+use crate::runtime::{
+    admission::Backoff,
+    logs::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, RuntimeLogs},
+};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -52,6 +55,10 @@ struct State {
 /// 引擎输出环形缓冲保留的行数：够看清一次握手失败，又不会无限增长。
 const RECENT_LOG_LINES: usize = 200;
 
+/// 引擎日志落盘时的单文件上限与保留个数（SPEC REQ-PROXY-019）。
+const ENGINE_LOG_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
+const ENGINE_LOG_ROTATE_KEEP: usize = 5;
+
 pub struct EngineProcess {
     child: Child,
     group: i32,
@@ -76,19 +83,38 @@ impl EngineProcess {
     }
 }
 
-/// 把一行引擎输出脱敏后放进环形缓冲，并保持 [`RECENT_LOG_LINES`] 行上限。
+/// 引擎日志的落盘写入器：目录就是引擎的私有目录（0700），脱敏与轮转复用
+/// [`RuntimeLogs`]，不另写一套。
+fn engine_logs(dir: &Path) -> std::io::Result<RuntimeLogs> {
+    RuntimeLogs::with_rotation(
+        dir,
+        DEFAULT_MAX_LINES,
+        DEFAULT_MAX_BYTES,
+        ENGINE_LOG_ROTATE_BYTES,
+        ENGINE_LOG_ROTATE_KEEP,
+    )
+}
+
+/// 把一行引擎输出脱敏后同时写进环形缓冲与磁盘日志，缓冲保持
+/// [`RECENT_LOG_LINES`] 行上限。
 ///
-/// 引擎输出会带出目标 URL、授权头与分享链接的查询参数；缓冲是控制面可读的
-/// 诊断面，入环前必须走与运行时日志同一个 [`crate::runtime::logs::redact`]，
-/// 不另写一套规则。
-fn push_engine_log(buffer: &Mutex<VecDeque<String>>, line: String) {
+/// 引擎输出会带出目标 URL、授权头与分享链接的查询参数；两处都是可读的诊断面，
+/// 所以脱敏在这里做一次，磁盘写入拿到的是已经脱敏的行。
+fn push_engine_log(
+    buffer: &Mutex<VecDeque<String>>,
+    file: &RuntimeLogs,
+    stream: &str,
+    line: String,
+) {
+    let line = crate::runtime::logs::redact(&line);
+    file.record(stream, &line);
     let Ok(mut lines) = buffer.lock() else {
         return;
     };
     while lines.len() >= RECENT_LOG_LINES {
         lines.pop_front();
     }
-    lines.push_back(crate::runtime::logs::redact(&line));
+    lines.push_back(line);
 }
 
 impl EngineProcess {
@@ -112,6 +138,12 @@ impl EngineProcess {
                 "proxy engine failed to start",
             )
         })?;
+        let file = Arc::new(engine_logs(&dir).map_err(|_| {
+            err(
+                ErrorCode::ProxyEngineStartFailed,
+                "proxy engine failed to start",
+            )
+        })?);
         let cfg = super::gateway::config_with_api_port(port)?;
         let path = dir.join("bootstrap.json");
         std::fs::write(
@@ -154,7 +186,7 @@ impl EngineProcess {
                 "proxy engine failed to start",
             )
         })? as i32;
-        let (tx, mut rx) = mpsc::channel::<String>(128);
+        let (tx, mut rx) = mpsc::channel::<(&'static str, String)>(128);
         let recent: Arc<Mutex<VecDeque<String>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(RECENT_LOG_LINES)));
         let keep = recent.clone();
@@ -171,15 +203,15 @@ impl EngineProcess {
             )
         })?;
         let tx2 = tx.clone();
-        let a = tokio::spawn(async move { pump(o, tx2).await });
-        let b = tokio::spawn(async move { pump(e, tx).await });
-        // 收尾任务同时负责 drain 与环形缓冲：`stop()` 只 abort 这一个 handle，
-        // 不存在没人持有的 spawn。子进程退出时 `tx` 全部 drop，`rx` 随之关闭。
+        let a = tokio::spawn(async move { pump(o, tx2, "stdout").await });
+        let b = tokio::spawn(async move { pump(e, tx, "stderr").await });
+        // 收尾任务同时负责 drain、磁盘日志与环形缓冲：`stop()` 只 abort 这一个
+        // handle，不存在没人持有的 spawn。子进程退出时 `tx` 全部 drop，`rx` 随之关闭。
         let sink = recent.clone();
         let logs = tokio::spawn(async move {
             let _ = tokio::join!(a, b);
-            while let Some(line) = rx.recv().await {
-                push_engine_log(&sink, line);
+            while let Some((stream, line)) = rx.recv().await {
+                push_engine_log(&sink, &file, stream, line);
             }
         });
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -284,10 +316,14 @@ fn engine_args(config: &Path) -> [String; 2] {
     ["run".to_owned(), format!("-config={}", config.display())]
 }
 
-async fn pump<R: tokio::io::AsyncRead + Unpin>(r: R, t: mpsc::Sender<String>) {
+async fn pump<R: tokio::io::AsyncRead + Unpin>(
+    r: R,
+    t: mpsc::Sender<(&'static str, String)>,
+    stream: &'static str,
+) {
     let mut lines = BufReader::new(r).lines();
     while let Ok(Some(s)) = lines.next_line().await {
-        if t.send(s).await.is_err() {
+        if t.send((stream, s)).await.is_err() {
             // Never stop reading because the consumer is gone: the child keeps
             // writing into this pipe, and closing it turns the next engine log
             // line into SIGPIPE, which kills the shared engine.
@@ -771,6 +807,34 @@ mod tests {
     use serde_json::Value;
     use std::future::Future;
     use std::sync::Mutex;
+    /// 每个测试独立的临时目录；引擎的私有目录在真实启动里也是这个角色。
+    fn engine_log_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "mien-engine-log-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn log_files(dir: &Path) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+            .expect("log dir")
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("runtime.jsonl"))
+            })
+            .collect();
+        paths.sort();
+        paths
+    }
+
     #[derive(Default)]
     struct Fake {
         ins: Mutex<Vec<api::Inbound>>,
@@ -922,9 +986,11 @@ mod tests {
     /// `RECENT_LOG_LINES` 是硬上限：超出后最旧的先丢，缓冲不随运行时长增长。
     #[test]
     fn the_engine_log_buffer_keeps_only_the_most_recent_lines() {
+        let dir = engine_log_dir("ring");
+        let logs = engine_logs(&dir).expect("logs");
         let buffer = Mutex::new(VecDeque::new());
         for index in 0..RECENT_LOG_LINES + 5 {
-            push_engine_log(&buffer, format!("line {index}"));
+            push_engine_log(&buffer, &logs, "stderr", format!("line {index}"));
         }
         let lines = buffer.lock().unwrap();
         assert_eq!(lines.len(), RECENT_LOG_LINES);
@@ -933,29 +999,95 @@ mod tests {
             lines.back().unwrap(),
             &format!("line {}", RECENT_LOG_LINES + 4)
         );
+        drop(lines);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     // PRD-FR-030
-    /// 引擎输出里的目标 URL、授权头与分享链接查询在入环前就被脱敏。
+    /// 引擎输出里的目标 URL、授权头与分享链接查询在落盘与入环前都被脱敏。
     #[test]
-    fn engine_logs_are_redacted_before_they_enter_the_buffer() {
+    fn engine_output_is_redacted_in_the_buffer_and_on_disk() {
+        let dir = engine_log_dir("redacted");
+        let logs = engine_logs(&dir).expect("logs");
         let buffer = Mutex::new(VecDeque::new());
         let bearer = "eyJhbGciOiJIUzI1NiJ9.engine-bearer-secret";
         let share_token = "share-token-9f3c";
-        push_engine_log(
-            &buffer,
-            format!(
-                "dial https://alice:hunter2@api.invalid/ws failed: \
-                 share=vless://node.invalid:443?type=ws&token={share_token} \
-                 authorization={bearer}"
-            ),
-        );
-        let stored = buffer.lock().unwrap().front().cloned().expect("one line");
-        for secret in ["alice", "hunter2", "api.invalid", share_token, bearer] {
-            assert!(!stored.contains(secret), "{secret} survived: {stored}");
+        for index in 0..3 {
+            push_engine_log(
+                &buffer,
+                &logs,
+                "stderr",
+                format!(
+                    "line {index}: dial https://alice:hunter2@api.invalid/ws failed: \
+                     share=vless://node.invalid:443?type=ws&token={share_token} \
+                     authorization={bearer}"
+                ),
+            );
         }
-        assert!(stored.contains("[redacted-url]"), "{stored}");
-        assert!(stored.contains("token=[redacted]"), "{stored}");
+        let stored = buffer.lock().unwrap();
+        assert_eq!(stored.len(), 3, "the ring buffer keeps every line");
+        let file = std::fs::read_to_string(dir.join("runtime.jsonl")).expect("engine log file");
+        let mut written = 0;
+        for line in file.lines() {
+            let entry: Value = serde_json::from_str(line).expect("JSON Lines");
+            assert_eq!(entry["stream"], "stderr");
+            let text = entry["line"].as_str().expect("line").to_owned();
+            for secret in ["alice", "hunter2", "api.invalid", share_token, bearer] {
+                assert!(!text.contains(secret), "{secret} survived: {text}");
+            }
+            assert!(text.contains("[redacted-url]"), "{text}");
+            assert!(text.contains("token=[redacted]"), "{text}");
+            assert!(
+                stored.iter().any(|ring| ring == &text),
+                "the buffer holds the same redacted line: {text}"
+            );
+            written += 1;
+        }
+        assert_eq!(written, 3, "every engine line reaches the file");
+        drop(stored);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // PRD-FR-030
+    /// 磁盘轮转复用 `RuntimeLogs`：文件数不超过 `rotate_keep + 1`，每个文件
+    /// 最多比上限多出最后追加的那一行。
+    #[test]
+    fn engine_log_rotation_is_bounded() {
+        let dir = engine_log_dir("rotation");
+        let cap = 400;
+        let keep = 2;
+        let logs = RuntimeLogs::with_rotation(&dir, 1024, 64 * 1024, cap, keep).expect("logs");
+        let buffer = Mutex::new(VecDeque::new());
+        let line = "x".repeat(40);
+        for _ in 0..40 {
+            push_engine_log(&buffer, &logs, "stdout", line.clone());
+        }
+        let files = log_files(&dir);
+        assert_eq!(files.len(), keep + 1, "rotate_keep + 1 files: {files:?}");
+        assert!(dir.join("runtime.jsonl.1").is_file(), "rotation happened");
+        let mut longest = 0;
+        for path in &files {
+            for line in std::fs::read_to_string(path).expect("log file").lines() {
+                longest = longest.max(line.len() as u64);
+            }
+        }
+        for path in &files {
+            let len = std::fs::metadata(path).expect("metadata").len();
+            assert!(
+                len <= cap + longest,
+                "{} exceeds the cap by more than one line: {len}",
+                path.display()
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// SPEC REQ-PROXY-019 的磁盘上限：单文件 10 MB、最多 5 个文件；改常量必须
+    /// 同时改 SPEC 与这里的断言。
+    #[test]
+    fn engine_log_rotation_matches_the_spec_limits() {
+        assert_eq!(ENGINE_LOG_ROTATE_BYTES, 10 * 1024 * 1024);
+        assert_eq!(ENGINE_LOG_ROTATE_KEEP, 5);
     }
 
     // PRD-FR-062
