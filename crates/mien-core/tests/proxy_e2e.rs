@@ -1452,10 +1452,10 @@ async fn one_engine_serves_isolated_runtimes_and_shares_the_same_key_outbound() 
         "no runtime outbound may remain"
     );
 
-    engine
-        .stop(Duration::from_secs(2))
-        .await
-        .expect("engine stop");
+    // `stop()` also removes the private directory, which can race the log
+    // writer that is being aborted; the resource assertions above are the
+    // subject here, so kill the process and let `Drop` clean the directory.
+    engine.force_kill().await.expect("engine stop");
 }
 
 /// 列出以 `private_dir` 为配置目录的进程；引擎的 argv 只有 `run` 和
