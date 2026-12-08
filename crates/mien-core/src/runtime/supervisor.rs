@@ -325,6 +325,14 @@ pub struct RuntimeSnapshot {
     pub missing_network_controls: Vec<String>,
 }
 
+/// How a supervised process group came to rest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StopOutcome {
+    /// `SIGKILL` was sent to the whole group after the graceful deadline.
+    /// Callers must record this; a silent forced kill hides why the kernel died.
+    pub forced: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RuntimeMetadata {
     runtime_id: String,
@@ -668,8 +676,9 @@ impl RuntimeRecord {
         self.start_inner().await
     }
 
-    pub(crate) async fn stop_process(&self, timeout: Duration) -> Result<(), CoreError> {
+    pub(crate) async fn stop_process(&self, timeout: Duration) -> Result<StopOutcome, CoreError> {
         let pgid = self.state.lock().expect("runtime state lock").pgid;
+        let mut forced = false;
         if let Some(pgid) = pgid {
             signal_process_group(pgid, false);
         }
@@ -693,6 +702,7 @@ impl RuntimeRecord {
                 break;
             }
             if tokio::time::Instant::now() >= deadline {
+                forced = true;
                 if let Some(pgid) = pgid {
                     signal_process_group(pgid, true);
                 }
@@ -719,7 +729,7 @@ impl RuntimeRecord {
         }
         self.child.lock().expect("child lock").take();
         self.clear_process();
-        Ok(())
+        Ok(StopOutcome { forced })
     }
 
     async fn start_inner(&self) -> Result<(), CoreError> {
@@ -981,6 +991,23 @@ impl RuntimeSupervisor {
     }
 
     pub async fn stop(&self, runtime_id: &str) -> Result<RuntimeSnapshot, CoreError> {
+        self.stop_with_outcome(runtime_id)
+            .await
+            .map(|(snapshot, _)| snapshot)
+    }
+
+    /// [`Self::stop`] plus how the process group came to rest.
+    ///
+    /// The caller needs `forced` for the audit trail: a timeout that ended in
+    /// `SIGKILL` must not look like a cooperative exit.
+    ///
+    /// # Errors
+    /// Unknown runtime, an illegal transition, or a group that is still alive
+    /// after the bounded kill grace.
+    pub async fn stop_with_outcome(
+        &self,
+        runtime_id: &str,
+    ) -> Result<(RuntimeSnapshot, StopOutcome), CoreError> {
         let record = self
             .records
             .lock()
@@ -990,7 +1017,7 @@ impl RuntimeSupervisor {
             .ok_or(CoreError::NotFound)?;
         let state = record.persistable_state();
         if state == RuntimeState::Stopped {
-            return Ok(record.snapshot());
+            return Ok((record.snapshot(), StopOutcome::default()));
         }
         // `crashed`/`failed` also settle through `stopping` (SPEC transition table).
         let target = match state {
@@ -1138,25 +1165,25 @@ impl RuntimeSupervisor {
 /// 记录保持 `stopping` 并保留进程标识，资源因此仍可归属，后续重试可以接着收尾
 /// （SPEC REQ-RUNTIME-010：teardown 失败时保持 `stopping`，不得在资源仍存在时
 /// 写 `crashed`）。
-async fn settle_stop<F, Fut>(
+async fn settle_stop<F, Fut, T>(
     record: &RuntimeRecord,
     target: RuntimeState,
     teardown: F,
-) -> Result<RuntimeSnapshot, CoreError>
+) -> Result<(RuntimeSnapshot, T), CoreError>
 where
     F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<(), CoreError>>,
+    Fut: Future<Output = Result<T, CoreError>>,
 {
     // Recorded before the transition so the monitor observes a user stop.
     record.mark_stop_requested();
     record.transition(target, None, None)?;
-    teardown().await?;
+    let outcome = teardown().await?;
     // 真实 teardown 自己会清；这里再清一次，保证注入的 teardown 不会把
     // pid/pgid 留在已 `stopped` 的记录上（`clear_process` 幂等）。
     record.clear_process();
     record.transition(RuntimeState::Stopped, None, None)?;
     record.release_permit();
-    Ok(record.snapshot())
+    Ok((record.snapshot(), outcome))
 }
 
 /// 对账结果快照：内核已退出时清空 pid/pgid，归属不明时保留原 pid。
@@ -1653,7 +1680,7 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::new()));
         let record = record_with_retained_process(dir.path(), events.clone());
 
-        let snapshot = settle_stop(&record, RuntimeState::Stopping, || async { Ok(()) })
+        let (snapshot, ()) = settle_stop(&record, RuntimeState::Stopping, || async { Ok(()) })
             .await
             .expect("teardown succeeds");
 
