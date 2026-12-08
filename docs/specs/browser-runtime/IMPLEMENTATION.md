@@ -16,7 +16,7 @@
 
 ## Coverage / rollout summary
 
-- 崩溃退避与 SPEC 一致：默认阶梯是 1、2、4 秒三次（`cargo test -p mien-core --lib runtime::admission` 的 `the_default_ladder_is_one_two_four_seconds`），第四次连续崩溃不再重启。
+- 崩溃退避与 SPEC 一致：默认阶梯是 1、2、4 秒三次（`cargo test -p mien-core --lib runtime::admission` 的 `the_default_ladder_is_one_two_four_seconds`），第四次连续崩溃不再重启；teardown 失败时 `settle_stop` 在终态前返回错误，记录保持 `stopping` 并保留 pid/pgid。
 - 日志在写入与读取两侧都脱敏，超限 `limit` 返回 422。
 
 ## Remaining Gaps
@@ -25,7 +25,6 @@
 - **`VER-RUNTIME-004`**：`KERNEL_NOT_FOUND` 与摘要不符都有测试；缺「只改发布资产摘要而 `binary_sha256` 仍匹配时启动成功」这条反向用例，也没有「两种失败都没有子进程、入站、路由或出站引用残留」的运行时级断言。
 - **`VER-RUNTIME-006`**：真实内核有头启动、CDP 可达、停止后窗口进程消失都有覆盖；未验证真实窗口出现，也未验证应用退出路径。
 - **`VER-RUNTIME-007`**：Docker 有头显示、Xvfb/openbox 与 `MIEN_SCREEN` 在代码与测试中都不存在。
-- **`VER-RUNTIME-010`**：崩溃经 `stopping` 写 `crashed`、默认不重启、三次递增阶梯、第四次崩溃不重启、稳定运行后计数重置、显式停止优先均有证据；teardown 失败保留 `stopping` 仍无断言。
 - **`VER-RUNTIME-011`**：停止优先优雅退出、超时后整组终止有 `stop_process`；入站/规则按 `ruleTag` 删除只在代理侧，`proxy_*` 同事务清空未实现，审计事件与 `ref_count` 不漂移均无断言。
 - **`VER-RUNTIME-012`**：控制面重启接管、可归属残留清理、外来进程不误杀有覆盖；缺 `starting`/`stopping` 中段强杀、PID 复用与「无法确认退出时保留端口与 `stopping`」的用例。
 - **`VER-RUNTIME-014`**：macOS 有 `probe_macos_sandbox` 且先于 spawn；服务端 `ALLOW_UNSANDBOXED`、Linux 命名空间启动前校验与「未创建出站/入站/规则」的顺序断言都未实现。
@@ -47,7 +46,7 @@ Verification Status 使用 `pending|pass|fail|blocked`。本表的 `pass` 表示
 | `VER-RUNTIME-007` | `pending` | Docker 有头显示、Xvfb/openbox 与 `MIEN_SCREEN` 在代码与测试中都不存在。fixture 根 `fixtures/runtime/` |
 | `VER-RUNTIME-008` | `pass` | `cargo test -p mien-server --test viewer`：`the_viewer_is_closed_until_a_base_url_is_configured`（默认关闭且未映射到公网）、`a_viewer_link_is_single_use_and_stored_only_as_a_hash`（一次性、只存哈希，第二次失败）；启用入口见 `--test settings_api` 的 `configuring_the_viewer_entry_turns_the_flag_on`。fixture 根 `fixtures/runtime/` |
 | `VER-RUNTIME-009` | `pass` | `cargo test -p mien-core --lib runtime::supervisor` 的 `event_payload_marks_non_headful_as_reduced`、`pseudo_headful_without_the_ua_patch_is_rejected_before_spawn`（有头请求不会被静默改成无头）与 `cargo test -p mien-core --test mode_matrix` 的 `reduced_assurance_truth_table`。fixture 根 `fixtures/runtime/` |
-| `VER-RUNTIME-010` | `pending` | `cargo test -p mien-core --test reconcile` 的 `bounded_restart_escalates_then_fails`（脚本内核：1s/2s/4s 三次递增退避，第四次崩溃不再重启并写 `failed`）与 `a_stable_run_resets_the_restart_ladder`（稳定运行后计数重置）；显式停止优先见 `explicit_stop_wins_over_pending_restart`（需 `MIEN_KERNEL_BIN`）；阶梯本身见 `cargo test -p mien-core --lib runtime::admission` 的 `the_default_ladder_is_one_two_four_seconds` 与 `reset_restores_the_full_window`。仍缺 teardown 失败保留 `stopping` 的断言。fixture 根 `fixtures/runtime/` |
+| `VER-RUNTIME-010` | `pass` | `cargo test -p mien-core --test reconcile` 的 `bounded_restart_escalates_then_fails`（脚本内核：1s/2s/4s 三次递增退避，第四次崩溃不再重启并写 `failed`）与 `a_stable_run_resets_the_restart_ladder`（稳定运行后计数重置）；显式停止优先见 `explicit_stop_wins_over_pending_restart`（需 `MIEN_KERNEL_BIN`）；阶梯见 `cargo test -p mien-core --lib runtime::admission` 的 `the_default_ladder_is_one_two_four_seconds` 与 `reset_restores_the_full_window`；teardown 失败保持 `stopping` 与成功结算见 `cargo test -p mien-core --lib runtime::supervisor` 的 `a_failing_teardown_keeps_the_record_stopping`、`a_successful_teardown_settles_stopped_and_clears_the_process`。fixture 根 `fixtures/runtime/` |
 | `VER-RUNTIME-011` | `pending` | 停止优先优雅退出、超时后整组终止有 `stop_process`；入站/规则按 `ruleTag` 删除只在代理侧，`proxy_*` 同事务清空未实现，审计事件与 `ref_count` 不漂移均无断言。fixture 根 `fixtures/runtime/` |
 | `VER-RUNTIME-012` | `pending` | `cargo test -p mien-core --test reconcile`（需 `MIEN_KERNEL_BIN`）覆盖控制面重启接管、可归属残留清理、外来进程不误杀；缺 `starting`/`stopping` 中段强杀、PID 复用与「无法确认退出时保留端口与 `stopping`」的用例。fixture 根 `fixtures/runtime/` |
 | `VER-RUNTIME-013` | `pass` | `cargo test -p mien-core --lib runtime::supervisor`：`automation_binds_cdp_to_loopback_explicitly`（`--remote-debugging-address=127.0.0.1` 显式写入，调用方给的 `0.0.0.0` 被剔除，地址标志只出现一次）、`a_launch_without_automation_has_no_debug_port`（未开自动化时没有任何 `--remote-debugging-` 标志）；回环可达见 `cargo test --manifest-path src-tauri/Cargo.toml` 的 `automation_api_exposes_a_reachable_cdp_port`；代理与直连的启动差异见 `cargo test -p mien-core --test slice_e2e`（需 `MIEN_KERNEL_BIN`）的 `slice_binds_a_proxy_and_releases_it` 与 `slice_starts_stops_and_restarts`。fixture 根 `fixtures/runtime/` |

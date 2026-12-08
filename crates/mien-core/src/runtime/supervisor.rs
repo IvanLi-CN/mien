@@ -992,18 +992,15 @@ impl RuntimeSupervisor {
         if state == RuntimeState::Stopped {
             return Ok(record.snapshot());
         }
-        // Recorded before the transition so the monitor observes a user stop.
-        record.mark_stop_requested();
         // `crashed`/`failed` also settle through `stopping` (SPEC transition table).
         let target = match state {
             RuntimeState::Crashed | RuntimeState::Failed => RuntimeState::Stopped,
             _ => RuntimeState::Stopping,
         };
-        record.transition(target, None, None)?;
-        record.stop_process(record.options.stop_timeout).await?;
-        record.transition(RuntimeState::Stopped, None, None)?;
-        record.release_permit();
-        Ok(record.snapshot())
+        settle_stop(&record, target, || {
+            record.stop_process(record.options.stop_timeout)
+        })
+        .await
     }
 
     /// 测试和故障处理使用：不标记用户停止，因此监督器发出 crashed。
@@ -1133,6 +1130,33 @@ impl RuntimeSupervisor {
         };
         reconciled_snapshot(metadata, settled)
     }
+}
+
+/// 停止流程的结算点：写 `stopping`、执行 teardown、再写 `stopped`。
+///
+/// 终态与 pid/pgid 清理只在 teardown 成功后发生。teardown 失败时错误原样返回，
+/// 记录保持 `stopping` 并保留进程标识，资源因此仍可归属，后续重试可以接着收尾
+/// （SPEC REQ-RUNTIME-010：teardown 失败时保持 `stopping`，不得在资源仍存在时
+/// 写 `crashed`）。
+async fn settle_stop<F, Fut>(
+    record: &RuntimeRecord,
+    target: RuntimeState,
+    teardown: F,
+) -> Result<RuntimeSnapshot, CoreError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<(), CoreError>>,
+{
+    // Recorded before the transition so the monitor observes a user stop.
+    record.mark_stop_requested();
+    record.transition(target, None, None)?;
+    teardown().await?;
+    // 真实 teardown 自己会清；这里再清一次，保证注入的 teardown 不会把
+    // pid/pgid 留在已 `stopped` 的记录上（`clear_process` 幂等）。
+    record.clear_process();
+    record.transition(RuntimeState::Stopped, None, None)?;
+    record.release_permit();
+    Ok(record.snapshot())
 }
 
 /// 对账结果快照：内核已退出时清空 pid/pgid，归属不明时保留原 pid。
@@ -1341,6 +1365,7 @@ fn isolate_process(_: &mut Command) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     // PRD-FR-032
     /// 钥匙串必须被彻底隔离：任何一次启动都不得接触宿主登录钥匙串。
@@ -1550,5 +1575,102 @@ mod tests {
                 .map(|(_, value)| value.clone()),
             Some(std::ffi::OsString::from("rt-test"))
         );
+    }
+
+    /// 带“已记录进程”的记录：pid/pgid 非空，但没有真实子进程，teardown 由调用方注入。
+    fn record_with_retained_process(
+        root: &Path,
+        events: Arc<Mutex<Vec<RuntimeEvent>>>,
+    ) -> Arc<RuntimeRecord> {
+        let data_dir = root.join("rt-settle");
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+        let options = RuntimeOptions::new(
+            "rt-settle",
+            ProfileId::new(),
+            "/bin/true",
+            "unused",
+            &data_dir,
+        );
+        let record = Arc::new(
+            RuntimeRecord::new(
+                options,
+                events,
+                ModeArgs::resolve(ProfileMode::Headful, false).expect("mode args"),
+                Arc::new(AtomicBool::new(false)),
+            )
+            .expect("record"),
+        );
+        {
+            let mut state = record.state.lock().expect("runtime state lock");
+            state.state = RuntimeState::Running;
+            state.pid = Some(4242);
+            state.pgid = Some(4242);
+        }
+        record
+    }
+
+    // VER-RUNTIME-010
+    /// teardown 失败：保持 `stopping`，不写终态，pid/pgid 保留。
+    #[tokio::test]
+    async fn a_failing_teardown_keeps_the_record_stopping() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let record = record_with_retained_process(dir.path(), events.clone());
+
+        let error = settle_stop(&record, RuntimeState::Stopping, || async {
+            Err(spawn_failed("kernel process could not be created"))
+        })
+        .await
+        .expect_err("a failing teardown must propagate");
+
+        assert_eq!(error.code(), ErrorCode::RuntimeSpawnFailed);
+        assert_eq!(record.persistable_state(), RuntimeState::Stopping);
+        let snapshot = record.snapshot();
+        assert_eq!(snapshot.pid, Some(4242), "resources must stay attributable");
+        assert_eq!(
+            snapshot.pgid,
+            Some(4242),
+            "resources must stay attributable"
+        );
+        let kinds: Vec<_> = events
+            .lock()
+            .expect("event lock")
+            .iter()
+            .map(|event| event.kind.clone())
+            .collect();
+        assert_eq!(
+            kinds,
+            ["runtime.stopping"],
+            "no terminal state may be written"
+        );
+    }
+
+    // VER-RUNTIME-010
+    /// teardown 成功：落 `stopped` 并清掉 pid/pgid，证明 seam 不是单向门。
+    #[tokio::test]
+    async fn a_successful_teardown_settles_stopped_and_clears_the_process() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let record = record_with_retained_process(dir.path(), events.clone());
+
+        let snapshot = settle_stop(&record, RuntimeState::Stopping, || async { Ok(()) })
+            .await
+            .expect("teardown succeeds");
+
+        assert_eq!(snapshot.state, RuntimeState::Stopped);
+        assert_eq!(snapshot.pid, None);
+        assert_eq!(snapshot.pgid, None);
+        assert_eq!(record.persistable_state(), RuntimeState::Stopped);
+        assert!(
+            !record.options.data_dir.join("runtime.json").exists(),
+            "a settled record must not leave a process lease"
+        );
+        let kinds: Vec<_> = events
+            .lock()
+            .expect("event lock")
+            .iter()
+            .map(|event| event.kind.clone())
+            .collect();
+        assert_eq!(kinds, ["runtime.stopping", "runtime.stopped"]);
     }
 }
