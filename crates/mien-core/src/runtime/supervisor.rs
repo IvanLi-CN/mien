@@ -992,12 +992,14 @@ impl RuntimeSupervisor {
         // REQ-RUNTIME-014：沙箱结论先于运行时记录、准入槽位、代理资源与子进程。
         // 在 `StartProfile` 之后仍然再判一次，是为了让绕过启动用例的调用方同样
         // 拿不到内核：没有结论就没有 spawn。
+        // 模式与清单能力是输入错误，先于环境结论：沙箱未确认时也不能把
+        // `RUNTIME_MODE_UNSUPPORTED` 遮蔽成 `SANDBOX_UNAVAILABLE`。
+        let mode_args = ModeArgs::resolve(options.mode, options.headless_chrome_ua_patch)?;
         let admission = sandbox::admit(
             &options.manifest_sandbox_kind,
             &options.sandbox,
             &options.runtime_id,
         )?;
-        let mode_args = ModeArgs::resolve(options.mode, options.headless_chrome_ua_patch)?;
         let runtime_id = options.runtime_id.clone();
         let record = Arc::new(RuntimeRecord::new(
             options,

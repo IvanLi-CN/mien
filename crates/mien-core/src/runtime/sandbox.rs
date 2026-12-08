@@ -203,7 +203,7 @@ fn confirm_mechanism(sandbox_kind: &str) -> Result<(), CoreError> {
                 "the manifest declares `{sandbox_kind}`, which is not the Linux namespace sandbox"
             )));
         }
-        return probe::probe_linux_sandbox_host();
+        probe::probe_linux_sandbox_host()
     }
     #[cfg(not(target_os = "linux"))]
     {
