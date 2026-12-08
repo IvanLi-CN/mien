@@ -775,7 +775,7 @@ pub mod export {
     use crate::domain::profile::{Profile, ProfileId, ProfileMode};
     use crate::error::{CoreError, ErrorCode};
     use crate::fingerprint::json::parse_spec_json;
-    use crate::fingerprint::spec::{FingerprintSpec, SCHEMA_VERSION as FINGERPRINT_SCHEMA_VERSION};
+    use crate::fingerprint::spec::FingerprintSpec;
     use crate::ports::proxy::{ProxyId, ProxyKind, ProxyRepository};
     use crate::secrets::MasterKey;
     use crate::storage::proxy::SqliteProxyRepository;
@@ -1258,11 +1258,10 @@ pub mod export {
         if object.get("spoof").is_some_and(|spoof| !spoof.is_object()) {
             return Err("spoof must be an object when present".to_owned());
         }
+        // 旧 schema 在这里迁移到当前版本；未知字段与不可迁移的版本都是稳定错误。
         let spec = parse_spec_json(&value.to_string())
-            .map_err(|_| "is not a valid fingerprint spec".to_owned())?;
-        if spec.schema_version != FINGERPRINT_SCHEMA_VERSION {
-            return Err("schema_version must be 1".to_owned());
-        }
+            .map_err(|_| "is not a valid fingerprint spec".to_owned())?
+            .spec;
         if spec.seed == 0 {
             return Err("seed must be non-zero".to_owned());
         }
@@ -1275,14 +1274,8 @@ pub mod export {
         if !(1..=256).contains(&spec.hardware_concurrency) {
             return Err("hardware_concurrency must be between 1 and 256".to_owned());
         }
-        if spec.languages.is_empty() || !spec.languages.iter().all(|value| is_language(value)) {
-            return Err("languages must contain language tags such as en-US".to_owned());
-        }
-        if spec.languages.iter().collect::<BTreeSet<_>>().len() != spec.languages.len() {
-            return Err("languages must not contain duplicates".to_owned());
-        }
-        if !is_timezone(&spec.timezone) {
-            return Err("timezone must contain only letters, digits, _ + - /".to_owned());
+        if crate::fingerprint::normalize_locale(&spec.languages, &spec.timezone, None).is_err() {
+            return Err("languages and timezone must be a valid locale set".to_owned());
         }
         if !(320..=7680).contains(&spec.window.width) || !(240..=4320).contains(&spec.window.height)
         {
@@ -1880,27 +1873,6 @@ pub mod export {
             && parts
                 .iter()
                 .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-    }
-
-    fn is_language(text: &str) -> bool {
-        let mut parts = text.split('-');
-        let Some(language) = parts.next() else {
-            return false;
-        };
-        (2..=3).contains(&language.len())
-            && language.bytes().all(|byte| byte.is_ascii_alphabetic())
-            && parts.all(|part| {
-                (2..=8).contains(&part.len())
-                    && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            })
-    }
-
-    fn is_timezone(text: &str) -> bool {
-        !text.is_empty()
-            && text.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'+' | b'-' | b'/')
-            })
-            && !text.contains("//")
     }
 
     /// `^[^@/?#\s]+$`：userinfo、路径、查询与片段都不能藏进 server。

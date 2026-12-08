@@ -1153,7 +1153,7 @@ export interface components {
          */
         "fingerprint-spec.schema": {
             /** @constant */
-            schema_version: 1;
+            schema_version: 2;
             seed: number;
             /** @enum {unknown} */
             platform: "windows" | "macos" | "linux";
@@ -1164,6 +1164,7 @@ export interface components {
             /** @description Realistic core count for the persona platform. The allowed set is data-driven: validate against the installed kernel manifest flags.fingerprint-hardware-concurrency.per_platform_values, not against a hard-coded list here. */
             hardware_concurrency: number;
             languages: string[];
+            /** @description IANA zone name. Stored values use the canonical spelling; unknown zones and deprecated aliases are resolved or rejected by the validator. */
             timezone: string;
             /** @description Canonical window size. This is the only place window size is stored: it is not duplicated in runtime preferences, profile responses or exports. Window size only, never a screen resolution. */
             window: {
@@ -1200,7 +1201,7 @@ export interface components {
          */
         "fingerprint-input.schema": {
             /** @constant */
-            schema_version: 1;
+            schema_version: 2;
             /** @enum {unknown} */
             platform: "windows" | "macos" | "linux";
             platform_version: string;
@@ -1210,6 +1211,7 @@ export interface components {
             /** @description Realistic core count for the persona platform. Validate against the installed kernel manifest flags.fingerprint-hardware-concurrency.per_platform_values. */
             hardware_concurrency: number;
             languages: string[];
+            /** @description IANA zone name. Stored values use the canonical spelling; unknown zones and deprecated aliases are resolved or rejected by the validator. */
             timezone: string;
             /** @description Canonical window size. This is the only place window size is stored. */
             window: {

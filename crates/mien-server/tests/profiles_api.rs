@@ -220,7 +220,7 @@ fn profile_input(name: &str) -> Value {
 
 fn fingerprint() -> Value {
     json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "platform": "macos",
         "platform_version": "14.5",
         "brand": "Edge",

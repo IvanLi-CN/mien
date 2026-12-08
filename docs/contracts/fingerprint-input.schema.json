@@ -20,7 +20,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": 1
+      "const": 2
     },
     "platform": {
       "enum": ["windows", "macos", "linux"]
@@ -48,13 +48,15 @@
       "uniqueItems": true,
       "items": {
         "type": "string",
-        "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$"
+        "pattern": "^[A-Za-z]{2,3}([_-][A-Za-z0-9]{2,8})*$",
+        "description": "BCP-47 tag. Stored values are canonical: `-` separators, lowercase language and variant subtags, titlecase script, uppercase alpha region."
       }
     },
     "timezone": {
       "type": "string",
       "minLength": 1,
-      "pattern": "^[A-Za-z0-9_+\\-/]+$"
+      "pattern": "^[A-Za-z0-9_+\\-/]+$",
+      "description": "IANA zone name. Stored values use the canonical spelling; unknown zones and deprecated aliases are resolved or rejected by the validator."
     },
     "window": {
       "type": "object",

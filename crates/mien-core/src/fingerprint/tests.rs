@@ -1,14 +1,14 @@
 use super::argv::{Enforcement, build_launch_argv};
 use super::capability::CapabilityManifest;
 use super::spec::{
-    FingerprintSpec, Network, Platform, Spoof, Webrtc, Window, derive_traits,
+    FingerprintSpec, Network, Platform, SCHEMA_VERSION, Spoof, Webrtc, Window, derive_traits,
     validate_spec_with_manifest,
 };
 use crate::error::ErrorCode;
 
 fn valid_spec() -> FingerprintSpec {
     FingerprintSpec {
-        schema_version: 1,
+        schema_version: SCHEMA_VERSION,
         seed: 148001,
         platform: Platform::Macos,
         platform_version: "14.5".to_owned(),
@@ -48,7 +48,7 @@ fn validates_verified_spec_and_keeps_derived_traits_separate() {
 #[test]
 fn rejects_schema_version_with_stable_code() {
     let mut spec = valid_spec();
-    spec.schema_version = 2;
+    spec.schema_version = SCHEMA_VERSION + 1;
     let error = validate_spec_with_manifest(&spec, &manifest()).unwrap_err();
     assert_eq!(error.code(), ErrorCode::FingerprintInvalid);
 }

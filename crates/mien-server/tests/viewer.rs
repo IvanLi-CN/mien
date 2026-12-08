@@ -139,7 +139,7 @@ async fn create_profile(app: axum::Router, session: &Session) -> String {
         "name": "viewer-target",
         "mode": "headful",
         "fingerprint": {
-            "schema_version": 1,
+            "schema_version": 2,
             "platform": "macos",
             "platform_version": "14.5",
             "brand": "Edge",
@@ -286,7 +286,7 @@ fn disabling_non_proxied_udp_needs_acknowledgement_and_is_audited() {
         let id = create_profile(app.clone(), &session).await;
 
         let base = json!({
-            "schema_version": 1,
+            "schema_version": 2,
             "platform": "macos",
             "platform_version": "14.5",
             "brand": "Edge",

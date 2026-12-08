@@ -202,7 +202,7 @@ fn ui_payloads_drive_the_real_kernel_lifecycle() {
         json!({ "input": {
             "name": "ui-acceptance",
             "fingerprint": {
-                "schema_version": 1,
+                "schema_version": 2,
                 "platform": "macos",
                 "platform_version": "14.5",
                 "brand": "Edge",

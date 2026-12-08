@@ -2,7 +2,7 @@
   "schema_ref": "../../docs/contracts/fingerprint-spec.schema.json",
   "case": "macos-verified-edge",
   "spec": {
-    "schema_version": 1,
+    "schema_version": 2,
     "seed": 148001,
     "platform": "macos",
     "platform_version": "14.5",

@@ -12,7 +12,7 @@
 
 - Requirement coverage: `REQ-FP-001` 至 `REQ-FP-020` 由 `crates/mien-core/src/fingerprint/*`、`crates/mien-core/src/kernel/admission.rs`、控制面 `/api/v1/profiles/{id}/{export,import,migrate-kernel}` 与桌面 IPC 覆盖。
 - Verification commands: `cargo test -p mien-core`、`cargo test -p mien-server`、`bun run test`；都需要真实内核的用例由 CI 的 `kernel tests` job 提供 `MIEN_KERNEL_BIN`。
-- Rollout facts: 规格 `schema_version=1`；更高版本被拒绝而不是迁移。宿主绑定字段在 UI 与 API 中都只声明为受宿主限制。
+- Rollout facts: 规格 `schema_version=2`；v2 要求 BCP-47 规范语言标签与 IANA 规范时区名，v1 文档由 `fingerprint::json::parse_spec_json` 迁移并记录原版本，更高版本与不可迁移文档返回稳定错误。未知字段一律拒绝加载而不是保留。宿主绑定字段在 UI 与 API 中都只声明为受宿主限制。
 
 ## Coverage / rollout summary
 
@@ -22,9 +22,7 @@
 ## Remaining Gaps
 
 - **`VER-FP-005`**：没有三平台品牌版本矩阵；清单只声明一个内核版本。
-- **`VER-FP-006`**：语言格式有 `valid_language` 校验，但没有对应用例，也没有规范化与代理地区冲突警告。
 - **`VER-FP-008`**：默认平台与宿主一致有测试；跨系统规格的降低保证标记与「未确认时拒绝启动」没有实现路径与用例。
-- **`VER-FP-013`**：不可迁移的规格版本被拒绝（有测试），但没有保留种子与显式字段的迁移路径。
 - **`VER-FP-017`**：`unsupported` 清单被拒有测试，DoH/IPv6 的实测结论记在 `docs/spikes/network`；缺「声明并生效时无绕过」与代理启动返回 `KERNEL_UNSUPPORTED` 的用例。
 - **`VER-FP-019`**：`sandbox_kind=none` 只在清单显式声明时跳过校验（有测试）；缺服务端 `ALLOW_UNSANDBOXED` 的包含性探针、审计事件，以及「沙箱校验先于创建出站/入站/规则」的顺序断言。
 
@@ -39,14 +37,14 @@ Verification Status 使用 `pending|pass|fail|blocked`。本表的 `pass` 表示
 | `VER-FP-003` | `pass` | `cargo test -p mien-core --test fingerprint_consistency` 的 `one_hundred_builds_are_byte_identical_and_ignore_the_host_environment`：同一规格构造 100 次逐字节相同，并在改掉 `TZ`/`LANG`/`LC_ALL` 后仍逐字节相同。fixture 根 `fixtures/fingerprint/golden-argv/` |
 | `VER-FP-004` | `pass` | `cargo test -p mien-core --test kernel_probe`（需 `MIEN_KERNEL_BIN`，CI 的 `kernel tests` job 提供）：`every_fingerprint_field_is_collectable`、`canvas_and_webgl_readback_survive_and_report_their_difference`；不一致组合被拒由 `--lib fingerprint` 的 `rejects_unverified_manifest_values` 覆盖。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-005` | `pending` | 只有内联的 `brand_version` 主版本不得高于清单内核版本；没有三平台品牌版本矩阵，清单也只声明一个内核版本。fixture 根 `fixtures/fingerprint/` |
-| `VER-FP-006` | `pending` | `validate_spec_with_manifest` 会校验空语言、格式与重复项，但没有对应用例，也没有规范化与代理地区冲突警告。fixture 根 `fixtures/fingerprint/` |
+| `VER-FP-006` | `pass` | `cargo test -p mien-core --lib fingerprint::locale_tests`：`an_empty_language_list_is_rejected`、`duplicate_languages_are_rejected_before_and_after_normalization`、`malformed_languages_are_rejected`、`unknown_timezones_are_rejected`、`a_language_outside_the_manifest_candidates_is_rejected`、`legal_but_non_canonical_values_are_normalized`（`EN-us`→`en-US`、`fr_fr`→`fr-FR`、`US/Pacific`→`America/Los_Angeles`、`Asia/Calcutta`→`Asia/Kolkata`）、`a_proxy_region_conflict_warns_and_leaves_the_values_untouched`、`spec_validation_returns_the_normalized_locale_and_keeps_user_values`；写入路径见 `cargo test -p mien-server --lib profiles::tests` 的 `a_created_profile_persists_the_normalized_locale`。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-007` | `pass` | `cargo test -p mien-core --lib fingerprint::window_tests`：`an_out_of_candidates_value_reports_the_allowed_range`（越界值回报候选集合，而不是只说「不允许」）、`a_manifest_without_window_candidates_is_rejected`（两者皆缺的清单被拒）、`per_platform_values_must_cover_every_platform`、`per_platform_values_supersede_the_shared_list`（权威且不与 `values` 合并）；集合内外的取值准入见 `--lib fingerprint` 的 `rejects_unverified_manifest_values` 与 `rejects_window_dimensions_outside_manifest_candidates`。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-008` | `pending` | 默认平台与宿主一致由 `cargo test --manifest-path src-tauri/Cargo.toml` 的 `a_desktop_profile_defaults_to_the_macos_persona` 断言；缺跨系统规格的降低保证标记与「未确认时拒绝启动」。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-009` | `pass` | `cargo test -p mien-core --lib fingerprint`：`rejects_unverified_manifest_values`（清单外字段被拒、错误指出具体能力）、`manifest_without_runtime_network_controls_is_rejected`；缺 `window-size` 或候选集合的清单被判无效见 `fingerprint::window_tests::rejects_window_dimensions_outside_manifest_candidates` 与 `fingerprint::capability` 的候选校验；`unsupported` 清单仍合法由 `golden_tests::rejects_each_negative_capability_case_with_stable_error_code` 覆盖；能力开关在 UI 的呈现见 `bun run test` 的 `src/ui/pages/__tests__/kernels.test.tsx`。fixture 根 `fixtures/fingerprint/negative/` |
 | `VER-FP-010` | `pass` | `bun run test` 的 `src/ui/pages/__tests__/host-bound-fields.test.ts`：同时断言产品代码里不存在「插件/字体/屏幕随种子或画像变化」的说法，且中英两处 host-bound 声明仍然存在；宿主值来源与只读性由 `host.rs` 的 `a_desktop_profile_defaults_to_the_macos_persona` 与控制面的规格校验覆盖。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-011` | `pass` | `cargo test -p mien-core --lib fingerprint` 的 `disable_spoofing_lists_exactly_the_categories_switched_off`（只有显式 `false` 生成对应 `--disable-spoofing`，省略即全部启用，不支持或无效果类别被拒）；golden `linux-spoof-toggles` 断言逐类输出。fixture 根 `fixtures/fingerprint/golden-argv/` |
 | `VER-FP-012` | `pass` | `cargo test -p mien-core --lib fingerprint` 的 `argv_is_deterministic_and_network_controls_are_explicit_but_not_flags` 与 `golden_argv_matches_exactly_and_builds_repeatably`：参数以数组传递不经过 shell、无重复开关、`window-size` 只出现一次且只来自指纹规格；未知凭据字段被拒。fixture 根 `fixtures/fingerprint/golden-argv/` |
-| `VER-FP-013` | `pending` | 不可迁移的 `schema_version` 被稳定拒绝（`cargo test -p mien-core --lib fingerprint` 的 `rejects_schema_version_with_stable_code`）；缺「可迁移规格保留种子与显式字段」的迁移路径。fixture 根 `fixtures/fingerprint/` |
+| `VER-FP-013` | `pass` | `cargo test -p mien-core --lib fingerprint`：`schema_tests::a_migratable_spec_keeps_the_seed_and_every_explicit_field`（v1→v2 保留种子与全部显式字段并记录原版本）、`an_unsupported_schema_version_is_rejected_with_a_stable_code`、`a_spec_that_cannot_be_migrated_is_rejected`、`unknown_fields_are_rejected_instead_of_silently_dropped`（顶层与嵌套未知字段都返回 `FINGERPRINT_INVALID`；策略是拒绝加载，不是保留）、`tests::rejects_schema_version_with_stable_code`；导入入口迁移见 `cargo test -p mien-server --lib profiles::tests` 的 `an_imported_v1_spec_is_migrated_before_it_is_stored`。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-014` | `pass` | 差异列出与不兼容阻断见 `cargo test -p mien-core --lib kernel::admission`：`the_same_version_is_admitted_with_no_diff`、`added_capabilities_are_listed_and_admitted`、`a_removed_flag_value_is_refused`、`a_removed_flag_or_stricter_value_set_is_refused`、`a_platform_swap_is_refused`、`a_tier_downgrade_is_refused_and_an_upgrade_is_admitted`；迁移侧预检见 `cargo test -p mien-server --test migrate_kernel`。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-015` | `pass` | 三要素一致由 `cargo test -p mien-core --test fingerprint_consistency` 的 `golden_consistency_fixture_matches_all_three_launches` 断言；重新导入可复现与默认导出不含代理凭据见 `cargo test -p mien-server --test export_import` 的 `encrypted_round_trip_preserves_the_fingerprint` 与 `plain_export_matches_the_schema_and_redacts_proxies`。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-016` | `pass` | `cargo test -p mien-core --lib fingerprint`：`derive_traits_is_a_pure_function_of_the_seed`、`same_seed_different_explicit_fields_share_derived_traits`、`spoofed_categories_are_derived_even_without_a_manifest_entry`；宿主绑定归因见 `fingerprint::classify` 的 `a_manifest_cannot_reclassify_a_host_bound_trait`、`the_spike_evidence_records_the_four_host_bound_fields` 与 `plugins_never_count_toward_the_seed_difference_rate`。fixture 根 `fixtures/fingerprint/` |

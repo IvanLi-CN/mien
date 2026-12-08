@@ -35,7 +35,7 @@ use mien_core::error::ErrorCode;
 use mien_core::fingerprint::spec::{
     FingerprintSpec, Network, Platform, Spoof, Webrtc, Window, generate_seed,
 };
-use mien_core::fingerprint::{CapabilityManifest, validate_spec};
+use mien_core::fingerprint::{CapabilityManifest, NormalizedLocale, validate_spec};
 use mien_core::ports::proxy::{ProxyId, ProxyInput, ProxyRepository};
 use mien_core::ports::repository::ProfileRepository;
 use mien_core::proxy::api::GrpcXrayApi;
@@ -433,8 +433,8 @@ impl FingerprintInput {
             webrtc: self.webrtc,
             network: self.network,
         };
-        validate_spec(&spec)?;
-        Ok(spec)
+        let validated = validate_spec(&spec)?;
+        Ok(with_normalized_locale(spec, validated.locale))
     }
 
     /// 构造规格，并把 `disable_non_proxied_udp=false` 交给高级确认判定。
@@ -472,8 +472,16 @@ impl FingerprintInput {
         let manifest = mien_core::fingerprint::CapabilityManifest::pinned()?;
         let validated =
             mien_core::fingerprint::validate_spec_acknowledged(&spec, &manifest, acknowledged)?;
-        Ok((validated.explicit, validated.acknowledged_downgrade))
+        let explicit = with_normalized_locale(validated.explicit, validated.locale);
+        Ok((explicit, validated.acknowledged_downgrade))
     }
+}
+
+/// 校验通过后写入规范化后的语言与时区；其余字段保持用户值。
+fn with_normalized_locale(mut spec: FingerprintSpec, locale: NormalizedLocale) -> FingerprintSpec {
+    spec.languages = locale.languages;
+    spec.timezone = locale.timezone;
+    spec
 }
 
 /// `POST /api/v1/profiles/{id}/duplicate` 请求体。
@@ -2344,5 +2352,72 @@ pub fn parse_permanent(params: &BTreeMap<String, String>) -> Result<bool, ApiErr
         None | Some("false") => Ok(false),
         Some("true") => Ok(true),
         Some(_) => Err(ApiError::validation("permanent", "must be true or false")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mien_core::fingerprint::spec::SCHEMA_VERSION;
+
+    use super::*;
+
+    fn input(languages: Vec<String>, timezone: &str) -> FingerprintInput {
+        FingerprintInput {
+            schema_version: SCHEMA_VERSION,
+            platform: Platform::Macos,
+            platform_version: "14.5".to_owned(),
+            brand: "Edge".to_owned(),
+            brand_version: "148.0.0.0".to_owned(),
+            hardware_concurrency: 12,
+            languages,
+            timezone: timezone.to_owned(),
+            window: Window {
+                width: 1280,
+                height: 720,
+            },
+            spoof: None,
+            webrtc: Webrtc {
+                disable_non_proxied_udp: true,
+            },
+            network: Network {
+                doh_mode: "disabled".to_owned(),
+                ipv6_mode: "block".to_owned(),
+            },
+        }
+    }
+
+    // VER-FP-006
+    #[test]
+    fn a_created_profile_persists_the_normalized_locale() {
+        let spec = input(vec!["EN-us".to_owned()], "US/Pacific")
+            .into_spec(Some(424242))
+            .expect("valid input");
+        assert_eq!(spec.seed, 424242);
+        assert_eq!(spec.languages, ["en-US"]);
+        assert_eq!(spec.timezone, "America/Los_Angeles");
+    }
+
+    // VER-FP-013
+    #[test]
+    fn an_imported_v1_spec_is_migrated_before_it_is_stored() {
+        let value = serde_json::json!({
+            "schema_version": 1,
+            "seed": 424242,
+            "platform": "macos",
+            "platform_version": "14.5",
+            "brand": "Edge",
+            "brand_version": "148.0.0.0",
+            "hardware_concurrency": 12,
+            "languages": ["EN-us"],
+            "timezone": "US/Pacific",
+            "window": {"width": 1280, "height": 720},
+            "webrtc": {"disable_non_proxied_udp": true},
+            "network": {"doh_mode": "disabled", "ipv6_mode": "block"}
+        });
+        let spec = payload::fingerprint_spec(&value).expect("migratable");
+        assert_eq!(spec.schema_version, SCHEMA_VERSION);
+        assert_eq!(spec.seed, 424242);
+        assert_eq!(spec.languages, ["en-US"]);
+        assert_eq!(spec.timezone, "America/Los_Angeles");
     }
 }

@@ -34,27 +34,27 @@
       "fetch_command": "none",
       "size": 5272,
       "notes": "Synthetic schema-backed fingerprint specs, deterministic argv expectations, repeated-launch consistency evidence, and rejected capability cases.",
-      "tree_sha256": "9d3d0cc9019313e7006abd0b06678a43cb723c5647c1e032d8104e20d83cc4b4",
+      "tree_sha256": "8fd3f27272f42e933463a8f71a0d503822acdd9b3d750ad217e55bd0d6433078",
       "fixtures": [
         {
           "path": "fixtures/fingerprint/golden-argv/macos-headful-default.json",
           "origin": "authored",
           "license": "Apache-2.0",
-          "content_sha256": "4e808e1ab30c2cf9d629ceb45a029cd3057226b2c04fca21197f204918525b95",
+          "content_sha256": "de2bf6cec95e277c2988006b5fda0924d3e9d5b20532a7193c64dfe7213e0441",
           "size": 1074
         },
         {
           "path": "fixtures/fingerprint/golden-argv/macos-headful-consistency.json",
           "origin": "authored",
           "license": "Apache-2.0",
-          "content_sha256": "394d426b8569972f2e5ba09743188918818381c267891ddef3f83f0bfbe0df74",
+          "content_sha256": "c92ede3f24af62a38425de02301b9bccfc4dd07bd3130ab67d758d79cb146bc3",
           "size": 2068
         },
         {
           "path": "fixtures/fingerprint/golden-argv/linux-spoof-toggles.json",
           "origin": "authored",
           "license": "Apache-2.0",
-          "content_sha256": "90f88bc62b3431f7fafeb4a594effd3a63aa9a1171c7f84482af2dcbdce4b7d1",
+          "content_sha256": "57c3ecbd05026c852b0eafd4529154b633be75cd8a24bc4e0ae4b5601eba39c8",
           "size": 1178
         },
         {
@@ -82,15 +82,15 @@
       "license": "Apache-2.0",
       "retrieved_at": "2026-11-25T00:00:00Z",
       "fetch_command": "none",
-      "size": 1392,
+      "size": 799,
       "notes": "Synthetic redacted profile export payload.",
-      "tree_sha256": "d10c6722ccf4600fdc27d4b39fced0c91b914f1839779e57678a261d2817e873",
+      "tree_sha256": "fc4c5c7733120d1ab1ea2b530f3efaa22c9e76d37636507479d6ce4d41fc77a9",
       "fixtures": [
         {
           "path": "fixtures/profile/export.json",
           "origin": "authored",
           "license": "Apache-2.0",
-          "content_sha256": "4c18f592d2d9b1643daa87157ef71eea747111c383452e95ead4fc4e63dee0d9",
+          "content_sha256": "250b13432d4f0cbadfb0e8fc9e070219666e6469e0ac32fc9f350e70cc7f4813",
           "size": 799
         }
       ]

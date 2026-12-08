@@ -15,8 +15,14 @@ pub mod capability;
 pub mod classify;
 #[cfg(test)]
 mod golden_tests;
+pub(crate) mod iana_tz;
 pub mod json;
+pub mod locale;
+#[cfg(test)]
+mod locale_tests;
 pub mod readback;
+#[cfg(test)]
+mod schema_tests;
 pub mod spec;
 pub mod spoofing;
 #[cfg(test)]
@@ -33,7 +39,8 @@ pub use classify::{
     Classification, HostBoundRecord, TraitClass, classify, classify_observed,
     excluded_from_seed_difference, record_host_bound, seed_difference_denominator,
 };
-pub use json::parse_spec_json;
+pub use json::{LoadedSpec, parse_spec_json};
+pub use locale::{LocaleWarning, NormalizedLocale, normalize_locale};
 pub use readback::{ReadbackRecord, ReadbackVerdict};
 pub use spec::{
     FingerprintSpec, NetworkDowngrade, validate_spec, validate_spec_acknowledged,

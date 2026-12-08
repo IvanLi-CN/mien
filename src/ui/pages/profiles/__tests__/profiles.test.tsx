@@ -68,7 +68,7 @@ function profileFixture(overrides: Partial<Profile> = {}): Profile {
     tags: [],
     notes: null,
     fingerprint: {
-      schema_version: 1,
+      schema_version: 2,
       seed: 42,
       platform: "macos",
       platform_version: "14.5",
@@ -474,7 +474,7 @@ describe("删除档案（PRD-FR-004 / 057）", () => {
       automation_api: false,
       kernel_version: "148.0.7778.215",
       fingerprint: {
-        schema_version: 1,
+        schema_version: 2,
         seed: 42,
         platform: "macos",
         platform_version: "14.5",

@@ -692,7 +692,7 @@ fn records_written_through_the_api_carry_their_profile_id() {
             .json(json!({
                 "name": "audit seed",
                 "fingerprint": {
-                    "schema_version": 1,
+                    "schema_version": 2,
                     "platform": "macos",
                     "platform_version": "14.5",
                     "brand": "Edge",
@@ -763,7 +763,7 @@ fn profile_input(name: &str) -> Value {
         "notes": "NOTE-LEAK-CANARY-9f3a",
         "start_url": "https://CANARY-URL-7b21.example.com/landing",
         "fingerprint": {
-            "schema_version": 1,
+            "schema_version": 2,
             "platform": "macos",
             "platform_version": "14.5",
             "brand": "Edge",
