@@ -11,6 +11,17 @@ use mien_core::domain::profile::ProfileId;
 use mien_core::runtime::probe::{process_alive, process_group_alive};
 use mien_core::runtime::{RestartPolicy, RuntimeOptions, RuntimeState, RuntimeSupervisor};
 
+/// 测试用服务端门禁：显式 `ALLOW_UNSANDBOXED=1` 且包含性探针通过。
+///
+/// 脚本内核无法沙箱（清单写 `sandbox_kind: none`），真实部署里只有显式无沙箱
+/// 开关加包含性探针才会启动；这些用例测的是运行时行为，不是沙箱本身。
+fn unsandboxed_server_gate() -> mien_core::runtime::SandboxGate {
+    fn pass(_: &str) -> Result<(), mien_core::CoreError> {
+        Ok(())
+    }
+    mien_core::runtime::SandboxGate::server(true, Some(std::sync::Arc::new(pass)))
+}
+
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -40,6 +51,7 @@ fn options(binary: &Path, root: &Path, runtime_id: &str, timeout: Duration) -> R
         root.join(runtime_id),
     );
     options.manifest_sandbox_kind = "none".into();
+    options.sandbox = unsandboxed_server_gate();
     options.direct = true;
     options.restart = RestartPolicy::none();
     options.stop_timeout = timeout;

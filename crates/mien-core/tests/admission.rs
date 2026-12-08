@@ -13,6 +13,17 @@ use std::{
     time::Instant,
 };
 
+/// 测试用服务端门禁：显式 `ALLOW_UNSANDBOXED=1` 且包含性探针通过。
+///
+/// 脚本内核无法沙箱（清单写 `sandbox_kind: none`），真实部署里只有显式无沙箱
+/// 开关加包含性探针才会启动；这些用例测的是运行时行为，不是沙箱本身。
+fn unsandboxed_server_gate() -> mien_core::runtime::SandboxGate {
+    fn pass(_: &str) -> Result<(), mien_core::CoreError> {
+        Ok(())
+    }
+    mien_core::runtime::SandboxGate::server(true, Some(std::sync::Arc::new(pass)))
+}
+
 const SKIP: &str = "skipped: MIEN_KERNEL_BIN not set";
 const CONCURRENCY: usize = 10;
 
@@ -48,6 +59,7 @@ fn options(binary: &Path, data_dir: &Path, runtime_id: &str, sha: &str) -> Runti
     // `reconcile` 里的假内核同一处理。真实 Chromium 的沙箱由 `kernel tests`
     // 之外的路径保证；在 `--no-sandbox` 下要求它反而自相矛盾。
     options.manifest_sandbox_kind = "none".into();
+    options.sandbox = unsandboxed_server_gate();
     options.launch_args = vec![
         "--window-size=800,600".into(),
         "--no-first-run".into(),

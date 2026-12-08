@@ -18,6 +18,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// 测试用服务端门禁：显式 `ALLOW_UNSANDBOXED=1` 且包含性探针通过。
+///
+/// 脚本内核无法沙箱（清单写 `sandbox_kind: none`），真实部署里只有显式无沙箱
+/// 开关加包含性探针才会启动；这些用例测的是运行时行为，不是沙箱本身。
+fn unsandboxed_server_gate() -> mien_core::runtime::SandboxGate {
+    fn pass(_: &str) -> Result<(), mien_core::CoreError> {
+        Ok(())
+    }
+    mien_core::runtime::SandboxGate::server(true, Some(std::sync::Arc::new(pass)))
+}
+
 const SKIP: &str = "skipped: MIEN_KERNEL_BIN not set";
 
 fn kernel() -> Option<PathBuf> {
@@ -50,6 +61,7 @@ fn options(binary: &Path, sha: &str, data_dir: &Path, runtime_id: &str) -> Runti
     // the Linux namespace gate fail-closed for real kernels while these tests
     // exercise restart and reconciliation instead of the sandbox.
     options.manifest_sandbox_kind = "none".into();
+    options.sandbox = unsandboxed_server_gate();
     options.launch_args = vec![
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
@@ -471,6 +483,7 @@ async fn real_kernel_reconciles_after_control_plane_restart() {
         // 这条用例验证控制面重启后的对账，不是沙箱。宿主是否允许 Chromium 建
         // 自己的命名空间取决于 runner；声明 `none` 让焦点留在接管与清理上。
         sandbox_kind: "none".into(),
+        sandbox: unsandboxed_server_gate(),
         proxy: None,
         stop_timeout: Duration::from_secs(5),
         restart: RestartPolicy::none(),

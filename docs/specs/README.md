@@ -32,7 +32,7 @@
 | Topic | Lifecycle | Implementation | Spec | Successor | Notes |
 | - | - | - | - | - | - |
 | 环境档案管理 | active | 已实现（CRUD/生命周期/路径安全/下载目录 0700/分组标签/导入导出/内核迁移；15 pass，0 pending） | `profile-management/SPEC.md` | - | 档案 CRUD、隔离与下载目录、回收站生命周期、导入导出校验与路径安全 |
-| 指纹规格与启动参数 | active | 核心已实现（校验/确定性 argv/能力清单/探针/导出导入/内核迁移；16 pass，4 pending） | `fingerprint-engine/SPEC.md` | - | 规格、种子、一致性、能力清单与 argv |
-| 浏览器运行时与显示环境 | active | macOS 有头与无头已实现（状态机/进程组/日志/准入/退避/对账/查看器/健康检查/CDP 回环绑定/停止引用与审计；13 pass，8 pending；Docker 虚拟显示 pending） | `browser-runtime/SPEC.md` | - | 状态机、隔离、监督、有头/无头、Xvfb、沙箱与日志尾部 |
+| 指纹规格与启动参数 | active | 核心已实现（校验/确定性 argv/能力清单/探针/导出导入/内核迁移/沙箱准入；17 pass，3 pending） | `fingerprint-engine/SPEC.md` | - | 规格、种子、一致性、能力清单与 argv |
+| 浏览器运行时与显示环境 | active | macOS 有头与无头已实现（状态机/进程组/日志/准入/退避/对账/查看器/健康检查/CDP 回环绑定/停止引用与审计/沙箱准入；14 pass，7 pending；Docker 虚拟显示 pending） | `browser-runtime/SPEC.md` | - | 状态机、隔离、监督、有头/无头、Xvfb、沙箱与日志尾部 |
 | 正向代理协议与网络泄漏防护 | active | Tier A 与 HTTP 认证代理已进 CI（共享引擎/引用计数/脱敏/日志轮转/检查/远程 DNS/失败关闭；17 pass，8 pending） | `proxy-gateway/SPEC.md` | - | VLESS/VMess/SS/Trojan/Hysteria2/WireGuard、basic HTTP(S)/SOCKS5、共享引擎、分享链接、远程 DNS 与失败关闭 |
 | 控制面 API 与鉴权 | active | 已实现（REST/WS/会话/Token/CSRF/幂等/审计/导入导出/日志/查看器/请求体上限与超时；20 pass，1 pending） | `control-api/SPEC.md` | - | REST/WS、会话、Token、CSRF 与审计 |

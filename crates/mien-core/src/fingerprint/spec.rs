@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, ErrorCode};
 
-use super::capability::{self, CapabilityManifest, NetworkDohMode, NetworkIpv6Mode};
+use super::capability::{self, CapabilityManifest};
 use super::locale::{NormalizedLocale, normalize_locale};
 
 /// Current stored/exported spec schema.

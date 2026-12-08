@@ -722,6 +722,80 @@ fn starting_a_direct_profile_requires_the_server_direct_egress_switch() {
     });
 }
 
+// REQ-RUNTIME-014
+/// Linux 上无法确认命名空间沙箱时，服务端在创建代理资源与子进程之前拒绝。
+///
+/// 钉住的内核清单声明 `seatbelt`，Linux 宿主无法确认它，因此这里是
+/// `SANDBOX_UNAVAILABLE`。这条路径需要真实的 Linux 宿主（macOS 能确认
+/// seatbelt），所以非 Linux 打印显式跳过原因而不是静默通过。
+#[test]
+fn an_unconfirmable_sandbox_refuses_before_any_proxy_resource() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !cfg!(target_os = "linux") {
+        eprintln!("skipped: needs a Linux host to make the sandbox unconfirmable");
+        return;
+    }
+
+    let (dir, state) = state();
+    let marker = dir.path().join("spawned");
+    let kernel = dir.path().join("kernel");
+    std::fs::write(
+        &kernel,
+        format!(
+            "#!/bin/sh\ntouch {}\nwhile :; do sleep 1; done\n",
+            marker.display()
+        ),
+    )
+    .expect("kernel script");
+    std::fs::set_permissions(&kernel, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let state = state.with_kernel_bin(Some(kernel));
+    let rt = runtime();
+    rt.block_on(async move {
+        let app = router(state.clone());
+        let session = login(app.clone()).await;
+        let created = create_profile(app.clone(), &session, "unconfirmable").await;
+        let id = created["id"].as_str().expect("id").to_owned();
+
+        let start = Call::new(Method::POST, format!("/api/v1/profiles/{id}/start"))
+            .cookie(&session)
+            .csrf(&session)
+            .origin()
+            .send(app.clone())
+            .await;
+        assert_eq!(start.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body_json(start).await["code"], "SANDBOX_UNAVAILABLE");
+
+        let pool = state.db().expect("db");
+        // 失败尝试只落一条 `failed`/`unknown` 行：它不得声称任何隔离结论，
+        // 也不得留下代理资源或子进程。
+        let row: (String, String, Option<String>) =
+            sqlx::query_as("SELECT state, isolation, last_error FROM runtimes WHERE profile_id=?1")
+                .bind(&id)
+                .fetch_one(pool)
+                .await
+                .expect("runtime row");
+        assert_eq!(row.0, "failed");
+        assert_eq!(row.1, "unknown");
+        assert_eq!(row.2.as_deref(), Some("SANDBOX_UNAVAILABLE"));
+        let outbounds: i64 = sqlx::query_scalar("SELECT count(*) FROM proxy_outbounds")
+            .fetch_one(pool)
+            .await
+            .expect("count outbounds");
+        assert_eq!(outbounds, 0, "a sandbox refusal creates no outbound");
+        let audits: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events \
+             WHERE event_type='runtime.running' AND profile_id=?1",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .expect("count audits");
+        assert_eq!(audits, 0, "a refused launch is not a running runtime");
+        assert!(!marker.exists(), "the kernel must not be spawned");
+    });
+}
+
 // ---------------------------------------------------------------------------
 // 幂等
 // ---------------------------------------------------------------------------

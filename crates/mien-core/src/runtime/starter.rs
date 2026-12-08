@@ -18,6 +18,7 @@ use crate::fingerprint::{
 };
 use crate::proxy::gateway::proxy_server_arg;
 
+use super::sandbox::{self, SandboxAdmission, SandboxGate};
 use super::state::RuntimeState;
 use super::supervisor::{RestartPolicy, RuntimeOptions, RuntimeSnapshot, RuntimeSupervisor};
 
@@ -56,6 +57,8 @@ pub struct StartProfile<'a> {
     pub manifest: &'a CapabilityManifest,
     pub data_root: PathBuf,
     pub sandbox_kind: String,
+    /// 沙箱门禁：桌面端没有无沙箱例外，服务端由 `ALLOW_UNSANDBOXED` 与包含性探针决定。
+    pub sandbox: SandboxGate,
     pub proxy: Option<&'a dyn ProxyAttach>,
     pub stop_timeout: Duration,
     /// 崩溃后的有界重启策略；`RestartPolicy::none()` 是最保守的选择。
@@ -87,6 +90,8 @@ pub struct StartedProfile {
     pub reduced_assurance: bool,
     /// Proxy binding, when the profile is not direct.
     pub proxy: Option<ProxyAttachment>,
+    /// Sandbox verdict reached before any proxy resource or process existed.
+    pub sandbox: SandboxAdmission,
     /// Reduced-assurance reasons the UI/API must disclose.
     pub disclosures: Vec<String>,
 }
@@ -172,6 +177,14 @@ impl StartProfile<'_> {
             }
         }
 
+        // REQ-RUNTIME-014: the verdict comes before every proxy resource and
+        // before the kernel. `engine.attach` creates the outbound, the inbound
+        // and the route, and its port is part of the kernel argv, so a refusal
+        // after it would leave rows behind for a launch that never happened.
+        // Mode and manifest capability refusals stay first: they are input
+        // errors, not an environment verdict.
+        let admission = sandbox::admit(&self.sandbox_kind, &self.sandbox, runtime_id)?;
+
         let proxy = match (self.profile.proxy_id.as_deref(), self.proxy) {
             (Some(_), Some(engine)) => Some(engine.attach(runtime_id)?),
             _ => None,
@@ -185,6 +198,7 @@ impl StartProfile<'_> {
             data_dir,
         );
         options.manifest_sandbox_kind.clone_from(&self.sandbox_kind);
+        options.sandbox = self.sandbox.clone();
         options.mode = self.profile.mode;
         options.headless_chrome_ua_patch = self.manifest.headless_chrome_ua_patch;
         options.automation_api = self.profile.automation_api;
@@ -218,6 +232,7 @@ impl StartProfile<'_> {
                     ua_scope,
                     reduced_assurance,
                     proxy,
+                    sandbox: admission,
                     disclosures,
                 })
             }
@@ -336,6 +351,18 @@ mod tests {
         }
     }
 
+    /// 测试用服务端门禁：显式 `ALLOW_UNSANDBOXED=1` 且包含性探针通过。
+    ///
+    /// 脚本内核无法沙箱（清单写 `sandbox_kind: none`），真实部署里只有显式
+    /// 无沙箱开关 + 包含性探针才会启动；这些用例测的是启动顺序与 argv，不是
+    /// 沙箱本身。
+    fn unsandboxed_server_gate() -> SandboxGate {
+        fn pass(_: &str) -> Result<(), CoreError> {
+            Ok(())
+        }
+        SandboxGate::server(true, Some(std::sync::Arc::new(pass)))
+    }
+
     fn profile(proxy_id: Option<&str>) -> Profile {
         use crate::fingerprint::spec::{FingerprintSpec, Platform};
         Profile {
@@ -391,6 +418,7 @@ mod tests {
             manifest: &manifest,
             data_root: std::env::temp_dir(),
             sandbox_kind: "seatbelt".into(),
+            sandbox: SandboxGate::desktop(),
             proxy: None,
             stop_timeout: Duration::from_secs(1),
             restart: RestartPolicy::none(),
@@ -418,6 +446,7 @@ mod tests {
             manifest: &manifest,
             data_root: dir.path().to_path_buf(),
             sandbox_kind: "seatbelt".into(),
+            sandbox: SandboxGate::desktop(),
             proxy: Some(&proxy),
             stop_timeout: Duration::from_secs(1),
             restart: RestartPolicy::none(),
@@ -438,6 +467,110 @@ mod tests {
         );
     }
 
+    /// REQ-RUNTIME-014：沙箱结论先于代理资源与子进程。
+    ///
+    /// 桌面端无法确认时拒绝：`attach` 不得被调用（没有出站/入站/路由），
+    /// 运行时记录与准入槽位不得创建，脚本内核也不得被执行。
+    #[cfg(unix)]
+    #[test]
+    fn a_sandbox_refusal_creates_no_proxy_resource_and_no_child() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("spawned");
+        let binary = dir.path().join("kernel");
+        std::fs::write(
+            &binary,
+            format!(
+                "#!/bin/sh\ntouch {}\nwhile :; do sleep 1; done\n",
+                marker.display()
+            ),
+        )
+        .expect("kernel script");
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod kernel");
+        let digest: String = crate::proxy::keys::sha256(&std::fs::read(&binary).expect("kernel"))
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+
+        let manifest = load_pinned_manifest().expect("manifest");
+        let profile = profile(Some("proxy-1"));
+        let proxy = RecordingProxy::default();
+        let request = StartProfile {
+            profile: &profile,
+            binary,
+            binary_sha256: digest,
+            manifest: &manifest,
+            data_root: dir.path().to_path_buf(),
+            // 清单声明构件没有内核级沙箱；桌面端没有无沙箱例外。
+            sandbox_kind: "none".into(),
+            sandbox: SandboxGate::desktop(),
+            proxy: Some(&proxy),
+            stop_timeout: Duration::from_secs(1),
+            restart: RestartPolicy::none(),
+        };
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let supervisor = RuntimeSupervisor::new(dir.path());
+        let error = runtime
+            .block_on(request.start(&supervisor, "rt-refused"))
+            .expect_err("an unconfirmed sandbox must refuse");
+
+        assert_eq!(error.code(), ErrorCode::SandboxUnavailable);
+        assert!(
+            proxy.attached.lock().expect("lock").is_empty(),
+            "a sandbox refusal must not create an outbound, inbound or route"
+        );
+        assert!(
+            supervisor.state("rt-refused").is_none(),
+            "a sandbox refusal must not create a runtime record"
+        );
+        assert_eq!(
+            supervisor.admission().active(),
+            0,
+            "a sandbox refusal must not consume a slot"
+        );
+        assert!(!marker.exists(), "the kernel must not be spawned");
+    }
+
+    /// REQ-RUNTIME-014：机制可确认时启动并写 `isolation=enforced`。
+    ///
+    /// 只在 macOS 上可达：`probe_macos_sandbox` 要求 `seatbelt` 与
+    /// `/usr/bin/sandbox-exec`，其他宿主走的是拒绝或服务端例外。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_confirmed_sandbox_starts_with_isolation_enforced() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (binary, digest) = fake_kernel(dir.path());
+        let manifest = load_pinned_manifest().expect("manifest");
+        let profile = profile(None);
+        let request = StartProfile {
+            profile: &profile,
+            binary,
+            binary_sha256: digest,
+            manifest: &manifest,
+            data_root: dir.path().to_path_buf(),
+            sandbox_kind: "seatbelt".into(),
+            sandbox: SandboxGate::desktop(),
+            proxy: None,
+            stop_timeout: Duration::from_secs(2),
+            restart: RestartPolicy::none(),
+        };
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let supervisor = RuntimeSupervisor::new(dir.path());
+        let started = runtime
+            .block_on(request.start(&supervisor, "rt-enforced"))
+            .expect("a confirmed sandbox must start");
+        assert_eq!(
+            started.snapshot.isolation,
+            crate::runtime::Isolation::Enforced
+        );
+        assert!(started.sandbox.warning().is_none());
+        runtime
+            .block_on(supervisor.stop("rt-enforced"))
+            .expect("stop");
+    }
+
     /// REQ-FP-017: direct launches apply what they can and never claim the
     /// proxy-level DoH/IPv6 controls the manifest cannot enforce.
     #[cfg(unix)]
@@ -454,6 +587,7 @@ mod tests {
             manifest: &manifest,
             data_root: dir.path().to_path_buf(),
             sandbox_kind: "none".into(),
+            sandbox: unsandboxed_server_gate(),
             proxy: None,
             stop_timeout: Duration::from_secs(2),
             restart: RestartPolicy::none(),
@@ -505,6 +639,7 @@ mod tests {
             manifest: &manifest,
             data_root: dir.path().to_path_buf(),
             sandbox_kind: "none".into(),
+            sandbox: unsandboxed_server_gate(),
             proxy: Some(&proxy),
             stop_timeout: Duration::from_secs(2),
             restart: RestartPolicy::none(),
@@ -516,6 +651,12 @@ mod tests {
             .expect("proxied launch");
         assert!(!started.snapshot.direct);
         assert!(started.proxy.is_some());
+        // 服务端显式无沙箱：结论是 `unsandboxed`，不是 `enforced`。
+        assert_eq!(
+            started.snapshot.isolation,
+            crate::runtime::Isolation::Unsandboxed
+        );
+        assert!(started.sandbox.is_unsandboxed());
         assert_eq!(
             started.launch.network.doh_mode.status,
             Enforcement::Declared

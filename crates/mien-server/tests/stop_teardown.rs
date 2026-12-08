@@ -17,6 +17,17 @@ use mien_server::state::AppState;
 use sqlx::SqlitePool;
 use tempfile::TempDir;
 
+/// 测试用服务端门禁：显式 `ALLOW_UNSANDBOXED=1` 且包含性探针通过。
+///
+/// 脚本内核无法沙箱（清单写 `sandbox_kind: none`），真实部署里只有显式无沙箱
+/// 开关加包含性探针才会启动；这些用例测的是运行时行为，不是沙箱本身。
+fn unsandboxed_server_gate() -> mien_core::runtime::SandboxGate {
+    fn pass(_: &str) -> Result<(), mien_core::CoreError> {
+        Ok(())
+    }
+    mien_core::runtime::SandboxGate::server(true, Some(std::sync::Arc::new(pass)))
+}
+
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -111,6 +122,7 @@ fn a_forced_stop_settles_proxy_state_and_records_an_audit_event() {
     );
     // 脚本无法沙箱；Linux 的命名空间闸门因此放行。
     options.manifest_sandbox_kind = "none".into();
+    options.sandbox = unsandboxed_server_gate();
     options.direct = true;
     options.restart = RestartPolicy::none();
     options.stop_timeout = Duration::from_millis(200);

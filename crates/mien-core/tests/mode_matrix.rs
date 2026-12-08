@@ -24,6 +24,17 @@ use mien_core::runtime::{Isolation, RuntimeSupervisor, StartProfile};
 use sha2::{Digest, Sha256};
 
 /// 未配置内核时必须打印的跳过原因。
+/// 测试用服务端门禁：显式 `ALLOW_UNSANDBOXED=1` 且包含性探针通过。
+///
+/// 脚本内核无法沙箱（清单写 `sandbox_kind: none`），真实部署里只有显式无沙箱
+/// 开关加包含性探针才会启动；这些用例测的是运行时行为，不是沙箱本身。
+fn unsandboxed_server_gate() -> mien_core::runtime::SandboxGate {
+    fn pass(_: &str) -> Result<(), mien_core::CoreError> {
+        Ok(())
+    }
+    mien_core::runtime::SandboxGate::server(true, Some(std::sync::Arc::new(pass)))
+}
+
 const SKIP_MESSAGE: &str = "skipped: MIEN_KERNEL_BIN not set";
 const HEADLESS_ARG: &str = "--headless=new";
 const PSEUDO_LIMITATION: &str =
@@ -119,6 +130,7 @@ impl Fixture {
             data_root: self.root.clone(),
             // 见测试头注释：模式矩阵不验证沙箱。
             sandbox_kind: "none".into(),
+            sandbox: unsandboxed_server_gate(),
             proxy: None,
             stop_timeout: Duration::from_secs(5),
             restart: mien_core::runtime::RestartPolicy::none(),
@@ -345,6 +357,7 @@ async fn pseudo_headful_is_refused_without_the_ua_patch_capability() {
         manifest: &negative,
         data_root: root.clone(),
         sandbox_kind: "seatbelt".into(),
+        sandbox: mien_core::runtime::SandboxGate::desktop(),
         proxy: None,
         stop_timeout: Duration::from_secs(1),
         restart: mien_core::runtime::RestartPolicy::none(),

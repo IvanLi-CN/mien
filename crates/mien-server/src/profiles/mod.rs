@@ -11,6 +11,7 @@
 //! 各处理函数里「先授权、再查存在性」的固定次序保证。
 
 pub mod container;
+pub mod containment;
 pub mod export_import;
 pub mod idempotency;
 pub mod payload;
@@ -46,7 +47,9 @@ use mien_core::proxy::keys::{
     Credentials, MuxSettings, OutboundSpec, ProxyConfig, ProxyProtocol, TlsSettings, Transport,
     build_outbound,
 };
-use mien_core::runtime::{ProxyAttach, RestartPolicy, RuntimeSnapshot, RuntimeState, StartProfile};
+use mien_core::runtime::{
+    ProxyAttach, RestartPolicy, RuntimeSnapshot, RuntimeState, SandboxGate, StartProfile,
+};
 use mien_core::secrets::MasterKey;
 use mien_core::storage::proxy::SqliteProxyRepository;
 use mien_core::storage::sqlite::SqliteProfileRepository;
@@ -1401,6 +1404,9 @@ pub async fn start(state: &AppState, id: &str) -> Result<view::RuntimeView, ApiE
         manifest,
         data_root: state.data_root().to_path_buf(),
         sandbox_kind: manifest.sandbox_kind.clone(),
+        // REQ-RUNTIME-014：服务端只有显式 `ALLOW_UNSANDBOXED=1` 且包含性探针
+        // 通过时才有无沙箱例外；桌面端没有这个构造。
+        sandbox: SandboxGate::server(state.allow_unsandboxed(), state.containment()),
         proxy,
         stop_timeout: Duration::from_secs(5),
         restart: RestartPolicy::none(),
