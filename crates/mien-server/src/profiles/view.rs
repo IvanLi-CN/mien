@@ -278,6 +278,7 @@ pub async fn profile_views(
         .map(|profile| {
             let id = profile.id.0.clone();
             let direct = profile.proxy_id.is_none();
+            let limitations = profile_limitations(&profile, &limitations);
             let runtime = runtimes
                 .get(&id)
                 .map(|row: &RuntimeRow| RuntimeView::from_row(row, direct, limitations.clone()));
@@ -294,7 +295,7 @@ pub async fn profile_views(
                 direct,
                 group_id: groups.get(&id).cloned().flatten(),
                 tags: tag_map.get(&id).cloned().unwrap_or_default(),
-                limitations: limitations.clone(),
+                limitations,
                 runtime,
                 profile,
             }
@@ -411,6 +412,7 @@ pub async fn profile_view(
     limitations: Vec<String>,
 ) -> Result<ProfileView, ApiError> {
     let id = profile.id.0.clone();
+    let limitations = profile_limitations(&profile, &limitations);
     let isolation = last_known_isolation(pool, &id).await?;
     let direct = profile.proxy_id.is_none();
     let runtime = match live {
@@ -433,6 +435,17 @@ pub async fn profile_view(
         runtime,
         profile,
     })
+}
+
+/// 清单限制加上该档案自己的降低保证标记。
+///
+/// 跨系统画像（`REQ-FP-008`）的标记由持久化的画像平台与宿主推导，因此每次读取
+/// 都在，不依赖一次性的请求状态。
+fn profile_limitations(profile: &Profile, limitations: &[String]) -> Vec<String> {
+    let mut merged = limitations.to_vec();
+    mien_core::fingerprint::PersonaAssurance::for_host(profile.fingerprint.platform)
+        .push_limitation(&mut merged);
+    merged
 }
 
 fn parse_state(value: &str) -> Result<RuntimeState, ApiError> {

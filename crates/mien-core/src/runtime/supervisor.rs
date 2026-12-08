@@ -1700,7 +1700,7 @@ mod tests {
         let record = record_with_retained_process(dir.path(), events.clone());
 
         let error = settle_stop(&record, RuntimeState::Stopping, || async {
-            Err(spawn_failed("kernel process could not be created"))
+            Err::<(), CoreError>(spawn_failed("kernel process could not be created"))
         })
         .await
         .expect_err("a failing teardown must propagate");

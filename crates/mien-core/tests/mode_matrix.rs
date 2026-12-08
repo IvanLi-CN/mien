@@ -122,6 +122,8 @@ impl Fixture {
             proxy: None,
             stop_timeout: Duration::from_secs(5),
             restart: mien_core::runtime::RestartPolicy::none(),
+            // 夹具固定 macOS 画像；在非 macOS 宿主上这是显式确认的跨系统启动。
+            persona_confirmed: true,
         };
         request
             .start(&self.supervisor, &format!("rt-{}", profile.id.0))
@@ -348,6 +350,8 @@ async fn pseudo_headful_is_refused_without_the_ua_patch_capability() {
         proxy: None,
         stop_timeout: Duration::from_secs(1),
         restart: mien_core::runtime::RestartPolicy::none(),
+        // 本用例只钉住模式拒绝，启动输入在这里显式确认。
+        persona_confirmed: true,
     };
     let error = request
         .start(&supervisor, &runtime_id)

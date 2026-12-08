@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, ErrorCode};
 
-use super::capability::{self, CapabilityManifest, NetworkDohMode, NetworkIpv6Mode};
+use super::capability::{self, CapabilityManifest};
 use super::locale::{NormalizedLocale, normalize_locale};
 
 /// Current stored/exported spec schema.
@@ -20,7 +20,7 @@ pub const SCHEMA_VERSION: u32 = 2;
 /// Oldest schema version this build can migrate forward.
 pub const MIN_MIGRATABLE_SCHEMA_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Platform {
     Windows,
@@ -34,6 +34,22 @@ impl Platform {
             Self::Windows => "windows",
             Self::Macos => "macos",
             Self::Linux => "linux",
+        }
+    }
+
+    /// The persona platform that matches the running host (`REQ-FP-008`).
+    ///
+    /// `None` on a host this product does not ship for; an undetermined host
+    /// can never claim host alignment.
+    pub const fn host() -> Option<Self> {
+        if cfg!(target_os = "macos") {
+            Some(Self::Macos)
+        } else if cfg!(target_os = "windows") {
+            Some(Self::Windows)
+        } else if cfg!(target_os = "linux") {
+            Some(Self::Linux)
+        } else {
+            None
         }
     }
 }
@@ -119,6 +135,21 @@ impl FingerprintSpec {
         };
         validate_spec(&spec)?;
         Ok(spec)
+    }
+
+    /// Fresh spec whose persona platform is the host's (`REQ-FP-008`).
+    ///
+    /// # Errors
+    /// The host is not one of the three supported systems, or the fresh spec
+    /// does not validate.
+    pub fn host_aligned() -> Result<Self, CoreError> {
+        let platform = Platform::host().ok_or_else(|| {
+            CoreError::validation(
+                ErrorCode::FingerprintInvalid,
+                "the host is not one of windows, macos or linux; pass an explicit persona platform",
+            )
+        })?;
+        Self::fresh(platform)
     }
 
     /// Duplicate every explicit field and draw a seed that differs from the source.
@@ -261,29 +292,11 @@ pub fn validate_spec_with_manifest(
         &spec.platform_version,
         spec.platform,
     )?;
-    manifest.supports_string("fingerprint-brand", &spec.brand, spec.platform)?;
-    let kernel_major = manifest
-        .kernel_version
-        .split('.')
-        .next()
-        .and_then(|part| part.parse::<u32>().ok())
-        .ok_or_else(|| capability::invalid("manifest kernel version is invalid"))?;
-    let brand_major = spec
-        .brand_version
-        .split('.')
-        .next()
-        .and_then(|part| part.parse::<u32>().ok())
-        .ok_or_else(|| capability::invalid("brand_version has invalid format"))?;
-    if brand_major > kernel_major {
-        return Err(capability::invalid(
-            "brand_version cannot exceed kernel major version",
-        ));
-    }
-    manifest.supports_string(
-        "fingerprint-brand-version",
-        &spec.brand_version,
-        spec.platform,
-    )?;
+    // REQ-FP-005: brand, platform and version are one admission matrix, not
+    // three independent checks; the matrix is rebuilt from this manifest.
+    manifest
+        .brand_matrix()?
+        .supports(spec.platform, &spec.brand, &spec.brand_version)?;
     if spec.hardware_concurrency == 0 || spec.hardware_concurrency > 256 {
         return Err(capability::invalid(
             "hardware_concurrency must be between 1 and 256",
@@ -391,7 +404,7 @@ fn splitmix64(state: &mut u64) -> u64 {
     value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     value ^ (value >> 31)
 }
-fn valid_version(value: &str) -> bool {
+pub(crate) fn valid_version(value: &str) -> bool {
     let parts: Vec<_> = value.split('.').collect();
     !parts.is_empty()
         && parts.len() <= 4

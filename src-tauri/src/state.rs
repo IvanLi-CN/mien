@@ -186,7 +186,10 @@ const fn default_schema_version() -> u32 {
     mien_core::fingerprint::spec::SCHEMA_VERSION
 }
 
-/// 创建档案输入；`fingerprint` 缺省时使用 `FingerprintSpec::fresh(Platform::Macos)`。
+/// 创建档案输入；`fingerprint` 缺省时使用宿主对齐的 `FingerprintSpec::host_aligned()`。
+///
+/// `REQ-FP-008`：默认画像与宿主一致；跨系统画像必须由调用方显式给出平台，
+/// 并在启动时显式确认，不得由默认值静默选择。
 ///
 /// 与 HTTP 的 `ProfileInput` 同样拒绝未声明字段：顶层 `window` 必须被拒，
 /// 窗口只经 `fingerprint.window` 进入（`VER-PROFILE-014`）。
@@ -861,7 +864,7 @@ impl AppState {
     ) -> Result<ProfileView, CoreError> {
         let fingerprint = match input.fingerprint {
             Some(fingerprint) => fingerprint.into_spec(None)?,
-            None => FingerprintSpec::fresh(Platform::Macos)?,
+            None => FingerprintSpec::host_aligned()?,
         };
         let create = CreateProfile {
             name: input.name,
@@ -1175,8 +1178,15 @@ impl AppState {
     ///
     /// # Errors
     /// `PROXY_ENGINE_NOT_READY`（有绑定无引擎）、`KERNEL_NOT_FOUND`（内核缺失）、
-    /// 指纹/内核准入失败或进程无法启动。
-    pub async fn start_runtime(&self, id: &str) -> Result<RuntimeStartView, CoreError> {
+    /// 指纹/内核准入失败、未确认的跨系统画像（`FINGERPRINT_INVALID`）或进程无法启动。
+    ///
+    /// `confirm_cross_system` 是启动输入（`REQ-FP-008`）：画像平台与宿主不同时，
+    /// 只有调用方显式确认才启动；宿主对齐的画像忽略它。
+    pub async fn start_runtime(
+        &self,
+        id: &str,
+        confirm_cross_system: bool,
+    ) -> Result<RuntimeStartView, CoreError> {
         let profile = self.repository.get(&Self::profile_id(id)).await?;
         // The proxy gate runs before kernel resolution: a binding without usable
         // credentials must fail closed as `PROXY_ENGINE_NOT_READY`, not as a
@@ -1219,7 +1229,8 @@ impl AppState {
                         path: self.xray_bin.clone(),
                         sha256: self.xray_sha256.clone(),
                     });
-                    let request = self.start_request(&profile, &kernel, Some(&attach));
+                    let request =
+                        self.start_request(&profile, &kernel, Some(&attach), confirm_cross_system);
                     match request.start(&self.supervisor, &runtime_id).await {
                         Ok(started) => {
                             let _ = self.engine.set(Arc::new(attach));
@@ -1238,12 +1249,17 @@ impl AppState {
                             "shared proxy engine is not ready",
                         ));
                     };
-                    let request = self.start_request(&profile, &kernel, Some(attach.as_ref()));
+                    let request = self.start_request(
+                        &profile,
+                        &kernel,
+                        Some(attach.as_ref()),
+                        confirm_cross_system,
+                    );
                     request.start(&self.supervisor, &runtime_id).await?
                 }
             }
             None => {
-                let request = self.start_request(&profile, &kernel, None);
+                let request = self.start_request(&profile, &kernel, None, confirm_cross_system);
                 request.start(&self.supervisor, &runtime_id).await?
             }
         };
@@ -1348,11 +1364,15 @@ impl AppState {
     }
 
     /// 启动请求装配；`proxy` 为代理档案的网关适配器。
+    ///
+    /// `confirm_cross_system` 是启动输入：只有调用方明确代表用户确认了跨系统
+    /// 画像才为真（`REQ-FP-008`）。
     fn start_request<'a>(
         &'a self,
         profile: &'a Profile,
         kernel: &'a KernelBinary,
         proxy: Option<&'a dyn mien_core::runtime::ProxyAttach>,
+        confirm_cross_system: bool,
     ) -> StartProfile<'a> {
         StartProfile {
             profile,
@@ -1364,6 +1384,7 @@ impl AppState {
             proxy,
             stop_timeout: std::time::Duration::from_secs(5),
             restart: restart_policy(),
+            persona_confirmed: confirm_cross_system,
         }
     }
 
@@ -1751,10 +1772,15 @@ impl AppState {
                 direct,
                 isolation,
             ),
+            limitations: {
+                let mut limitations = self.manifest.limitations.clone();
+                mien_core::fingerprint::PersonaAssurance::for_host(profile.fingerprint.platform)
+                    .push_limitation(&mut limitations);
+                limitations
+            },
             profile,
             isolation,
             direct,
-            limitations: self.manifest.limitations.clone(),
             runtime: snapshot.as_ref().map(RuntimeView::from),
         }
     }
