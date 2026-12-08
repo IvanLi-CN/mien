@@ -97,6 +97,15 @@ fn free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
+/// 服务端显式无沙箱门禁：脚本内核在清单里没有沙箱机制，只有显式开关加
+/// 包含性探针才允许启动。
+fn unsandboxed_server_gate() -> mien_core::runtime::SandboxGate {
+    fn pass(_: &str) -> Result<(), mien_core::CoreError> {
+        Ok(())
+    }
+    mien_core::runtime::SandboxGate::server(true, Some(Arc::new(pass)))
+}
+
 // ---------------------------------------------------------------------------
 // Fixture
 // ---------------------------------------------------------------------------
@@ -1176,9 +1185,11 @@ async fn live_xray_rebuild_restores_a_live_kernel_on_its_original_port() {
         manifest: &manifest,
         data_root: root.clone(),
         sandbox_kind: "none".into(),
+        sandbox: unsandboxed_server_gate(),
         proxy: Some(&attach),
         stop_timeout: Duration::from_secs(2),
         restart: RestartPolicy::none(),
+        persona_confirmed: false,
     };
     let started = request
         .start(&supervisor, &runtime_id)

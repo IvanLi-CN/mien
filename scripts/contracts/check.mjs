@@ -1,6 +1,5 @@
 #!/usr/bin/env bun
-import { spawnSync } from "node:child_process";
-import { spawnSync as nodeSpawnSync } from "node:child_process";
+import { spawnSync as nodeSpawnSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

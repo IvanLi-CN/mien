@@ -534,6 +534,7 @@ mod tests {
             proxy: Some(&proxy),
             stop_timeout: Duration::from_secs(1),
             restart: RestartPolicy::none(),
+            persona_confirmed: false,
         };
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let supervisor = RuntimeSupervisor::new(dir.path());
@@ -580,6 +581,7 @@ mod tests {
             proxy: None,
             stop_timeout: Duration::from_secs(2),
             restart: RestartPolicy::none(),
+            persona_confirmed: false,
         };
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let supervisor = RuntimeSupervisor::new(dir.path());
@@ -766,6 +768,7 @@ mod tests {
             manifest: &manifest,
             data_root: dir.path().to_path_buf(),
             sandbox_kind: "none".into(),
+            sandbox: unsandboxed_server_gate(),
             proxy: None,
             stop_timeout: Duration::from_secs(1),
             restart: RestartPolicy::none(),
@@ -793,6 +796,37 @@ mod tests {
         let (binary, digest) = fake_kernel(dir.path());
         let manifest = load_pinned_manifest().expect("manifest");
         let profile = cross_system_profile();
+        let request = StartProfile {
+            profile: &profile,
+            binary,
+            binary_sha256: digest,
+            manifest: &manifest,
+            data_root: dir.path().to_path_buf(),
+            sandbox_kind: "none".into(),
+            sandbox: unsandboxed_server_gate(),
+            proxy: None,
+            stop_timeout: Duration::from_secs(2),
+            restart: RestartPolicy::none(),
+            persona_confirmed: true,
+        };
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let supervisor = RuntimeSupervisor::new(dir.path());
+        let started = runtime
+            .block_on(request.start(&supervisor, "rt-confirmed"))
+            .expect("a confirmed cross-system launch is admitted");
+        assert!(
+            started
+                .disclosures
+                .iter()
+                .any(|line| line.contains("Cross-system persona")),
+            "a cross-system launch must disclose the reduction: {:?}",
+            started.disclosures
+        );
+        runtime
+            .block_on(supervisor.stop("rt-confirmed"))
+            .expect("stop");
+    }
+
     // VER-PROXY-022
     /// A live proxied kernel is torn down as `stopping` first: release the proxy
     /// binding, kill the process group, and only then record `failed`. No direct
@@ -812,30 +846,15 @@ mod tests {
             manifest: &manifest,
             data_root: dir.path().to_path_buf(),
             sandbox_kind: "none".into(),
-            proxy: None,
-            stop_timeout: Duration::from_secs(2),
-            restart: RestartPolicy::none(),
-            persona_confirmed: true,
+            sandbox: unsandboxed_server_gate(),
             proxy: Some(&proxy),
             stop_timeout: Duration::from_secs(2),
             restart: RestartPolicy::none(),
+            persona_confirmed: false,
         };
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let supervisor = RuntimeSupervisor::new(dir.path());
         let started = runtime
-            .block_on(request.start(&supervisor, "rt-confirmed"))
-            .expect("a confirmed cross-system launch is admitted");
-        assert!(
-            started
-                .disclosures
-                .iter()
-                .any(|line| line.contains("Cross-system persona")),
-            "a cross-system launch must disclose the reduction: {:?}",
-            started.disclosures
-        );
-        runtime
-            .block_on(supervisor.stop("rt-confirmed"))
-            .expect("stop");
             .block_on(request.start(&supervisor, "rt-engine"))
             .expect("proxied launch");
         assert_eq!(started.snapshot.state, RuntimeState::Running);
@@ -912,9 +931,11 @@ mod tests {
             manifest: &manifest,
             data_root: dir.path().to_path_buf(),
             sandbox_kind: "none".into(),
+            sandbox: unsandboxed_server_gate(),
             proxy: Some(&proxy),
             stop_timeout: Duration::from_secs(2),
             restart: RestartPolicy::none(),
+            persona_confirmed: false,
         };
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let supervisor = RuntimeSupervisor::new(dir.path());
@@ -973,9 +994,11 @@ mod tests {
             manifest: &manifest,
             data_root: dir.path().to_path_buf(),
             sandbox_kind: "none".into(),
+            sandbox: unsandboxed_server_gate(),
             proxy: None,
             stop_timeout: Duration::from_secs(2),
             restart: RestartPolicy::none(),
+            persona_confirmed: false,
         };
         let proxied_request = StartProfile {
             profile: &proxied_profile,
@@ -984,9 +1007,11 @@ mod tests {
             manifest: &manifest,
             data_root: dir.path().to_path_buf(),
             sandbox_kind: "none".into(),
+            sandbox: unsandboxed_server_gate(),
             proxy: Some(&proxy),
             stop_timeout: Duration::from_secs(2),
             restart: RestartPolicy::none(),
+            persona_confirmed: false,
         };
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let supervisor = RuntimeSupervisor::new(dir.path());
