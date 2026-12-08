@@ -760,14 +760,17 @@ mod network_tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_present_flag_is_verified_from_the_real_command_line() {
-        // `sh` may be dash, which rewrites its own argv (the trailing operands
-        // disappear from `/proc/<pid>/cmdline`), so the probe would see a
-        // process that never had the flag. `yes` keeps the argv it was given.
-        let mut child = std::process::Command::new("yes")
-            .arg("--disable-ipv6")
+        // `sh` may be dash and `yes` rejects the option, so neither keeps the
+        // flag in `/proc/<pid>/cmdline`. Python keeps every argument it was
+        // given, which is all this test needs from the process.
+        let Ok(mut child) = std::process::Command::new("python3")
+            .args(["-c", "import time; time.sleep(30)", "--disable-ipv6"])
             .stdout(std::process::Stdio::null())
             .spawn()
-            .expect("spawn yes");
+        else {
+            eprintln!("skipped: python3 is not available to hold a known argv");
+            return;
+        };
         let probe = probe_network_controls(child.id(), &["--disable-ipv6".to_owned()]);
         let _ = child.kill();
         let _ = child.wait();
