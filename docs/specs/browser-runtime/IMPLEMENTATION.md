@@ -6,7 +6,7 @@
 
 - Implementation: 已实现 macOS 有头与无头切片：状态机、进程组、白名单环境、日志（JSONL + 脱敏 + 轮转 + 有界尾部）、准入上限、崩溃退避、控制面重启对账、关闭与停机、查看器、`/healthz` 与 `/readyz`。
 - Lifecycle: active
-- Catalog note: 运行时状态落库（`runtimes` 表），`isolation`/`last_known_isolation` 与控制面响应可观察。Docker 有头显示（Xvfb/openbox）仍未实现。
+- Catalog note: 运行时状态落库（`runtimes` 表），`isolation`/`last_known_isolation` 与控制面响应可观察。Docker 有头显示由 `deploy/docker/entrypoint.sh` 的共享 Xvfb（`DISPLAY=:99`，几何由 `MIEN_SCREEN` 决定）与 openbox 提供。
 
 ## Implementation Coverage
 
@@ -24,7 +24,7 @@
 - **`VER-RUNTIME-002`**：启动/停止/崩溃/对账有覆盖，但取消、就绪前退出、pre-resource 与 post-resource `failed` 的完整事件序列没有断言。
 - **`VER-RUNTIME-004`**：`KERNEL_NOT_FOUND` 与摘要不符都有测试；缺「只改发布资产摘要而 `binary_sha256` 仍匹配时启动成功」这条反向用例，也没有「两种失败都没有子进程、入站、路由或出站引用残留」的运行时级断言。
 - **`VER-RUNTIME-006`**：真实内核有头启动、CDP 可达、停止后窗口进程消失都有覆盖；未验证真实窗口出现，也未验证应用退出路径。
-- **`VER-RUNTIME-007`**：Docker 有头显示、Xvfb/openbox 与 `MIEN_SCREEN` 在代码与测试中都不存在。
+- **`VER-RUNTIME-007`**：共享 Xvfb、`MIEN_SCREEN` 的默认与自定义几何、openbox 运行、内核窗口取自 `fingerprint.window` 都有静态与容器内断言；SPEC 要求的 `screen.*` 共享显示值在 `docs/ARCHITECTURE.md` 与 `docs/contracts/openapi.yaml` 中没有契约字段，UI 也没有可键控的共享显示披露（`DeploymentSettings.host_kind` 只区分 `server`/`desktop`，不描述显示），所以仍为 `pending`。
 - **`VER-RUNTIME-012`**：控制面重启接管、可归属残留清理、外来进程不误杀有覆盖；缺 `starting`/`stopping` 中段强杀、PID 复用与「无法确认退出时保留端口与 `stopping`」的用例。
 - **`VER-RUNTIME-014`**：macOS 有 `probe_macos_sandbox` 且先于 spawn；服务端 `ALLOW_UNSANDBOXED`、Linux 命名空间启动前校验与「未创建出站/入站/规则」的顺序断言都未实现。
 - **`VER-RUNTIME-018`**：`reduced_assurance` 真值表与 UI 证明条有测试；缺「只有进入 `running` 的事务更新 `last_known_isolation`」与「探针成功但 spawn/CDP 失败不改上次结论」的端到端断言。
@@ -42,7 +42,7 @@ Verification Status 使用 `pending|pass|fail|blocked`。本表的 `pass` 表示
 | `VER-RUNTIME-004` | `pending` | `KERNEL_NOT_FOUND` 有单测与 IPC 测试（`cargo test -p mien-core --lib runtime::probe` 的 `missing_kernel_has_stable_code_in_message`、`cargo test --manifest-path src-tauri/Cargo.toml` 的 `runtime_start_with_a_missing_kernel_bin_fails_closed`）；`KERNEL_CHECKSUM_MISMATCH` 见 `cargo test -p mien-core --lib kernel::installs` 的 `an_unregistered_kernel_is_refused`、`an_install_without_a_binary_digest_is_refused`、`a_swapped_binary_is_refused`。缺「只改资产摘要仍启动成功」的反向用例与「失败无子进程/入站/路由/出站残留」的运行时级断言。fixture 根 `fixtures/runtime/` |
 | `VER-RUNTIME-005` | `pass` | `cargo test -p mien-core --test admission` 与 `--lib runtime::admission`：`the_default_gate_admits_ten_and_refuses_the_eleventh`（超出返回 `RUNTIME_CONFLICT`）、`a_stopped_runtime_frees_its_slot`、`admission_rejects_beyond_the_limit_and_frees_on_drop`、`a_zero_limit_still_admits_one_runtime`。fixture 根 `fixtures/runtime/` |
 | `VER-RUNTIME-006` | `pending` | 真实内核在 macOS 上有头启动、CDP 可达、停止后窗口进程消失（`cargo test -p mien-core --test runtime_integration`、`cargo test --manifest-path src-tauri/Cargo.toml` 的 `ui_payloads_drive_the_real_kernel_lifecycle`，均需 `MIEN_KERNEL_BIN`）；未验证真实窗口出现，也未验证应用退出路径。fixture 根 `fixtures/runtime/` |
-| `VER-RUNTIME-007` | `pending` | Docker 有头显示、Xvfb/openbox 与 `MIEN_SCREEN` 在代码与测试中都不存在。fixture 根 `fixtures/runtime/` |
+| `VER-RUNTIME-007` | `pending` | `cargo test -p mien-core --test container_contract` 锁定 `DISPLAY=:99`、`MIEN_SCREEN` 默认/自定义解析、Xvfb `-screen 0`、openbox 启动，以及 `fingerprint.window` → `--window-size` 与屏幕解耦；容器内真值由 `deploy/docker/verify-server.sh` 的 `display` 阶段和有头启动段断言 `xdpyinfo` 几何、openbox 进程、内核 `DISPLAY`/`XAUTHORITY` 与窗口参数，CI `Docker + Xvfb` job 在默认与 `MIEN_SCREEN=1280x1024x24` 两种配置下运行。缺 `screen.*` 契约字段与 UI 的共享显示披露。fixture 根 `fixtures/runtime/` |
 | `VER-RUNTIME-008` | `pass` | `cargo test -p mien-server --test viewer`：`the_viewer_is_closed_until_a_base_url_is_configured`（默认关闭且未映射到公网）、`a_viewer_link_is_single_use_and_stored_only_as_a_hash`（一次性、只存哈希，第二次失败）；启用入口见 `--test settings_api` 的 `configuring_the_viewer_entry_turns_the_flag_on`。fixture 根 `fixtures/runtime/` |
 | `VER-RUNTIME-009` | `pass` | `cargo test -p mien-core --lib runtime::supervisor` 的 `event_payload_marks_non_headful_as_reduced`、`pseudo_headful_without_the_ua_patch_is_rejected_before_spawn`（有头请求不会被静默改成无头）与 `cargo test -p mien-core --test mode_matrix` 的 `reduced_assurance_truth_table`。fixture 根 `fixtures/runtime/` |
 | `VER-RUNTIME-010` | `pass` | `cargo test -p mien-core --test reconcile` 的 `bounded_restart_escalates_then_fails`（脚本内核：1s/2s/4s 三次递增退避，第四次崩溃不再重启并写 `failed`）与 `a_stable_run_resets_the_restart_ladder`（稳定运行后计数重置）；显式停止优先见 `explicit_stop_wins_over_pending_restart`（需 `MIEN_KERNEL_BIN`）；阶梯见 `cargo test -p mien-core --lib runtime::admission` 的 `the_default_ladder_is_one_two_four_seconds` 与 `reset_restores_the_full_window`；teardown 失败保持 `stopping` 与成功结算见 `cargo test -p mien-core --lib runtime::supervisor` 的 `a_failing_teardown_keeps_the_record_stopping`、`a_successful_teardown_settles_stopped_and_clears_the_process`。fixture 根 `fixtures/runtime/` |
