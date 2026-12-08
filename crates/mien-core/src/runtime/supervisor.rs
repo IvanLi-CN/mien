@@ -165,7 +165,7 @@ fn spawn_failed(message: &str) -> CoreError {
 }
 
 /// 崩溃重启策略。默认关闭（SPEC REQ-RUNTIME-010：默认不自动重启）；启用时严格按
-/// `1s,2s,4s,8s` 四次上限，耗尽后进入 `failed`，不会无限重启。
+/// `1s,2s,4s` 三次上限，耗尽后进入 `failed`，不会无限重启。
 #[derive(Debug, Clone)]
 pub struct RestartPolicy {
     pub delays: Vec<Duration>,
@@ -183,7 +183,7 @@ impl RestartPolicy {
         }
     }
 
-    /// 文档化的有界阶梯：`1s, 2s, 4s, 8s`，最多四次。
+    /// 文档化的有界阶梯：`1s, 2s, 4s`，最多三次。
     #[must_use]
     pub fn bounded() -> Self {
         Self {
