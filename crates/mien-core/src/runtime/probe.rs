@@ -173,6 +173,126 @@ pub async fn require_linux_isolation(root_pid: u32) -> Result<Isolation, CoreErr
     }
 }
 
+/// `namespace` 机制的三条启动前证据所在路径。
+const MAX_USER_NAMESPACES: &str = "/proc/sys/user/max_user_namespaces";
+const UNPRIVILEGED_USERNS_CLONE: &str = "/proc/sys/kernel/unprivileged_userns_clone";
+const APPARMOR_RESTRICT_USERNS: &str = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+
+/// Linux：在 spawn 之前确认命名空间沙箱可用。
+///
+/// 启动前没有运行树可读，但清单声明的 `namespace` 机制有三个可观测前提：
+///
+/// 1. 本进程树已经处在强制 seccomp 过滤下（`Seccomp: 2`）。Docker 的
+///    `--security-opt seccomp=` 对容器内所有进程生效，内核继承它；没有过滤器的
+///    宿主不满足清单与 `SECURITY.md` 5.5 的「seccomp 为必选项」。
+/// 2. 非特权用户命名空间被允许：`max_user_namespaces` 大于 0，Ubuntu 的
+///    `unprivileged_userns_clone` 与 AppArmor 的 `apparmor_restrict_unprivileged_userns`
+///    没有把机制关掉（sysctl 文件不存在时视为内核没有该限制）。
+/// 3. 机制真的能工作：一个只调用 `unshare(CLONE_NEWUSER|CLONE_NEWPID)` 的子进程必须
+///    成功。Chromium zygote 用的正是这对命名空间，所以它同时覆盖 sysctl、LSM 与容器
+///    配置，是唯一不依赖运行树的证据。
+///
+/// 任何一条不成立都返回 `SANDBOX_UNAVAILABLE`；调用方必须在创建代理资源与子进程之前
+/// 调用它。
+#[cfg(target_os = "linux")]
+pub fn probe_linux_sandbox_host() -> Result<(), CoreError> {
+    let seccomp = seccomp_mode(std::process::id());
+    let sysctls: Vec<(&str, Option<String>)> = [
+        MAX_USER_NAMESPACES,
+        UNPRIVILEGED_USERNS_CLONE,
+        APPARMOR_RESTRICT_USERNS,
+    ]
+    .into_iter()
+    .map(|path| (path, std::fs::read_to_string(path).ok()))
+    .collect();
+    linux_sandbox_verdict(seccomp, &sysctls, namespace_probe())
+        .map_err(|detail| sandbox_unavailable(&detail))
+}
+
+/// 把三条观测拼成结论。纯函数，测试可以直接喂合成值。
+pub fn linux_sandbox_verdict(
+    seccomp: Option<u32>,
+    sysctls: &[(&str, Option<String>)],
+    namespace_ok: bool,
+) -> Result<(), String> {
+    match seccomp {
+        Some(2) => {}
+        Some(mode) => {
+            return Err(format!(
+                "the process tree is not under a seccomp filter (Seccomp={mode})"
+            ));
+        }
+        None => return Err("the seccomp mode of the process tree could not be read".to_owned()),
+    }
+    for (path, value) in sysctls {
+        let Some(value) = value.as_deref().map(str::trim) else {
+            continue;
+        };
+        // 用比较而不是 match：`match` 里的常量路径是绑定模式，会把每条规则
+        // 悄悄变成通配，规则之间还会互相覆盖。
+        let allowed = if *path == MAX_USER_NAMESPACES {
+            value.parse::<u64>().is_ok_and(|limit| limit > 0)
+        } else if *path == UNPRIVILEGED_USERNS_CLONE {
+            value == "1"
+        } else if *path == APPARMOR_RESTRICT_USERNS {
+            value == "0"
+        } else {
+            true
+        };
+        if !allowed {
+            return Err(format!(
+                "{path}={value} does not permit the namespace sandbox"
+            ));
+        }
+    }
+    if !namespace_ok {
+        return Err(
+            "an unprivileged user and pid namespace could not be created on this host".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// 在一个一次性子进程里试建 `CLONE_NEWUSER|CLONE_NEWPID`。
+///
+/// 子进程只调用 `unshare` 与 `_exit`，两者都是 async-signal-safe，因此多线程
+/// 宿主里 fork 之后不做任何分配。等待有上限：探针卡住不得拖住启动。
+#[cfg(target_os = "linux")]
+fn namespace_probe() -> bool {
+    // SAFETY: `fork` is the syscall under test's precondition; the child only
+    // calls `unshare` and `_exit`, and the parent only waits on its own child.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return false;
+    }
+    if pid == 0 {
+        // SAFETY: single syscall in the forked child, no allocation or locks.
+        let created = unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWPID) };
+        // SAFETY: `_exit` terminates the child without running destructors.
+        unsafe { libc::_exit(if created == 0 { 0 } else { 1 }) };
+    }
+    let deadline = std::time::Instant::now() + Duration::from_millis(500);
+    let mut status = 0;
+    loop {
+        // SAFETY: `pid` is our child and `status` is a valid out pointer.
+        let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if reaped == pid {
+            return libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0;
+        }
+        if reaped < 0 {
+            return false;
+        }
+        if std::time::Instant::now() >= deadline {
+            // SAFETY: the child is ours and has not been reaped yet.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            // SAFETY: blocking reap of the same child so it cannot linger.
+            unsafe { libc::waitpid(pid, &mut status, 0) };
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// 读取 Chromium 的 `DevToolsActivePort`，并确认端口只在 loopback 可连。
 pub async fn wait_for_cdp(user_data_dir: &Path, timeout: Duration) -> Result<u16, CoreError> {
     let deadline = tokio::time::Instant::now() + timeout;
@@ -351,29 +471,92 @@ mod tests {
         assert_eq!(error.code(), ErrorCode::KernelNotFound);
         assert_eq!(error.code_str(), "KERNEL_NOT_FOUND");
     }
+
+    /// REQ-RUNTIME-014：Linux 启动前证据的三条缺一不可。
+    #[test]
+    fn the_linux_namespace_verdict_requires_seccomp_userns_and_a_working_probe() {
+        let permissive: &[(&str, Option<String>)] = &[
+            (
+                "/proc/sys/user/max_user_namespaces",
+                Some("63000\n".to_owned()),
+            ),
+            ("/proc/sys/kernel/unprivileged_userns_clone", None),
+            (
+                "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+                Some("0\n".to_owned()),
+            ),
+        ];
+        assert_eq!(linux_sandbox_verdict(Some(2), permissive, true), Ok(()));
+
+        let no_filter = linux_sandbox_verdict(Some(0), permissive, true).unwrap_err();
+        assert!(no_filter.contains("seccomp"), "{no_filter}");
+        assert!(linux_sandbox_verdict(None, permissive, true).is_err());
+
+        let no_userns = [("/proc/sys/user/max_user_namespaces", Some("0\n".to_owned()))];
+        let error = linux_sandbox_verdict(Some(2), &no_userns, true).unwrap_err();
+        assert!(error.contains("max_user_namespaces=0"), "{error}");
+
+        let apparmor = [(
+            "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+            Some("1\n".to_owned()),
+        )];
+        assert!(
+            linux_sandbox_verdict(Some(2), &apparmor, true)
+                .unwrap_err()
+                .contains("apparmor_restrict_unprivileged_userns=1")
+        );
+
+        // sysctl 允许但机制实际不工作：结论仍是拒绝，不靠读数猜。
+        let error = linux_sandbox_verdict(Some(2), permissive, false).unwrap_err();
+        assert!(error.contains("could not be created"), "{error}");
+    }
 }
 
-/// 启动探针：确认运行中的内核真的收到了与规格一致的网络控制参数
-/// （PRD-FR-023）。
+/// Outcome of the start probe over the running kernel's command line
+/// (PRD-FR-023).
 ///
-/// `argv` 是启动时下发的完整参数；这里读内核进程的实际命令行，只比对与网络
-/// 控制相关的项。比对失败说明参数没有生效——调用方必须把它作为明确限制披露，
-/// 不能宣称已保护。
+/// A missing control or an unreadable command line both mean the control is not
+/// observably in effect; the caller must refuse rather than downgrade it to a
+/// disclosure and continue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetworkProbe {
+    /// Every expected network-control argument is present in the real command line.
+    Verified,
+    /// The kernel is running without some of the expected network controls.
+    Missing(Vec<String>),
+    /// The command line could not be read on this host.
+    Unreadable,
+}
+
+/// Verify the running kernel's command line against the launch plan.
 ///
-/// 返回实际命令行里缺失或不同的网络参数名。
-pub fn probe_network_controls(root_pid: u32, expected: &[String]) -> Vec<String> {
-    let Some(actual) = process_argv(root_pid) else {
-        return Vec::new();
-    };
-    expected
+/// A launch with no expected network-control arguments is `Verified` without
+/// reading the process: there is nothing to compare. Otherwise the caller must
+/// treat both `Missing` and `Unreadable` as a refusal.
+pub fn probe_network_controls(root_pid: u32, expected: &[String]) -> NetworkProbe {
+    let expected: Vec<&String> = expected
         .iter()
         .filter(|flag| is_network_control(flag))
+        .collect();
+    if expected.is_empty() {
+        return NetworkProbe::Verified;
+    }
+    let Some(actual) = process_argv(root_pid) else {
+        return NetworkProbe::Unreadable;
+    };
+    let missing: Vec<String> = expected
+        .into_iter()
         .filter(|flag| !actual.iter().any(|value| value == *flag))
         .cloned()
-        .collect()
+        .collect();
+    if missing.is_empty() {
+        NetworkProbe::Verified
+    } else {
+        NetworkProbe::Missing(missing)
+    }
 }
 
-/// 只有与 IPv6、DoH、非代理 UDP 相关的开关参与比对。
+/// 只有与 IPv6、DoH、非代理 UDP 或代理路径相关的开关参与比对。
 fn is_network_control(flag: &str) -> bool {
     let name = flag.trim_start_matches('-').to_ascii_lowercase();
     name.split('=').next().is_some_and(|name| {
@@ -381,8 +564,121 @@ fn is_network_control(flag: &str) -> bool {
             || name.contains("dns-over-https")
             || name.contains("doh")
             || name.contains("non-proxied-udp")
+            || name.contains("non_proxied_udp")
+            || name.contains("webrtc-ip-handling-policy")
             || name == "host-resolver-rules"
+            || name == "proxy-server"
     })
+}
+
+/// Write and verify the two profile preferences that carry network controls.
+///
+/// Chromium 148 has no DoH or IPv6 argv switch. DoH is disabled through
+/// `dns_over_https.mode` in the profile's `Local State`, and WebRTC's
+/// non-proxied UDP is disabled through `webrtc.ip_handling_policy` in
+/// `Default/Preferences`. Both are read by the browser at startup, before the
+/// network service is created, so writing them before spawn is the control.
+/// The read-back is the probe: a preference that cannot be observed as written
+/// is not a control and the launch is refused.
+pub fn enforce_network_prefs(
+    profile_root: &Path,
+    doh_disabled: bool,
+    disable_non_proxied_udp: bool,
+) -> Result<(), CoreError> {
+    if doh_disabled {
+        write_pref(
+            profile_root,
+            "Local State",
+            &["dns_over_https", "mode"],
+            serde_json::Value::String("off".into()),
+        )?;
+    }
+    write_pref(
+        profile_root,
+        "Default/Preferences",
+        &["webrtc", "ip_handling_policy"],
+        serde_json::Value::String(non_proxied_udp_policy(disable_non_proxied_udp).into()),
+    )?;
+    if !network_prefs_are_enforced(profile_root, doh_disabled, disable_non_proxied_udp) {
+        return Err(CoreError::validation(
+            ErrorCode::KernelUnsupported,
+            "the kernel did not accept the required network preferences",
+        ));
+    }
+    Ok(())
+}
+
+/// Read back the preferences `enforce_network_prefs` writes.
+pub fn network_prefs_are_enforced(
+    profile_root: &Path,
+    doh_disabled: bool,
+    disable_non_proxied_udp: bool,
+) -> bool {
+    if doh_disabled
+        && read_pref(profile_root, "Local State", &["dns_over_https", "mode"]).as_deref()
+            != Some("off")
+    {
+        return false;
+    }
+    read_pref(
+        profile_root,
+        "Default/Preferences",
+        &["webrtc", "ip_handling_policy"],
+    )
+    .as_deref()
+        == Some(non_proxied_udp_policy(disable_non_proxied_udp))
+}
+
+fn non_proxied_udp_policy(disabled: bool) -> &'static str {
+    if disabled {
+        "disable_non_proxied_udp"
+    } else {
+        "default"
+    }
+}
+
+fn write_pref(
+    profile_root: &Path,
+    file: &str,
+    path: &[&str],
+    value: serde_json::Value,
+) -> Result<(), CoreError> {
+    let target = profile_root.join(file);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| pref_io_error())?;
+    }
+    let mut document = std::fs::read_to_string(&target)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+    let mut cursor = &mut document;
+    for key in path {
+        let object = cursor.as_object_mut().ok_or_else(pref_io_error)?;
+        cursor = object
+            .entry((*key).to_owned())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    }
+    *cursor = value;
+    let bytes = serde_json::to_vec(&document).map_err(|_| pref_io_error())?;
+    std::fs::write(&target, bytes).map_err(|_| pref_io_error())
+}
+
+fn read_pref(profile_root: &Path, file: &str, path: &[&str]) -> Option<String> {
+    let text = std::fs::read_to_string(profile_root.join(file)).ok()?;
+    let document: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let mut cursor = &document;
+    for key in path {
+        cursor = cursor.get(*key)?;
+    }
+    cursor.as_str().map(str::to_owned)
+}
+
+fn pref_io_error() -> CoreError {
+    CoreError::validation(
+        ErrorCode::RuntimeSpawnFailed,
+        "network preferences could not be written",
+    )
 }
 
 /// 读进程的完整 argv。
@@ -424,8 +720,12 @@ mod network_tests {
     fn only_network_flags_participate() {
         assert!(is_network_control("--disable-ipv6"));
         assert!(is_network_control("--disable-non-proxied-udp"));
+        assert!(is_network_control(
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+        ));
         assert!(is_network_control("--host-resolver-rules=MAP * ~NOTFOUND"));
         assert!(is_network_control("--dns-over-https-mode=off"));
+        assert!(is_network_control("--proxy-server=http://127.0.0.1:9"));
         assert!(!is_network_control("--user-data-dir=/tmp/x"));
         assert!(!is_network_control("--no-first-run"));
     }
@@ -434,13 +734,89 @@ mod network_tests {
     fn a_missing_flag_is_reported() {
         // 用本进程自己的 argv 做基线：它一定不含这些 flag。
         let expected = vec!["--disable-ipv6".to_owned(), "--no-first-run".to_owned()];
-        let missing = probe_network_controls(std::process::id(), &expected);
-        assert_eq!(missing, vec!["--disable-ipv6".to_owned()]);
+        assert_eq!(
+            probe_network_controls(std::process::id(), &expected),
+            NetworkProbe::Missing(vec!["--disable-ipv6".to_owned()])
+        );
     }
 
     #[test]
-    fn an_unreadable_process_reports_nothing() {
-        // 不存在的 pid 读不到命令行，返回空表示"无法判定"，而不是"全部缺失"。
-        assert!(probe_network_controls(u32::MAX, &["--disable-ipv6".to_owned()]).is_empty());
+    fn an_unreadable_process_is_a_probe_failure() {
+        // 不存在的 pid 读不到命令行；调用方必须拒绝启动，而不是当成"没有缺失"。
+        assert_eq!(
+            probe_network_controls(u32::MAX, &["--disable-ipv6".to_owned()]),
+            NetworkProbe::Unreadable
+        );
+    }
+
+    #[test]
+    fn a_launch_without_network_arguments_needs_no_process_read() {
+        assert_eq!(
+            probe_network_controls(u32::MAX, &["--no-first-run".to_owned()]),
+            NetworkProbe::Verified
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_present_flag_is_verified_from_the_real_command_line() {
+        // `sh` may be dash, which rewrites its own argv (the trailing operands
+        // disappear from `/proc/<pid>/cmdline`), so the probe would see a
+        // process that never had the flag. `yes` keeps the argv it was given.
+        let mut child = std::process::Command::new("yes")
+            .arg("--disable-ipv6")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn yes");
+        let probe = probe_network_controls(child.id(), &["--disable-ipv6".to_owned()]);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(probe, NetworkProbe::Verified);
+    }
+
+    #[test]
+    fn network_preferences_are_written_and_verified() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        // Existing unrelated preferences survive the merge.
+        std::fs::create_dir_all(root.join("Default")).expect("profile dir");
+        std::fs::write(
+            root.join("Local State"),
+            r#"{"dns_over_https":{"templates":"https://old.invalid/dns-query"},"other":1}"#,
+        )
+        .expect("local state");
+        std::fs::write(
+            root.join("Default/Preferences"),
+            r#"{"webrtc":{"ip_handling_policy":"default"},"other":2}"#,
+        )
+        .expect("preferences");
+
+        enforce_network_prefs(root, true, true).expect("enforce");
+        assert!(network_prefs_are_enforced(root, true, true));
+        let local: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("Local State")).expect("read local state"),
+        )
+        .expect("json");
+        assert_eq!(local["dns_over_https"]["mode"], "off");
+        assert_eq!(local["other"], 1);
+        let prefs: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("Default/Preferences")).expect("read prefs"),
+        )
+        .expect("json");
+        assert_eq!(
+            prefs["webrtc"]["ip_handling_policy"],
+            "disable_non_proxied_udp"
+        );
+        assert_eq!(prefs["other"], 2);
+
+        enforce_network_prefs(root, true, false).expect("reset");
+        assert!(network_prefs_are_enforced(root, true, false));
+    }
+
+    #[test]
+    fn a_missing_preference_is_not_reported_as_enforced() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(!network_prefs_are_enforced(dir.path(), true, true));
+        assert!(!network_prefs_are_enforced(dir.path(), false, true));
     }
 }

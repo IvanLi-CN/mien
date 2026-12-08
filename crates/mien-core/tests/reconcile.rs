@@ -10,13 +10,26 @@
 use mien_core::domain::profile::ProfileId;
 use mien_core::runtime::probe::{process_alive, process_group_alive};
 use mien_core::runtime::{
-    RestartPolicy, RuntimeOptions, RuntimeState, RuntimeSupervisor, StartProfile,
+    ProxyAttach, ProxyAttachment, RestartPolicy, RuntimeOptions, RuntimeState, RuntimeSupervisor,
+    StartProfile,
 };
 use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+/// 测试用服务端门禁：显式 `ALLOW_UNSANDBOXED=1` 且包含性探针通过。
+///
+/// 脚本内核无法沙箱（清单写 `sandbox_kind: none`），真实部署里只有显式无沙箱
+/// 开关加包含性探针才会启动；这些用例测的是运行时行为，不是沙箱本身。
+fn unsandboxed_server_gate() -> mien_core::runtime::SandboxGate {
+    fn pass(_: &str) -> Result<(), mien_core::CoreError> {
+        Ok(())
+    }
+    mien_core::runtime::SandboxGate::server(true, Some(std::sync::Arc::new(pass)))
+}
 
 const SKIP: &str = "skipped: MIEN_KERNEL_BIN not set";
 
@@ -50,6 +63,7 @@ fn options(binary: &Path, sha: &str, data_dir: &Path, runtime_id: &str) -> Runti
     // the Linux namespace gate fail-closed for real kernels while these tests
     // exercise restart and reconciliation instead of the sandbox.
     options.manifest_sandbox_kind = "none".into();
+    options.sandbox = unsandboxed_server_gate();
     options.launch_args = vec![
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
@@ -108,6 +122,8 @@ fn seed(root: &Path, runtime_id: &str, binary: &Path, pid: u32, state: &str) {
         "pid": pid,
         "pgid": pid,
         "cdp_port": null,
+        // 端口租约是归属与复用证据的一部分；具体值只用于断言不串用。
+        "proxy_port": 41400,
         "state": state,
     });
     std::fs::write(
@@ -221,7 +237,7 @@ async fn reconcile_kills_only_attributable_leftovers() {
 }
 
 // PRD-FR-026
-/// 内核以非零退出后按 1s/2s/4s/8s 重启；窗口耗尽写 `failed`。
+/// 内核以非零退出后按 1s/2s/4s 重启；第四次崩溃不再重启，窗口耗尽写 `failed`。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bounded_restart_escalates_then_fails() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -266,29 +282,115 @@ async fn bounded_restart_escalates_then_fails() {
         .filter(|event| event.kind == "runtime.crashed")
         .map(|event| event.payload.detail.unwrap_or_default())
         .collect();
-    for ladder in [
-        "restarting in 1s",
-        "restarting in 2s",
-        "restarting in 4s",
-        "restarting in 8s",
-    ] {
+    for ladder in ["restarting in 1s", "restarting in 2s", "restarting in 4s"] {
         assert!(
             crashes.iter().any(|d| d.contains(ladder)),
             "missing {ladder}: {crashes:?}"
         );
     }
     assert!(
-        elapsed >= Duration::from_secs(15),
-        "the ladder sums to 15s, took {elapsed:?}"
+        elapsed >= Duration::from_secs(7),
+        "the ladder sums to 7s, took {elapsed:?}"
     );
-    // One initial run plus one per consumed ladder step: exactly five spawns,
-    // and no sixth after the window closed.
+    // One initial run plus one per consumed ladder step: exactly four spawns.
+    // The fourth crash consumes nothing and must not start a fifth process.
     let running = supervisor
         .events()
         .into_iter()
         .filter(|event| event.kind == "runtime.running")
         .count();
-    assert_eq!(running, 1 + 4, "restart count must stay bounded");
+    assert_eq!(running, 1 + 3, "restart count must stay bounded");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let after = supervisor
+        .state("rt-crash")
+        .expect("row after the window closed");
+    assert_eq!(after.state, RuntimeState::Failed, "failed is terminal");
+    let running_after = supervisor
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == "runtime.running")
+        .count();
+    assert_eq!(
+        running_after, running,
+        "a fourth consecutive crash must not restart"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 稳定运行超过 `stable_after` 后计数重置（VER-RUNTIME-010）：阶梯不会被提前耗尽。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stable_run_resets_the_restart_ladder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+    let supervisor = RuntimeSupervisor::new(&root);
+    let script = root.join("flaky.sh");
+    // 第一次立刻崩溃消耗一格阶梯；第二次先稳定运行再崩溃，重置计数；
+    // 之后每次立刻崩溃。没有重置时第三次崩溃就会耗尽两格阶梯。
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n\
+         n=$(cat \"$0.count\" 2>/dev/null || echo 0)\n\
+         n=$((n + 1))\n\
+         echo \"$n\" > \"$0.count\"\n\
+         if [ \"$n\" -eq 2 ]; then sleep 1; fi\n\
+         exit 3\n",
+    )
+    .expect("script");
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("chmod");
+    let mut options = options(
+        &script,
+        &digest(&script),
+        &root.join("rt-stable"),
+        "rt-stable",
+    );
+    options.restart = RestartPolicy::with_delays(
+        &[Duration::from_millis(100), Duration::from_millis(200)],
+        Duration::from_millis(500),
+    );
+    options.direct = true;
+
+    let started = supervisor.start(options).await.expect("first spawn");
+    assert_eq!(started.state, RuntimeState::Running);
+
+    wait_for(|| {
+        supervisor
+            .state("rt-stable")
+            .is_some_and(|row| row.state == RuntimeState::Failed)
+    })
+    .await;
+    assert_eq!(
+        supervisor.state("rt-stable").map(|row| row.state),
+        Some(RuntimeState::Failed),
+        "the window must still close after the reset"
+    );
+
+    let crashes: Vec<_> = supervisor
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == "runtime.crashed")
+        .map(|event| event.payload.detail.unwrap_or_default())
+        .collect();
+    assert_eq!(
+        crashes,
+        [
+            "restarting in 100ms",
+            "restarting in 100ms",
+            "restarting in 200ms"
+        ],
+        "the stable run must reset the ladder to its first step"
+    );
+    let running = supervisor
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == "runtime.running")
+        .count();
+    assert_eq!(
+        running,
+        1 + 3,
+        "without the reset the window would close one crash earlier"
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -385,9 +487,12 @@ async fn real_kernel_reconciles_after_control_plane_restart() {
         // 这条用例验证控制面重启后的对账，不是沙箱。宿主是否允许 Chromium 建
         // 自己的命名空间取决于 runner；声明 `none` 让焦点留在接管与清理上。
         sandbox_kind: "none".into(),
+        sandbox: unsandboxed_server_gate(),
         proxy: None,
         stop_timeout: Duration::from_secs(5),
         restart: RestartPolicy::none(),
+        // 夹具固定 macOS 画像；非 macOS 宿主上这是显式确认的跨系统启动。
+        persona_confirmed: true,
     };
     let runtime_id = format!("rt-{}", profile.id.0);
 
@@ -497,5 +602,668 @@ async fn non_terminal_rows_settle_without_a_live_kernel() {
         by_id("rt-stopped").state,
         mien_core::runtime::RuntimeState::Stopped,
         "a terminal row must not be rewritten"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// VER-RUNTIME-002：完整事件序列
+// ---------------------------------------------------------------------------
+
+/// 写一个可执行脚本内核；事件序列用例不需要真实 Chromium。
+fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, body).expect("kernel script");
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("chmod");
+    path
+}
+
+/// 脚本内核的选项：直连、无沙箱声明、默认不重启。
+fn script_options(binary: &Path, root: &Path, runtime_id: &str) -> RuntimeOptions {
+    let mut options = options(binary, &digest(binary), &root.join(runtime_id), runtime_id);
+    options.direct = true;
+    options.restart = RestartPolicy::none();
+    options
+}
+
+/// 某个运行时的事件类型序列。
+fn event_kinds(supervisor: &RuntimeSupervisor, runtime_id: &str) -> Vec<String> {
+    supervisor
+        .events()
+        .into_iter()
+        .filter(|event| event.payload.runtime_id == runtime_id)
+        .map(|event| event.kind)
+        .collect()
+}
+
+/// 事件名对应的状态；未知事件直接失败，避免断言漏掉新事件。
+fn state_of(event: &str) -> RuntimeState {
+    match event {
+        "runtime.starting" => RuntimeState::Starting,
+        "runtime.running" => RuntimeState::Running,
+        "runtime.stopping" => RuntimeState::Stopping,
+        "runtime.stopped" => RuntimeState::Stopped,
+        "runtime.crashed" => RuntimeState::Crashed,
+        "runtime.failed" => RuntimeState::Failed,
+        other => panic!("unknown runtime event {other}"),
+    }
+}
+
+/// 外部观察者只靠事件流也能重建状态：每一对相邻事件都必须是合法转移。
+fn assert_replayable(kinds: &[String]) {
+    let mut previous = RuntimeState::Stopped;
+    for kind in kinds {
+        let state = state_of(kind);
+        assert!(
+            mien_core::runtime::state::valid_transition(previous, state),
+            "illegal transition {previous:?} -> {state:?} in {kinds:?}"
+        );
+        previous = state;
+    }
+}
+
+/// 该运行时不得留下任何内核进程（真实命令行证据）。
+async fn assert_no_kernel_process(runtime_id: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let output = std::process::Command::new("pgrep")
+            .args(["-f", "--", &format!("--mien-runtime-id={runtime_id}")])
+            .output()
+            .expect("pgrep");
+        let found = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if found.is_empty() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "residual kernel for {runtime_id}: {found}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// 终态收尾：没有进程组、没有可归属进程、没有持久化租约、没有占用的准入槽位。
+async fn assert_terminal_clean(
+    supervisor: &RuntimeSupervisor,
+    data_dir: &Path,
+    runtime_id: &str,
+    pgid: Option<i32>,
+) {
+    let snapshot = supervisor.state(runtime_id).expect("runtime record");
+    assert!(
+        snapshot.state.is_terminal(),
+        "{runtime_id} must be terminal, got {:?}",
+        snapshot.state
+    );
+    assert_eq!(snapshot.pid, None, "{runtime_id} must drop its pid");
+    assert_eq!(snapshot.pgid, None, "{runtime_id} must drop its pgid");
+    if let Some(pgid) = pgid {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while process_group_alive(pgid) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            !process_group_alive(pgid),
+            "process group {pgid} survived {runtime_id}"
+        );
+    }
+    assert_no_kernel_process(runtime_id).await;
+    assert!(
+        !data_dir.join("runtime.json").exists(),
+        "{runtime_id} left a runtime.json lease"
+    );
+    assert_eq!(
+        supervisor.admission().active(),
+        0,
+        "{runtime_id} kept its admission slot"
+    );
+}
+
+/// 记录 `attach`/`detach` 的代理引擎替身；只关心绑定是否被释放。
+#[derive(Default)]
+struct RecordingProxy {
+    attached: Mutex<Vec<String>>,
+    detached: Mutex<Vec<String>>,
+}
+
+impl ProxyAttach for RecordingProxy {
+    fn attach(&self, runtime_id: &str) -> Result<ProxyAttachment, mien_core::CoreError> {
+        self.attached
+            .lock()
+            .expect("lock")
+            .push(runtime_id.to_owned());
+        Ok(ProxyAttachment {
+            port: 34567,
+            outbound_key: format!("out:{runtime_id}"),
+        })
+    }
+
+    fn detach(&self, runtime_id: &str) -> Result<(), mien_core::CoreError> {
+        self.detached
+            .lock()
+            .expect("lock")
+            .push(runtime_id.to_owned());
+        Ok(())
+    }
+}
+
+/// 事件序列用例的档案：直连或代理、关闭自动化（脚本内核没有 CDP）。
+fn script_profile(proxy_id: Option<&str>) -> mien_core::domain::profile::Profile {
+    use mien_core::domain::profile::{ProfileMode, ProfileStatus};
+    use mien_core::fingerprint::spec::{FingerprintSpec, Platform};
+    mien_core::domain::profile::Profile {
+        id: ProfileId::new(),
+        name: "events".into(),
+        notes: None,
+        status: ProfileStatus::Active,
+        fingerprint: FingerprintSpec::fresh(Platform::Macos).expect("spec"),
+        start_url: None,
+        kernel_version: "148".into(),
+        mode: ProfileMode::Headful,
+        automation_api: false,
+        proxy_id: proxy_id.map(str::to_owned),
+        created_at: "2026-01-01T00:00:00Z".into(),
+        updated_at: "2026-01-01T00:00:00Z".into(),
+        archived_at: None,
+        deleted_at: None,
+        deletion_error: None,
+    }
+}
+
+// VER-RUNTIME-002
+/// 取消：`starting -> stopping -> stopped`。
+///
+/// 启动停在等待 `DevToolsActivePort` 时收到停止请求：先转 `stopping` 完成
+/// teardown，再写 `stopped`；迟到的启动结果不得再写任何终态事件。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_start_settles_through_stopping_to_stopped() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+    let marker = root.join("cancel.ready");
+    let binary = script(
+        &root,
+        "slow.sh",
+        &format!(
+            "#!/bin/sh\n: >'{marker}'\nwhile :; do sleep 1; done\n",
+            marker = marker.display()
+        ),
+    );
+    let mut options = script_options(&binary, &root, "rt-cancel");
+    // 自动化开启：启动停在等 `DevToolsActivePort`，取消才有确定的窗口。
+    options.automation_api = true;
+    let supervisor = Arc::new(RuntimeSupervisor::new(&root));
+
+    let starting = tokio::spawn({
+        let supervisor = supervisor.clone();
+        async move { supervisor.start(options).await }
+    });
+    // 等进程真的起来，取消发生在 `starting` 而不是「还没 spawn」。
+    wait_for(|| marker.exists()).await;
+    assert_eq!(
+        supervisor.state("rt-cancel").map(|row| row.state),
+        Some(RuntimeState::Starting),
+        "the process is up but the runtime is not ready yet"
+    );
+
+    let stopped = supervisor.stop("rt-cancel").await.expect("cancel");
+    assert_eq!(stopped.state, RuntimeState::Stopped);
+
+    let error = starting
+        .await
+        .expect("join")
+        .expect_err("a cancelled start still fails on its own");
+    assert_eq!(error.code_str(), "RUNTIME_CDP_TIMEOUT");
+
+    let kinds = event_kinds(&supervisor, "rt-cancel");
+    assert_eq!(
+        kinds,
+        ["runtime.starting", "runtime.stopping", "runtime.stopped"],
+        "a cancel must not leave a terminal event from the late start result"
+    );
+    assert_replayable(&kinds);
+    assert_terminal_clean(&supervisor, &root.join("rt-cancel"), "rt-cancel", None).await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// VER-RUNTIME-002
+/// post-resource 启动失败：内核已拉起但从未就绪（CDP 超时）。
+///
+/// 先经 `stopping` 拆掉进程组，确认无残留后才写 `failed`。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_post_resource_start_failure_tears_down_through_stopping_to_failed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+    let binary = script(
+        &root,
+        "never-ready.sh",
+        "#!/bin/sh\nwhile :; do sleep 1; done\n",
+    );
+    let mut options = script_options(&binary, &root, "rt-post");
+    options.automation_api = true;
+    let supervisor = Arc::new(RuntimeSupervisor::new(&root));
+
+    // 记录进程确实被拉起：post-resource 与 pre-resource 的区别就在这里。
+    let observer = tokio::spawn({
+        let supervisor = supervisor.clone();
+        async move {
+            wait_for(|| {
+                supervisor
+                    .state("rt-post")
+                    .is_some_and(|row| row.pid.is_some())
+            })
+            .await;
+            supervisor.state("rt-post").and_then(|row| row.pid)
+        }
+    });
+
+    let error = supervisor
+        .start(options)
+        .await
+        .expect_err("no CDP endpoint");
+    assert_eq!(error.code_str(), "RUNTIME_CDP_TIMEOUT");
+    let pid = observer
+        .await
+        .expect("join")
+        .expect("the kernel must have been spawned before the failure");
+    assert!(!process_alive(pid), "the failed kernel must be gone");
+    assert_eq!(
+        supervisor.state("rt-post").map(|row| row.state),
+        Some(RuntimeState::Failed)
+    );
+
+    let kinds = event_kinds(&supervisor, "rt-post");
+    assert_eq!(
+        kinds,
+        ["runtime.starting", "runtime.stopping", "runtime.failed"],
+        "a post-resource failure must tear down before it fails"
+    );
+    assert_replayable(&kinds);
+    assert_terminal_clean(&supervisor, &root.join("rt-post"), "rt-post", None).await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// VER-RUNTIME-002
+/// 运行中意外退出：`running -> stopping -> crashed`，退出码被记录。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unexpected_kernel_exit_settles_through_stopping_to_crashed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+    let binary = script(&root, "dies.sh", "#!/bin/sh\nsleep 1\nexit 3\n");
+    let options = script_options(&binary, &root, "rt-crash");
+    let supervisor = RuntimeSupervisor::new(&root);
+
+    let started = supervisor.start(options).await.expect("kernel starts");
+    assert_eq!(started.state, RuntimeState::Running);
+    let pgid = started.pgid.expect("pgid");
+
+    wait_for(|| {
+        supervisor
+            .state("rt-crash")
+            .is_some_and(|row| row.state == RuntimeState::Crashed)
+    })
+    .await;
+    let crashed = supervisor.state("rt-crash").expect("row");
+    assert_eq!(crashed.state, RuntimeState::Crashed);
+    assert_eq!(crashed.exit_code, Some(3), "the exit code must be recorded");
+
+    let kinds = event_kinds(&supervisor, "rt-crash");
+    assert_eq!(
+        kinds,
+        [
+            "runtime.starting",
+            "runtime.running",
+            "runtime.stopping",
+            "runtime.crashed"
+        ]
+    );
+    assert_replayable(&kinds);
+    assert_terminal_clean(&supervisor, &root.join("rt-crash"), "rt-crash", Some(pgid)).await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// VER-RUNTIME-002
+/// 共享引擎重建耗尽：`running -> stopping -> failed`。
+///
+/// 代理绑定在进程组退出前释放；终态只在 teardown 完成后写入。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_engine_failure_settles_through_stopping_to_failed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+    let binary = script(&root, "live.sh", "#!/bin/sh\nwhile :; do sleep 1; done\n");
+    let manifest = mien_core::fingerprint::load_pinned_manifest().expect("manifest");
+    let profile = script_profile(Some("proxy-1"));
+    let proxy = RecordingProxy::default();
+    let request = StartProfile {
+        profile: &profile,
+        binary: binary.clone(),
+        binary_sha256: digest(&binary),
+        manifest: &manifest,
+        data_root: root.clone(),
+        sandbox_kind: "none".into(),
+        sandbox: unsandboxed_server_gate(),
+        proxy: Some(&proxy),
+        stop_timeout: Duration::from_secs(2),
+        restart: RestartPolicy::none(),
+        persona_confirmed: true,
+    };
+    let supervisor = RuntimeSupervisor::new(&root);
+    let runtime_id = format!("rt-{}", profile.id.0);
+
+    let started = request
+        .start(&supervisor, &runtime_id)
+        .await
+        .expect("launch");
+    assert_eq!(started.snapshot.state, RuntimeState::Running);
+    assert!(!started.snapshot.direct, "a proxied runtime is not direct");
+    let pgid = started.snapshot.pgid.expect("pgid");
+
+    let failed = request
+        .engine_teardown(&supervisor, &runtime_id)
+        .await
+        .expect("engine teardown");
+    assert_eq!(failed.state, RuntimeState::Failed);
+    assert_eq!(failed.error_code.as_deref(), Some("PROXY_ENGINE_CRASHED"));
+    assert_eq!(
+        proxy.detached.lock().expect("lock").as_slice(),
+        std::slice::from_ref(&runtime_id),
+        "the proxy binding must be released exactly once"
+    );
+
+    let kinds = event_kinds(&supervisor, &runtime_id);
+    assert_eq!(
+        kinds,
+        [
+            "runtime.starting",
+            "runtime.running",
+            "runtime.stopping",
+            "runtime.failed"
+        ]
+    );
+    assert_replayable(&kinds);
+    let data_dir = root.join("profiles").join(&profile.id.0);
+    assert_terminal_clean(&supervisor, &data_dir, &runtime_id, Some(pgid)).await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// VER-RUNTIME-002
+/// 状态机只接受 SPEC 列出的转移；其余组合全部被拒绝。
+#[test]
+fn the_state_machine_rejects_every_undeclared_transition() {
+    use mien_core::runtime::state::valid_transition;
+
+    const STATES: [RuntimeState; 6] = [
+        RuntimeState::Stopped,
+        RuntimeState::Starting,
+        RuntimeState::Running,
+        RuntimeState::Stopping,
+        RuntimeState::Crashed,
+        RuntimeState::Failed,
+    ];
+    let documented = [
+        (RuntimeState::Stopped, RuntimeState::Starting),
+        (RuntimeState::Starting, RuntimeState::Running),
+        (RuntimeState::Starting, RuntimeState::Stopping),
+        (RuntimeState::Starting, RuntimeState::Failed),
+        (RuntimeState::Running, RuntimeState::Stopping),
+        (RuntimeState::Stopping, RuntimeState::Stopped),
+        (RuntimeState::Stopping, RuntimeState::Crashed),
+        (RuntimeState::Stopping, RuntimeState::Failed),
+        (RuntimeState::Crashed, RuntimeState::Starting),
+        (RuntimeState::Crashed, RuntimeState::Stopped),
+        (RuntimeState::Failed, RuntimeState::Starting),
+        (RuntimeState::Failed, RuntimeState::Stopped),
+    ];
+    for from in STATES {
+        for to in STATES {
+            assert_eq!(
+                valid_transition(from, to),
+                documented.contains(&(from, to)),
+                "{from:?} -> {to:?}"
+            );
+        }
+    }
+    for state in STATES {
+        assert!(
+            !valid_transition(state, state),
+            "{state:?} -> itself is not a transition"
+        );
+    }
+}
+
+const XRAY_SKIP: &str = "skipped: MIEN_XRAY_BIN not set";
+
+fn xray() -> Option<PathBuf> {
+    match std::env::var_os("MIEN_XRAY_BIN") {
+        Some(value) => {
+            let path = PathBuf::from(value);
+            assert!(path.is_file(), "MIEN_XRAY_BIN is not a file: {path:?}");
+            Some(path)
+        }
+        None => {
+            eprintln!("{XRAY_SKIP}");
+            None
+        }
+    }
+}
+
+// VER-PROXY-023
+/// 死内核/活引擎：内核已退出时行必须结算，引擎存活不改变分类；不留下幻影
+/// `running`，也不产生第二颗内核。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dead_kernel_settles_while_the_engine_stays_live() {
+    let Some(bin) = xray() else { return };
+    let engine = mien_core::proxy::engine::EngineProcess::start(&bin, &digest(&bin))
+        .await
+        .expect("start the engine");
+    let api_port = engine.api_port();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+
+    // 记录声称 `running`，PID 与进程组都已不存在；引擎仍然活着。
+    let dead_pid = 4_000_000_u32;
+    let binary = Path::new("/nonexistent/mien-kernel");
+    seed(&root, "rt-dead", binary, dead_pid, "running");
+    let supervisor = RuntimeSupervisor::new(&root);
+    let outcomes = supervisor.reconcile().await.expect("reconcile");
+
+    let row = outcomes
+        .iter()
+        .find(|row| row.runtime_id == "rt-dead")
+        .expect("reconciled row");
+    assert_eq!(
+        row.state,
+        RuntimeState::Crashed,
+        "a dead kernel must settle"
+    );
+    assert_eq!(row.pid, None);
+    assert_eq!(row.pgid, None);
+    assert_eq!(
+        row.proxy_port,
+        Some(41400),
+        "the snapshot keeps the lease for the caller to clear"
+    );
+    assert!(
+        !root.join("rt-dead").join("runtime.json").exists(),
+        "settled metadata must be removed"
+    );
+    assert!(
+        !process_alive(dead_pid),
+        "a dead kernel must not be recreated"
+    );
+    assert!(
+        engine.api().probe().await.is_ok(),
+        "the live engine must be unaffected by runtime reconciliation"
+    );
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", api_port))
+            .await
+            .is_ok(),
+        "the engine management API must stay live"
+    );
+}
+
+// VER-PROXY-023
+/// PID 复用：记录里的 PID 已属于别的进程，既不能认作当前运行时，也不能误杀；
+/// 无法确认退出时保留 `stopping`、端口与绑定，不产生第二颗内核。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reused_pid_is_neither_claimed_nor_killed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+    let mut foreign = foreign_process(&root);
+    let reused_pid = foreign.id();
+    // 记录的内核路径与本应用无关：同一个 PID 现在是外来进程。
+    seed(
+        &root,
+        "rt-reused",
+        Path::new("/nonexistent/mien-kernel"),
+        reused_pid,
+        "running",
+    );
+
+    let supervisor = RuntimeSupervisor::new(&root);
+    let outcomes = supervisor.reconcile().await.expect("reconcile");
+    let row = outcomes
+        .iter()
+        .find(|row| row.runtime_id == "rt-reused")
+        .expect("reconciled row");
+    assert_eq!(
+        row.state,
+        RuntimeState::Stopping,
+        "an unconfirmed owner must keep the row stopping"
+    );
+    assert_eq!(row.pid, Some(reused_pid), "the lease keeps its evidence");
+    assert_eq!(row.proxy_port, Some(41400), "the port lease is kept");
+    assert!(
+        process_alive(reused_pid),
+        "a process this app cannot claim must survive"
+    );
+    assert!(
+        !mien_core::runtime::probe::process_belongs_to(
+            reused_pid,
+            Path::new("/nonexistent/mien-kernel"),
+            "rt-reused"
+        ),
+        "a reused PID must never be attributed to the runtime"
+    );
+    assert!(
+        root.join("rt-reused").join("runtime.json").exists(),
+        "an unconfirmed owner keeps its metadata for the next reconcile"
+    );
+    // 没有第二颗内核：没有任何进程带这个运行时的命令行。
+    let duplicate = std::process::Command::new("pgrep")
+        .args(["-f", "rt-reused"])
+        .output()
+        .expect("pgrep");
+    assert!(
+        String::from_utf8_lossy(&duplicate.stdout).trim().is_empty(),
+        "PID reuse must not create a duplicate kernel"
+    );
+
+    let _ = foreign.kill();
+    let _ = foreign.wait();
+    let settled = supervisor.reconcile().await.expect("second reconcile");
+    assert_eq!(
+        settled
+            .iter()
+            .find(|row| row.runtime_id == "rt-reused")
+            .map(|row| row.state),
+        Some(RuntimeState::Crashed),
+        "once the reused PID is gone the row settles"
+    );
+}
+
+// VER-PROXY-023
+/// 归属未知：记录 PID 已消失但进程组仍有活成员，无法确认旧内核退出；保留
+/// `stopping`、端口与绑定，确认退出后才结算。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unconfirmed_group_keeps_stopping_and_its_port() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+    let script = root.join("group.sh");
+    let child_file = root.join("group.child");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nsleep 30 &\necho $! > {}\nexit 0\n",
+            child_file.display()
+        ),
+    )
+    .expect("group script");
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("chmod");
+    let mut leader = std::process::Command::new(&script)
+        .process_group(0)
+        .spawn()
+        .expect("group leader");
+    let pgid = leader.id();
+    let _ = leader.wait();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !child_file.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let child_pid: u32 = std::fs::read_to_string(&child_file)
+        .expect("child pid")
+        .trim()
+        .parse()
+        .expect("numeric child pid");
+    assert!(
+        !process_alive(pgid),
+        "the recorded PID must be gone; only its group survives"
+    );
+    assert!(
+        process_group_alive(pgid as i32)
+            && mien_core::runtime::probe::process_group_has_live(pgid as i32),
+        "the orphaned group must still have a live member"
+    );
+    seed(
+        &root,
+        "rt-unknown",
+        Path::new("/nonexistent/mien-kernel"),
+        pgid,
+        "running",
+    );
+
+    let supervisor = RuntimeSupervisor::new(&root);
+    let outcomes = supervisor.reconcile().await.expect("reconcile");
+    let row = outcomes
+        .iter()
+        .find(|row| row.runtime_id == "rt-unknown")
+        .expect("reconciled row");
+    assert_eq!(
+        row.state,
+        RuntimeState::Stopping,
+        "an unconfirmed exit must keep the row stopping"
+    );
+    assert_eq!(row.proxy_port, Some(41400), "the port lease is kept");
+    assert_eq!(row.pid, Some(pgid), "the evidence is kept for a retry");
+    assert!(
+        root.join("rt-unknown").join("runtime.json").exists(),
+        "metadata is kept until the exit is confirmed"
+    );
+    assert!(process_alive(child_pid), "the group member must survive");
+
+    // 确认退出后才结算：端口不再被该行占用。
+    unsafe { libc::kill(-(pgid as i32), libc::SIGKILL) };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while mien_core::runtime::probe::process_group_has_live(pgid as i32)
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let settled = supervisor.reconcile().await.expect("second reconcile");
+    assert_eq!(
+        settled
+            .iter()
+            .find(|row| row.runtime_id == "rt-unknown")
+            .map(|row| row.state),
+        Some(RuntimeState::Crashed),
+        "a confirmed exit settles the row"
     );
 }

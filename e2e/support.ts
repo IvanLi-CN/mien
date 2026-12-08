@@ -35,7 +35,7 @@ export function profile(overrides: Record<string, unknown> = {}) {
     tags: ["growth"],
     notes: null,
     fingerprint: {
-      schema_version: 1,
+      schema_version: 2,
       seed: 42,
       platform: "macos",
       platform_version: "14.5",

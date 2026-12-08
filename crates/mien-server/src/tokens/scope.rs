@@ -198,54 +198,6 @@ pub const ROUTES: &[RouteScope] = &[
     },
     RouteScope {
         method: "GET",
-        path: "/api/v1/groups",
-        operation: "groupsList",
-        scope: TokenScope::ProfilesRead,
-    },
-    RouteScope {
-        method: "POST",
-        path: "/api/v1/groups",
-        operation: "groupsCreate",
-        scope: TokenScope::ProfilesWrite,
-    },
-    RouteScope {
-        method: "PATCH",
-        path: "/api/v1/groups/{group_id}",
-        operation: "groupsUpdate",
-        scope: TokenScope::ProfilesWrite,
-    },
-    RouteScope {
-        method: "DELETE",
-        path: "/api/v1/groups/{group_id}",
-        operation: "groupsDelete",
-        scope: TokenScope::ProfilesWrite,
-    },
-    RouteScope {
-        method: "GET",
-        path: "/api/v1/tags",
-        operation: "tagsList",
-        scope: TokenScope::ProfilesRead,
-    },
-    RouteScope {
-        method: "POST",
-        path: "/api/v1/tags",
-        operation: "tagsCreate",
-        scope: TokenScope::ProfilesWrite,
-    },
-    RouteScope {
-        method: "PATCH",
-        path: "/api/v1/tags/{tag_id}",
-        operation: "tagsUpdate",
-        scope: TokenScope::ProfilesWrite,
-    },
-    RouteScope {
-        method: "DELETE",
-        path: "/api/v1/tags/{tag_id}",
-        operation: "tagsDelete",
-        scope: TokenScope::ProfilesWrite,
-    },
-    RouteScope {
-        method: "GET",
         path: "/api/v1/proxies",
         operation: "proxiesList",
         scope: TokenScope::ProxiesRead,
@@ -291,18 +243,6 @@ pub const ROUTES: &[RouteScope] = &[
         path: "/api/v1/kernels/{version}/activate",
         operation: "kernelsActivate",
         scope: TokenScope::KernelsManage,
-    },
-    RouteScope {
-        method: "GET",
-        path: "/api/v1/engines",
-        operation: "enginesList",
-        scope: TokenScope::EnginesManage,
-    },
-    RouteScope {
-        method: "POST",
-        path: "/api/v1/engines/{version}/activate",
-        operation: "enginesActivate",
-        scope: TokenScope::EnginesManage,
     },
     RouteScope {
         method: "GET",

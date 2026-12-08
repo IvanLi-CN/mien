@@ -28,6 +28,10 @@ pub const KERNEL_BIN_ENV: &str = "MIEN_KERNEL_BIN";
 pub const XRAY_BIN_ENV: &str = "MIEN_XRAY_BIN";
 /// 服务端直连出口开关；未设置时直连档案启动返回 `DIRECT_EGRESS_DISABLED`。
 pub const ALLOW_DIRECT_EGRESS_ENV: &str = "MIEN_ALLOW_DIRECT_EGRESS";
+/// 服务端无沙箱开关；名字由 SPEC REQ-RUNTIME-014 固定，不带 `MIEN_` 前缀。
+///
+/// 只有显式 `1` 才允许内核在无法确认沙箱时启动，且仍然必须先通过包含性探针。
+pub const ALLOW_UNSANDBOXED_ENV: &str = "ALLOW_UNSANDBOXED";
 /// 代理检查回显端点（`http://host[:port]/path`）；未设置时检查端点返回 503。
 pub const PROXY_CHECK_URL_ENV: &str = "MIEN_PROXY_CHECK_URL";
 /// 代理检查总预算（秒）；默认 10 秒，上限 60 秒。
@@ -327,6 +331,10 @@ struct Inner {
     kernel_bin: Option<PathBuf>,
     /// 服务端是否允许直连档案（`MIEN_ALLOW_DIRECT_EGRESS=1`）。
     allow_direct_egress: bool,
+    /// 服务端是否显式允许无沙箱内核（`ALLOW_UNSANDBOXED=1`）。
+    allow_unsandboxed: bool,
+    /// 无沙箱启动的包含性探针；`None` 时即使显式开关也不启动。
+    containment: Option<Arc<dyn mien_core::runtime::ContainmentProbe>>,
     /// 共享代理引擎槽；首次代理启动时填充，进程存活期间复用。
     engine: Arc<tokio::sync::Mutex<Option<Arc<crate::profiles::SharedEngine>>>>,
     /// 代理检查参数：回显端点与总预算。
@@ -377,6 +385,10 @@ impl AppState {
         kernel_bin: Option<PathBuf>,
         allow_direct_egress: bool,
     ) -> Self {
+        // 包含性探针需要数据根（机密与数据库位置）；在 `data_root` 被移动前构造。
+        let containment: Arc<dyn mien_core::runtime::ContainmentProbe> = Arc::new(
+            crate::profiles::containment::ServerContainment::new(&data_root),
+        );
         Self {
             inner: Arc::new(Inner {
                 data_root,
@@ -389,6 +401,8 @@ impl AppState {
                 supervisor,
                 kernel_bin,
                 allow_direct_egress,
+                allow_unsandboxed: allow_unsandboxed_from_env(),
+                containment: Some(containment),
                 engine: Arc::new(tokio::sync::Mutex::new(None)),
                 proxy_check: Arc::new(ProxyCheckRuntime::default()),
                 events: Arc::new(crate::events::EventRuntime::default()),
@@ -585,6 +599,31 @@ impl AppState {
         self.inner.allow_direct_egress
     }
 
+    /// 服务端是否显式允许无沙箱内核（`ALLOW_UNSANDBOXED=1`）。
+    pub fn allow_unsandboxed(&self) -> bool {
+        self.inner.allow_unsandboxed
+    }
+
+    /// 无沙箱启动的包含性探针；显式开关必须与它同时成立。
+    pub fn containment(&self) -> Option<Arc<dyn mien_core::runtime::ContainmentProbe>> {
+        self.inner.containment.clone()
+    }
+
+    /// 替换包含性探针（测试与需要独立 UID/网络边界的部署）。
+    #[must_use]
+    pub fn with_containment(
+        self,
+        containment: Option<Arc<dyn mien_core::runtime::ContainmentProbe>>,
+    ) -> Self {
+        self.with_mut(|inner| inner.containment = containment)
+    }
+
+    /// 替换无沙箱开关（测试使用；生产由 [`ALLOW_UNSANDBOXED_ENV`] 决定）。
+    #[must_use]
+    pub fn with_allow_unsandboxed(self, allow: bool) -> Self {
+        self.with_mut(|inner| inner.allow_unsandboxed = allow)
+    }
+
     /// 事件频道参数。
     pub fn events(&self) -> &crate::events::EventRuntime {
         &self.inner.events
@@ -668,6 +707,11 @@ fn reconcile_imports(state: &AppState) {
 fn allow_direct_egress_from_env() -> bool {
     std::env::var(ALLOW_DIRECT_EGRESS_ENV).is_ok_and(|value| value.trim() == "1")
 }
+
+/// 服务端无沙箱开关：只有显式 `1` 才允许，其余值（含空值）都是关闭。
+fn allow_unsandboxed_from_env() -> bool {
+    std::env::var(ALLOW_UNSANDBOXED_ENV).is_ok_and(|value| value.trim() == "1")
+}
 /// 主密钥缺失时返回 `None`：Token 端点 500、Bearer 一律 401，绝不生成新密钥。
 fn token_store(
     pool: SqlitePool,
@@ -718,6 +762,55 @@ mod tests {
         assert_eq!(
             validate_bind(bind, Some("https://")),
             Err(ConfigError::InvalidPublicUrl("https://".to_owned()))
+        );
+    }
+
+    /// REQ-RUNTIME-014：服务端无沙箱需要 `ALLOW_UNSANDBOXED=1` 与包含性探针同时成立。
+    #[test]
+    fn the_server_gate_needs_both_the_switch_and_the_containment_probe() {
+        fn pass(_: &str) -> Result<(), CoreError> {
+            Ok(())
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = AppState::new(dir.path(), None).with_containment(Some(Arc::new(pass)));
+        assert!(!state.allow_unsandboxed(), "the switch defaults to off");
+        let refused =
+            mien_core::runtime::SandboxGate::server(state.allow_unsandboxed(), state.containment());
+        assert_eq!(
+            mien_core::runtime::admit("none", &refused, "rt-1")
+                .unwrap_err()
+                .code(),
+            mien_core::error::ErrorCode::SandboxUnavailable
+        );
+
+        let allowed = state.with_allow_unsandboxed(true);
+        let gate = mien_core::runtime::SandboxGate::server(
+            allowed.allow_unsandboxed(),
+            allowed.containment(),
+        );
+        assert_eq!(
+            mien_core::runtime::admit("none", &gate, "rt-1")
+                .expect("explicit server gate")
+                .isolation(),
+            mien_core::runtime::Isolation::Unsandboxed
+        );
+    }
+
+    /// 显式开关不能绕过包含性探针：没有探针时仍然是 `SANDBOX_UNAVAILABLE`。
+    #[test]
+    fn the_explicit_switch_without_a_probe_still_refuses() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = AppState::new(dir.path(), None)
+            .with_allow_unsandboxed(true)
+            .with_containment(None);
+        let gate =
+            mien_core::runtime::SandboxGate::server(state.allow_unsandboxed(), state.containment());
+        assert_eq!(
+            mien_core::runtime::admit("none", &gate, "rt-1")
+                .unwrap_err()
+                .code(),
+            mien_core::error::ErrorCode::SandboxUnavailable
         );
     }
 

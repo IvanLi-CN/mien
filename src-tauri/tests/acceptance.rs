@@ -91,7 +91,10 @@ fn create_start_stop_start_through_the_host_state() {
             .await
             .expect("record executable");
 
-        let first = state.start_runtime(&profile_id).await.expect("first start");
+        let first = state
+            .start_runtime(&profile_id, false)
+            .await
+            .expect("first start");
         assert_eq!(first.state, RuntimeState::Running);
         assert!(first.reduced_assurance, "direct mode is reduced assurance");
         assert!(
@@ -133,7 +136,7 @@ fn create_start_stop_start_through_the_host_state() {
         );
 
         let second = state
-            .start_runtime(&profile_id)
+            .start_runtime(&profile_id, false)
             .await
             .expect("second start");
         assert_eq!(second.state, RuntimeState::Running);

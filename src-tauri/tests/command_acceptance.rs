@@ -141,7 +141,7 @@ fn create_start_status_stop_start_through_the_command_layer() {
 
         // 2. 启动：有头内核真的起来；disclosures 必须带 direct 与 unverified 说明。
         let started = json(
-            &commands::runtime_start(host.clone(), profile_id.clone())
+            &commands::runtime_start(host.clone(), profile_id.clone(), None)
                 .await
                 .expect("first start"),
         );
@@ -211,7 +211,7 @@ fn create_start_status_stop_start_through_the_command_layer() {
 
         // 5. 再次启动：同一档案必须能重新拉起一条全新的内核。
         let restarted = json(
-            &commands::runtime_start(host.clone(), profile_id.clone())
+            &commands::runtime_start(host.clone(), profile_id.clone(), None)
                 .await
                 .expect("second start"),
         );
@@ -312,7 +312,7 @@ fn automation_api_exposes_a_reachable_cdp_port() {
         .expect("record executable");
 
         let started = json(
-            &commands::runtime_start(host.clone(), profile_id.clone())
+            &commands::runtime_start(host.clone(), profile_id.clone(), None)
                 .await
                 .expect("start"),
         );
@@ -1902,9 +1902,13 @@ fn a_new_kernel_install_does_not_move_existing_profiles() {
         .await
         .expect("record executable");
         let started = json(
-            &commands::runtime_start(host.clone(), created["id"].as_str().expect("id").to_owned())
-                .await
-                .expect("start"),
+            &commands::runtime_start(
+                host.clone(),
+                created["id"].as_str().expect("id").to_owned(),
+                None,
+            )
+            .await
+            .expect("start"),
         );
         assert_eq!(started["state"], "running");
         let running = json(

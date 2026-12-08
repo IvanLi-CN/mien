@@ -14,7 +14,7 @@ const BASE = {
   id: "01JPROFILE0000000000000001",
   name: "Growth",
   fingerprint: {
-    schema_version: 1,
+    schema_version: 2,
     seed: 42,
     platform: "macos",
     platform_version: "14.5",

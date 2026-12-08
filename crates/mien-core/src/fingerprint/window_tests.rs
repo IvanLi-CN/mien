@@ -1,6 +1,6 @@
 use super::capability::CapabilityManifest;
 use super::spec::{
-    FingerprintSpec, Network, Platform, Webrtc, Window, validate_spec_with_manifest,
+    FingerprintSpec, Network, Platform, SCHEMA_VERSION, Webrtc, Window, validate_spec_with_manifest,
 };
 use crate::error::{CoreError, ErrorCode};
 
@@ -11,7 +11,7 @@ const PINNED_MANIFEST: &str = include_str!(
 /// 除窗口尺寸外与钉住清单匹配的规格；用来把断言钉在窗口这一条上。
 fn macos_spec(window: Window) -> FingerprintSpec {
     FingerprintSpec {
-        schema_version: 1,
+        schema_version: SCHEMA_VERSION,
         seed: 148001,
         platform: Platform::Macos,
         platform_version: "14.5".to_owned(),

@@ -4,7 +4,10 @@ use super::{
     keys::{OutboundKey, OutboundSpec},
 };
 use crate::error::{CoreError, ErrorCode};
-use crate::runtime::admission::Backoff;
+use crate::runtime::{
+    admission::Backoff,
+    logs::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, RuntimeLogs},
+};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -44,6 +47,16 @@ pub struct OutboundRef {
     pub ref_count: usize,
     pub orphaned: bool,
 }
+
+/// What a control-plane takeover removed from, and repaired in, the shared engine
+/// (REQ-PROXY-013 / REQ-PROXY-023).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Takeover {
+    /// Leftover `chk:` inbounds, rules and outbounds removed from the engine.
+    pub checks_removed: usize,
+    /// Held bindings whose outbound, inbound and rule were re-ensured.
+    pub bindings_repaired: usize,
+}
 #[derive(Debug, Default)]
 struct State {
     outbounds: BTreeMap<OutboundKey, OutboundRef>,
@@ -51,6 +64,10 @@ struct State {
 }
 /// 引擎输出环形缓冲保留的行数：够看清一次握手失败，又不会无限增长。
 const RECENT_LOG_LINES: usize = 200;
+
+/// 引擎日志落盘时的单文件上限与保留个数（SPEC REQ-PROXY-019）。
+const ENGINE_LOG_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
+const ENGINE_LOG_ROTATE_KEEP: usize = 5;
 
 pub struct EngineProcess {
     child: Child,
@@ -67,13 +84,47 @@ pub struct EngineProcess {
 }
 
 impl EngineProcess {
-    /// 最近的引擎输出，最旧在前；超过 [`RECENT_LOG_LINES`] 行就丢最旧的。
+    /// 最近的引擎输出，最旧在前；每行都已脱敏，超过 [`RECENT_LOG_LINES`] 行就丢最旧的。
     pub fn recent_logs(&self) -> Vec<String> {
         self.recent
             .lock()
             .map(|lines| lines.iter().cloned().collect())
             .unwrap_or_default()
     }
+}
+
+/// 引擎日志的落盘写入器：目录就是引擎的私有目录（0700），脱敏与轮转复用
+/// [`RuntimeLogs`]，不另写一套。
+fn engine_logs(dir: &Path) -> std::io::Result<RuntimeLogs> {
+    RuntimeLogs::with_rotation(
+        dir,
+        DEFAULT_MAX_LINES,
+        DEFAULT_MAX_BYTES,
+        ENGINE_LOG_ROTATE_BYTES,
+        ENGINE_LOG_ROTATE_KEEP,
+    )
+}
+
+/// 把一行引擎输出脱敏后同时写进环形缓冲与磁盘日志，缓冲保持
+/// [`RECENT_LOG_LINES`] 行上限。
+///
+/// 引擎输出会带出目标 URL、授权头与分享链接的查询参数；两处都是可读的诊断面，
+/// 所以脱敏在这里做一次，磁盘写入拿到的是已经脱敏的行。
+fn push_engine_log(
+    buffer: &Mutex<VecDeque<String>>,
+    file: &RuntimeLogs,
+    stream: &str,
+    line: String,
+) {
+    let line = crate::runtime::logs::redact(&line);
+    file.record(stream, &line);
+    let Ok(mut lines) = buffer.lock() else {
+        return;
+    };
+    while lines.len() >= RECENT_LOG_LINES {
+        lines.pop_front();
+    }
+    lines.push_back(line);
 }
 
 impl EngineProcess {
@@ -97,6 +148,12 @@ impl EngineProcess {
                 "proxy engine failed to start",
             )
         })?;
+        let file = Arc::new(engine_logs(&dir).map_err(|_| {
+            err(
+                ErrorCode::ProxyEngineStartFailed,
+                "proxy engine failed to start",
+            )
+        })?);
         let cfg = super::gateway::config_with_api_port(port)?;
         let path = dir.join("bootstrap.json");
         std::fs::write(
@@ -139,7 +196,7 @@ impl EngineProcess {
                 "proxy engine failed to start",
             )
         })? as i32;
-        let (tx, mut rx) = mpsc::channel::<String>(128);
+        let (tx, mut rx) = mpsc::channel::<(&'static str, String)>(128);
         let recent: Arc<Mutex<VecDeque<String>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(RECENT_LOG_LINES)));
         let keep = recent.clone();
@@ -156,20 +213,15 @@ impl EngineProcess {
             )
         })?;
         let tx2 = tx.clone();
-        let a = tokio::spawn(async move { pump(o, tx2).await });
-        let b = tokio::spawn(async move { pump(e, tx).await });
-        // 收尾任务同时负责 drain 与环形缓冲：`stop()` 只 abort 这一个 handle，
-        // 不存在没人持有的 spawn。子进程退出时 `tx` 全部 drop，`rx` 随之关闭。
+        let a = tokio::spawn(async move { pump(o, tx2, "stdout").await });
+        let b = tokio::spawn(async move { pump(e, tx, "stderr").await });
+        // 收尾任务同时负责 drain、磁盘日志与环形缓冲：`stop()` 只 abort 这一个
+        // handle，不存在没人持有的 spawn。子进程退出时 `tx` 全部 drop，`rx` 随之关闭。
         let sink = recent.clone();
         let logs = tokio::spawn(async move {
             let _ = tokio::join!(a, b);
-            while let Some(line) = rx.recv().await {
-                if let Ok(mut lines) = sink.lock() {
-                    if lines.len() == RECENT_LOG_LINES {
-                        lines.pop_front();
-                    }
-                    lines.push_back(line);
-                }
+            while let Some((stream, line)) = rx.recv().await {
+                push_engine_log(&sink, &file, stream, line);
             }
         });
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -228,15 +280,22 @@ impl EngineProcess {
     pub fn pid(&self) -> Option<u32> {
         self.child.id()
     }
+    /// 引擎私有目录（0700）：`bootstrap.json` 与引擎日志都在这里。
+    pub fn private_dir(&self) -> &Path {
+        &self.dir
+    }
     pub async fn stop(&mut self, d: Duration) -> Result<(), CoreError> {
         stop_child(&mut self.child, self.group, d).await;
         self.logs.abort();
-        std::fs::remove_dir_all(&self.dir).map_err(|_| {
-            err(
-                ErrorCode::ProxyEngineStartFailed,
-                "proxy engine failed to start",
-            )
-        })?;
+        // 日志泵可能还在写最后一笔，`remove_dir_all` 会因此报 `DirectoryNotEmpty`。
+        // 残留一个临时目录不是停止失败，重试几次后放弃删除。
+        for _ in 0..8 {
+            match std::fs::remove_dir_all(&self.dir) {
+                Ok(()) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
         Ok(())
     }
     pub async fn force_kill(&mut self) -> Result<(), CoreError> {
@@ -274,10 +333,14 @@ fn engine_args(config: &Path) -> [String; 2] {
     ["run".to_owned(), format!("-config={}", config.display())]
 }
 
-async fn pump<R: tokio::io::AsyncRead + Unpin>(r: R, t: mpsc::Sender<String>) {
+async fn pump<R: tokio::io::AsyncRead + Unpin>(
+    r: R,
+    t: mpsc::Sender<(&'static str, String)>,
+    stream: &'static str,
+) {
     let mut lines = BufReader::new(r).lines();
     while let Ok(Some(s)) = lines.next_line().await {
-        if t.send(s).await.is_err() {
+        if t.send((stream, s)).await.is_err() {
             // Never stop reading because the consumer is gone: the child keeps
             // writing into this pipe, and closing it turns the next engine log
             // line into SIGPIPE, which kills the shared engine.
@@ -353,6 +416,11 @@ async fn stop_child(c: &mut Child, g: i32, d: Duration) {
 fn err(code: ErrorCode, message: &str) -> CoreError {
     CoreError::validation(code, message)
 }
+
+/// Check resources carry `chk:<check_id>:`; runtime resources carry `rt:`.
+fn is_check_tag(tag: &str) -> bool {
+    tag.starts_with("chk:")
+}
 pub struct EngineController<A: api::XrayApi> {
     api: Arc<A>,
     state: Mutex<State>,
@@ -413,7 +481,7 @@ impl<A: api::XrayApi> EngineController<A> {
         }
     }
     /// Replaces the rebuild ladder; tests use short delays, production keeps
-    /// `1s, 2s, 4s, 8s`.
+    /// `1s, 2s, 4s`.
     pub fn set_rebuild_delays(&self, delays: &[Duration]) {
         *self.backoff.lock().expect("life lock") = Backoff::with_delays(delays);
     }
@@ -635,10 +703,10 @@ impl<A: api::XrayApi> EngineController<A> {
     }
     /// Bounded rebuild after an engine crash (REQ-PROXY-022).
     ///
-    /// Waits `1s, 2s, 4s` then `8s` between attempts, respawns on the same API
+    /// Waits `1s, 2s, 4s` between attempts, respawns on the same API
     /// port and restores only the bindings still held; live kernels keep running
     /// but their network stays failed closed until this returns `Ok`. The window
-    /// runs out on the fifth attempt: the state stays `Failed` and the caller
+    /// runs out on the fourth attempt: the state stays `Failed` and the caller
     /// tears the affected runtimes down. A caller that already released every
     /// binding gets `Ok` after one probe attempt and no respawn.
     ///
@@ -647,7 +715,7 @@ impl<A: api::XrayApi> EngineController<A> {
     /// `PROXY_OUTBOUND_REFCOUNT_MISMATCH` when a replay cannot be reconciled.
     pub async fn rebuild(&self) -> Result<(), CoreError> {
         // One ladder step per attempt; the window never resets here, so the
-        // fifth attempt is refused instead of restarting forever.
+        // fourth attempt is refused instead of restarting forever.
         let delay = self.backoff.lock().expect("life lock").next_delay();
         let Some(delay) = delay else {
             return Err(err(
@@ -695,7 +763,7 @@ impl<A: api::XrayApi> EngineController<A> {
                 return Err(error);
             }
         };
-        if let Err(error) = self.replay(&bindings, &process) {
+        if let Err(error) = self.replay(&bindings, &*process.api()) {
             let mut process = process;
             let _ = process.stop(Duration::from_secs(1)).await;
             self.fail_closed();
@@ -705,24 +773,77 @@ impl<A: api::XrayApi> EngineController<A> {
         self.set_state(EngineState::Running);
         Ok(())
     }
+
+    /// Control-plane restart takeover (REQ-PROXY-013 / REQ-PROXY-023).
+    ///
+    /// A check's `chk:<check_id>:*` resources live in the engine, not in this
+    /// process, so a control-plane crash leaves them behind. This control plane
+    /// holds no in-flight check at takeover, so every `chk:` resource is an
+    /// orphan and is removed: rules first, then inbounds, then outbounds.
+    ///
+    /// `rt:` resources are kept. They belong to runtimes, and their ownership is
+    /// decided by the runtime reconcile; for every binding this control plane
+    /// still holds, a missing outbound, inbound or rule is re-created on its
+    /// original tag and port.
+    ///
+    /// # Errors
+    /// `PROXY_ENGINE_API_UNAVAILABLE` when the management API cannot be listed;
+    /// `PROXY_OUTBOUND_REFCOUNT_MISMATCH` when a held binding cannot be replayed.
+    pub fn take_over(&self) -> Result<Takeover, CoreError> {
+        let mut checks_removed = 0usize;
+        for rule in self.api.list_rules().map_err(api::api_error)? {
+            if is_check_tag(&rule.tag) {
+                api::remove_rule(&*self.api, &rule.tag)?;
+                checks_removed += 1;
+            }
+        }
+        for inbound in self.api.list_inbounds().map_err(api::api_error)? {
+            if is_check_tag(&inbound.tag) {
+                api::remove_inbound(&*self.api, &inbound.tag)?;
+                checks_removed += 1;
+            }
+        }
+        for outbound in self.api.list_outbounds().map_err(api::api_error)? {
+            if is_check_tag(&outbound.tag) {
+                api::remove_outbound(&*self.api, &outbound.tag)?;
+                checks_removed += 1;
+            }
+        }
+        let bindings: Vec<RuntimeBinding> = self
+            .state
+            .lock()
+            .expect("state lock")
+            .bindings
+            .values()
+            .cloned()
+            .collect();
+        let bindings_repaired = self.replay(&bindings, &*self.api)?;
+        Ok(Takeover {
+            checks_removed,
+            bindings_repaired,
+        })
+    }
 }
 
 impl<A: api::XrayApi> EngineController<A> {
     /// Re-creates outbound, inbound and rule for every still-held binding.
+    ///
+    /// Returns how many bindings had a spec to restore. Bindings without one
+    /// cannot be replayed: the credentials only live in this process.
     fn replay(
         &self,
         bindings: &[RuntimeBinding],
-        process: &EngineProcess,
-    ) -> Result<(), CoreError> {
-        let fresh = process.api();
+        api: &dyn api::XrayApi,
+    ) -> Result<usize, CoreError> {
         let specs = self.specs.lock().expect("specs lock");
         let mut st = self.state.lock().expect("state lock");
+        let mut restored = 0usize;
         for b in bindings {
             let Some((outbound, inbound)) = specs.get(&b.runtime_id) else {
                 continue;
             };
             api::ensure_outbound(
-                &*fresh,
+                api,
                 api::Outbound {
                     tag: outbound.tag.clone(),
                     protocol: outbound.protocol.clone(),
@@ -733,7 +854,7 @@ impl<A: api::XrayApi> EngineController<A> {
                 },
             )?;
             api::ensure_inbound(
-                &*fresh,
+                api,
                 api::Inbound {
                     tag: b.inbound_tag.clone(),
                     listen: inbound.listen.clone(),
@@ -743,65 +864,54 @@ impl<A: api::XrayApi> EngineController<A> {
                 },
             )?;
             api::ensure_rule(
-                &*fresh,
+                api,
                 api::Rule {
                     tag: b.rule_tag.clone(),
                     inbound_tag: b.inbound_tag.clone(),
                     outbound_tag: b.outbound_key.to_string(),
                 },
             )?;
+            restored += 1;
         }
         st.outbounds.values_mut().for_each(|r| r.orphaned = false);
-        Ok(())
+        Ok(restored)
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::test_support::Fake;
     use serde_json::Value;
     use std::future::Future;
     use std::sync::Mutex;
-    #[derive(Default)]
-    struct Fake {
-        ins: Mutex<Vec<api::Inbound>>,
-        outs: Mutex<Vec<api::Outbound>>,
-        rules: Mutex<Vec<api::Rule>>,
+    /// 每个测试独立的临时目录；引擎的私有目录在真实启动里也是这个角色。
+    fn engine_log_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "mien-engine-log-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
     }
-    impl api::XrayApi for Fake {
-        fn list_inbounds(&self) -> Result<Vec<api::Inbound>, api::ApiError> {
-            Ok(self.ins.lock().unwrap().clone())
-        }
-        fn list_outbounds(&self) -> Result<Vec<api::Outbound>, api::ApiError> {
-            Ok(self.outs.lock().unwrap().clone())
-        }
-        fn list_rules(&self) -> Result<Vec<api::Rule>, api::ApiError> {
-            Ok(self.rules.lock().unwrap().clone())
-        }
-        fn add_inbound(&self, x: api::Inbound) -> Result<(), api::ApiError> {
-            self.ins.lock().unwrap().push(x);
-            Ok(())
-        }
-        fn remove_inbound(&self, t: &str) -> Result<(), api::ApiError> {
-            self.ins.lock().unwrap().retain(|x| x.tag != t);
-            Ok(())
-        }
-        fn add_outbound(&self, x: api::Outbound) -> Result<(), api::ApiError> {
-            self.outs.lock().unwrap().push(x);
-            Ok(())
-        }
-        fn remove_outbound(&self, t: &str) -> Result<(), api::ApiError> {
-            self.outs.lock().unwrap().retain(|x| x.tag != t);
-            Ok(())
-        }
-        fn add_rule(&self, x: api::Rule, _: bool) -> Result<(), api::ApiError> {
-            self.rules.lock().unwrap().push(x);
-            Ok(())
-        }
-        fn remove_rule(&self, t: &str) -> Result<(), api::ApiError> {
-            self.rules.lock().unwrap().retain(|x| x.tag != t);
-            Ok(())
-        }
+
+    fn log_files(dir: &Path) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+            .expect("log dir")
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("runtime.jsonl"))
+            })
+            .collect();
+        paths.sort();
+        paths
     }
+
     fn setup() -> (Arc<Fake>, EngineController<Fake>, OutboundSpec) {
         let a = Arc::new(Fake::default());
         let c = EngineController::new(a.clone());
@@ -817,14 +927,17 @@ mod tests {
         };
         (a, c, s)
     }
-    fn b(id: &str, k: OutboundKey) -> RuntimeBinding {
+    fn binding(id: &str, k: OutboundKey, proxy_port: u16) -> RuntimeBinding {
         RuntimeBinding {
             runtime_id: id.into(),
             outbound_key: k,
             inbound_tag: format!("rt:{id}:in"),
             rule_tag: format!("rt:{id}:rule"),
-            proxy_port: 40000,
+            proxy_port,
         }
+    }
+    fn b(id: &str, k: OutboundKey) -> RuntimeBinding {
+        binding(id, k, 40000)
     }
     // PRD-FR-026
     // PRD-FR-067
@@ -878,6 +991,323 @@ mod tests {
         assert_eq!(controller.ref_count(&spec.key), 0);
     }
 
+    // VER-PROXY-003
+    /// 一个控制器（一个共享引擎）同时服务三个运行档案：每个档案有独立的入站、
+    /// 端口与规则；相同 key 的档案共享出站；释放只删自己的资源，出站按引用归零删除。
+    ///
+    /// 单引擎在这里体现为三个档案的全部资源都经同一个管理 API 创建；真实进程
+    /// 只有一个的断言在 `proxy_e2e` 里用 `MIEN_XRAY_BIN` 启动后数进程。
+    #[test]
+    fn one_engine_isolates_runtimes_and_shares_the_same_key_outbound() {
+        let (a, c, first) = setup();
+        let second = spec_for("credential-two");
+        assert_ne!(first.key, second.key);
+
+        c.acquire(binding("one", first.key.clone(), 41001), &first)
+            .unwrap();
+        c.acquire(binding("two", second.key.clone(), 41002), &second)
+            .unwrap();
+        c.acquire(binding("three", first.key.clone(), 41003), &first)
+            .unwrap();
+
+        // 单引擎：三个档案的资源都落在同一个管理 API 上，控制器只有一份状态。
+        assert_eq!(c.bindings().len(), 3);
+        assert_eq!(c.state(), EngineState::Running);
+
+        // 每个运行档案有独立的入站、端口与规则。
+        {
+            let inbounds = a.ins.lock().unwrap();
+            assert_eq!(inbounds.len(), 3, "one inbound per runtime");
+            let ports: Vec<u16> = ["one", "two", "three"]
+                .iter()
+                .map(|id| {
+                    inbounds
+                        .iter()
+                        .find(|inbound| inbound.tag == format!("rt:{id}:in"))
+                        .unwrap_or_else(|| panic!("{id}: inbound missing"))
+                        .port
+                })
+                .collect();
+            assert_eq!(ports, [41001, 41002, 41003], "ports must be independent");
+        }
+        {
+            let rules = a.rules.lock().unwrap();
+            assert_eq!(rules.len(), 3, "one rule per runtime");
+            for (id, key) in [
+                ("one", &first.key),
+                ("two", &second.key),
+                ("three", &first.key),
+            ] {
+                let rule = rules
+                    .iter()
+                    .find(|rule| rule.tag == format!("rt:{id}:rule"))
+                    .unwrap_or_else(|| panic!("{id}: rule missing"));
+                assert_eq!(rule.inbound_tag, format!("rt:{id}:in"));
+                assert_eq!(rule.outbound_tag, key.to_string());
+            }
+        }
+
+        // 相同 key 的档案共享一个出站；不同 key 不共享。
+        assert_eq!(a.outs.lock().unwrap().len(), 2, "one outbound per key");
+        assert_eq!(c.ref_count(&first.key), 2);
+        assert_eq!(c.ref_count(&second.key), 1);
+
+        // 停止：先释放自己的入站与规则，共享出站留到最后一个引用。
+        assert!(!c.release("one").unwrap(), "the shared outbound survives");
+        assert_eq!(c.ref_count(&first.key), 1);
+        assert!(
+            a.ins
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|inbound| inbound.tag != "rt:one:in"),
+            "the stopped runtime's inbound must be gone"
+        );
+        assert!(
+            a.rules
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|rule| rule.tag != "rt:one:rule"),
+            "the stopped runtime's rule must be gone"
+        );
+        assert!(
+            a.outs
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|outbound| outbound.tag == first.tag),
+            "the shared outbound stays while another runtime holds it"
+        );
+
+        assert!(
+            c.release("three").unwrap(),
+            "the last holder removes the shared outbound"
+        );
+        assert_eq!(c.ref_count(&first.key), 0);
+        assert!(
+            a.outs
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|outbound| outbound.tag != first.tag)
+        );
+        assert!(
+            a.outs
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|outbound| outbound.tag == second.tag),
+            "the other key's outbound must survive"
+        );
+
+        assert!(c.release("two").unwrap());
+        assert!(a.ins.lock().unwrap().is_empty());
+        assert!(a.rules.lock().unwrap().is_empty());
+        assert!(a.outs.lock().unwrap().is_empty());
+    }
+
+    /// A different credential set on the same node is a different stable key and
+    /// therefore a different Xray outbound (VER-PROXY-021).
+    #[test]
+    fn a_different_credential_set_never_shares_an_outbound() {
+        let a = Arc::new(Fake::default());
+        let c = EngineController::new(a.clone());
+        c.set_state(EngineState::Running);
+        let first = spec_for("credential-one");
+        let second = spec_for("credential-two");
+        assert_ne!(first.key, second.key, "credentials must change the key");
+
+        c.acquire(b("a", first.key.clone()), &first).unwrap();
+        c.acquire(b("b", first.key.clone()), &first).unwrap();
+        c.acquire(b("c", second.key.clone()), &second).unwrap();
+        assert_eq!(
+            c.ref_count(&first.key),
+            2,
+            "the shared key is counted twice"
+        );
+        assert_eq!(c.ref_count(&second.key), 1);
+        {
+            let outs = a.outs.lock().unwrap();
+            assert_eq!(outs.len(), 2, "one outbound per key: {outs:?}");
+            assert!(outs.iter().any(|outbound| outbound.tag == first.tag));
+            assert!(outs.iter().any(|outbound| outbound.tag == second.tag));
+        }
+
+        assert!(!c.release("a").unwrap(), "the shared outbound survives");
+        assert!(c.release("b").unwrap(), "the last holder removes it");
+        {
+            let outs = a.outs.lock().unwrap();
+            assert!(!outs.iter().any(|outbound| outbound.tag == first.tag));
+            assert!(
+                outs.iter().any(|outbound| outbound.tag == second.tag),
+                "the other credential's outbound must survive"
+            );
+        }
+        assert!(c.release("c").unwrap());
+        assert!(a.outs.lock().unwrap().is_empty());
+    }
+
+    /// The engine write lock covers the whole acquire/release sequence, not a
+    /// single API call: a last release racing a same-key start leaves either the
+    /// untouched shared outbound or a freshly created one, never a binding with
+    /// its outbound already deleted (VER-PROXY-021).
+    #[test]
+    fn a_last_release_racing_a_same_key_start_keeps_routing_on_a_live_outbound() {
+        use std::sync::Barrier;
+        for round in 0..64 {
+            let (a, c, s) = setup();
+            let c = Arc::new(c);
+            c.acquire(b("old", s.key.clone()), &s).unwrap();
+
+            let barrier = Arc::new(Barrier::new(2));
+            let (release_controller, release_barrier) = (c.clone(), barrier.clone());
+            let release = std::thread::spawn(move || {
+                release_barrier.wait();
+                release_controller.release("old").expect("release")
+            });
+            let (start_controller, start_spec, start_barrier) = (c.clone(), s.clone(), barrier);
+            let start = std::thread::spawn(move || {
+                start_barrier.wait();
+                start_controller
+                    .acquire(b("new", start_spec.key.clone()), &start_spec)
+                    .expect("start")
+            });
+            release.join().expect("release thread");
+            start.join().expect("start thread");
+
+            let binding = c
+                .binding("new")
+                .unwrap_or_else(|| panic!("round {round}: the new binding was cleared"));
+            assert_eq!(c.ref_count(&s.key), 1, "round {round}: one live holder");
+            assert!(c.binding("old").is_none());
+            let outs = a.outs.lock().unwrap();
+            assert!(
+                outs.iter().any(|outbound| outbound.tag == s.tag),
+                "round {round}: the new binding's outbound is missing"
+            );
+            assert_eq!(outs.len(), 1, "round {round}: duplicate outbounds");
+            let rules = a.rules.lock().unwrap();
+            let new_rule = rules
+                .iter()
+                .find(|rule| rule.tag == binding.rule_tag)
+                .unwrap_or_else(|| panic!("round {round}: the new rule is missing"));
+            assert_eq!(new_rule.outbound_tag, s.tag);
+            assert!(
+                outs.iter()
+                    .any(|outbound| outbound.tag == new_rule.outbound_tag),
+                "round {round}: a route points at a missing outbound"
+            );
+            assert!(
+                rules.iter().all(|rule| rule.tag != "rt:old:rule"),
+                "round {round}: the old route survived its owner"
+            );
+            let ins = a.ins.lock().unwrap();
+            assert!(
+                ins.iter().any(|inbound| inbound.tag == binding.inbound_tag),
+                "round {round}: the new inbound is missing"
+            );
+        }
+    }
+
+    // VER-PROXY-022
+    /// 引擎失败关闭后不再接受新绑定，但已持有的绑定必须留给重建重放。
+    #[test]
+    fn a_failed_engine_refuses_new_bindings_and_keeps_the_live_ones() {
+        let (_, c, s) = setup();
+        c.acquire(b("live", s.key.clone()), &s).unwrap();
+        c.fail_closed();
+        let other = spec_for("credential-two");
+        let error = c
+            .acquire(b("new", other.key.clone()), &other)
+            .expect_err("a failed engine must fail closed");
+        assert_eq!(error.code(), ErrorCode::ProxyEngineNotReady);
+        assert_eq!(c.state(), EngineState::Failed);
+        assert_eq!(c.ref_count(&s.key), 1, "live holders keep their reference");
+        assert!(c.binding("live").is_some());
+        assert!(c.binding("new").is_none());
+    }
+
+    // VER-PROXY-024
+    /// 规则只追加、不重排；删除只按目标 `ruleTag` 命中且可重复调用。
+    #[test]
+    fn rules_are_appended_without_reordering_and_only_the_target_tag_is_removed() {
+        let (a, c, s) = setup();
+        c.acquire(b("a", s.key.clone()), &s).unwrap();
+        c.acquire(b("b", s.key.clone()), &s).unwrap();
+        {
+            let appends = a.rule_appends.lock().unwrap();
+            assert_eq!(appends.len(), 2);
+            assert!(
+                appends.iter().all(|append| *append),
+                "every AddRule must use shouldAppend=true: {appends:?}"
+            );
+        }
+        {
+            let rules = a.rules.lock().unwrap();
+            let tags: Vec<&str> = rules.iter().map(|rule| rule.tag.as_str()).collect();
+            assert_eq!(
+                tags,
+                ["rt:a:rule", "rt:b:rule"],
+                "adding b must not clear or reorder a"
+            );
+            assert_eq!(c.binding("a").unwrap().rule_tag, rules[0].tag);
+            assert_eq!(rules[0].outbound_tag, s.tag);
+        }
+
+        c.release("a").unwrap();
+        {
+            let rules = a.rules.lock().unwrap();
+            assert_eq!(
+                rules
+                    .iter()
+                    .map(|rule| rule.tag.as_str())
+                    .collect::<Vec<_>>(),
+                ["rt:b:rule"],
+                "removing a must leave b's rule untouched"
+            );
+        }
+        assert!(!c.release("a").unwrap(), "a second remove is a no-op");
+        assert!(
+            a.rules
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|rule| rule.tag == "rt:b:rule"),
+            "an idempotent remove must not touch another tag"
+        );
+        c.release("b").unwrap();
+        assert!(a.rules.lock().unwrap().is_empty());
+        assert_eq!(
+            a.rule_appends.lock().unwrap().len(),
+            2,
+            "release must never re-add a rule"
+        );
+    }
+
+    /// One `OutboundSpec` per credential set, same node and transport.
+    fn spec_for(credential: &str) -> OutboundSpec {
+        use crate::proxy::keys::{
+            Credentials, MuxSettings, ProxyConfig, ProxyProtocol, TlsSettings, Transport,
+            build_outbound,
+        };
+        let config = ProxyConfig {
+            protocol: ProxyProtocol::Vless,
+            server: "node.example".into(),
+            port: 443,
+            transport: Transport::Tcp,
+            tls: TlsSettings::default(),
+            mux: MuxSettings::default(),
+            options: std::collections::BTreeMap::new(),
+            credentials: Credentials {
+                values: [("id".to_owned(), credential.to_owned())]
+                    .into_iter()
+                    .collect(),
+            },
+        };
+        build_outbound(&config, b"engine-test-master").expect("spec")
+    }
+
     fn futures_lite_block_on<F: Future>(future: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -907,6 +1337,174 @@ mod tests {
         assert!(c.release("a").unwrap());
         assert!(!c.release("a").unwrap())
     }
+
+    // PRD-FR-030
+    /// `RECENT_LOG_LINES` 是硬上限：超出后最旧的先丢，缓冲不随运行时长增长。
+    #[test]
+    fn the_engine_log_buffer_keeps_only_the_most_recent_lines() {
+        let dir = engine_log_dir("ring");
+        let logs = engine_logs(&dir).expect("logs");
+        let buffer = Mutex::new(VecDeque::new());
+        for index in 0..RECENT_LOG_LINES + 5 {
+            push_engine_log(&buffer, &logs, "stderr", format!("line {index}"));
+        }
+        let lines = buffer.lock().unwrap();
+        assert_eq!(lines.len(), RECENT_LOG_LINES);
+        assert_eq!(lines.front().unwrap(), "line 5", "the oldest five are gone");
+        assert_eq!(
+            lines.back().unwrap(),
+            &format!("line {}", RECENT_LOG_LINES + 4)
+        );
+        drop(lines);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // PRD-FR-030
+    /// 引擎输出里的目标 URL、授权头与分享链接查询在落盘与入环前都被脱敏。
+    #[test]
+    fn engine_output_is_redacted_in_the_buffer_and_on_disk() {
+        let dir = engine_log_dir("redacted");
+        let logs = engine_logs(&dir).expect("logs");
+        let buffer = Mutex::new(VecDeque::new());
+        let bearer = "eyJhbGciOiJIUzI1NiJ9.engine-bearer-secret";
+        let share_token = "share-token-9f3c";
+        for index in 0..3 {
+            push_engine_log(
+                &buffer,
+                &logs,
+                "stderr",
+                format!(
+                    "line {index}: dial https://alice:hunter2@api.invalid/ws failed: \
+                     share=vless://node.invalid:443?type=ws&token={share_token} \
+                     authorization={bearer}"
+                ),
+            );
+        }
+        let stored = buffer.lock().unwrap();
+        assert_eq!(stored.len(), 3, "the ring buffer keeps every line");
+        let file = std::fs::read_to_string(dir.join("runtime.jsonl")).expect("engine log file");
+        let mut written = 0;
+        for line in file.lines() {
+            let entry: Value = serde_json::from_str(line).expect("JSON Lines");
+            assert_eq!(entry["stream"], "stderr");
+            let text = entry["line"].as_str().expect("line").to_owned();
+            for secret in ["alice", "hunter2", "api.invalid", share_token, bearer] {
+                assert!(!text.contains(secret), "{secret} survived: {text}");
+            }
+            assert!(text.contains("[redacted-url]"), "{text}");
+            assert!(text.contains("token=[redacted]"), "{text}");
+            assert!(
+                stored.iter().any(|ring| ring == &text),
+                "the buffer holds the same redacted line: {text}"
+            );
+            written += 1;
+        }
+        assert_eq!(written, 3, "every engine line reaches the file");
+        drop(stored);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // PRD-FR-030
+    /// 磁盘轮转复用 `RuntimeLogs`：文件数不超过 `rotate_keep + 1`，每个文件
+    /// 最多比上限多出最后追加的那一行。
+    #[test]
+    fn engine_log_rotation_is_bounded() {
+        let dir = engine_log_dir("rotation");
+        let cap = 400;
+        let keep = 2;
+        let logs = RuntimeLogs::with_rotation(&dir, 1024, 64 * 1024, cap, keep).expect("logs");
+        let buffer = Mutex::new(VecDeque::new());
+        let line = "x".repeat(40);
+        for _ in 0..40 {
+            push_engine_log(&buffer, &logs, "stdout", line.clone());
+        }
+        let files = log_files(&dir);
+        assert_eq!(files.len(), keep + 1, "rotate_keep + 1 files: {files:?}");
+        assert!(dir.join("runtime.jsonl.1").is_file(), "rotation happened");
+        let mut longest = 0;
+        for path in &files {
+            for line in std::fs::read_to_string(path).expect("log file").lines() {
+                longest = longest.max(line.len() as u64);
+            }
+        }
+        for path in &files {
+            let len = std::fs::metadata(path).expect("metadata").len();
+            assert!(
+                len <= cap + longest,
+                "{} exceeds the cap by more than one line: {len}",
+                path.display()
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// SPEC REQ-PROXY-019 的磁盘上限：单文件 10 MB、最多 5 个文件；改常量必须
+    /// 同时改 SPEC 与这里的断言。
+    #[test]
+    fn engine_log_rotation_matches_the_spec_limits() {
+        assert_eq!(ENGINE_LOG_ROTATE_BYTES, 10 * 1024 * 1024);
+        assert_eq!(ENGINE_LOG_ROTATE_KEEP, 5);
+    }
+
+    // VER-RUNTIME-011
+    /// 释放一个运行时只按它自己的 `ruleTag`/入站 tag 删除资源；共享引擎与
+    /// 另一个档案的绑定保持不变。整表清空会让同引擎的其他档案断网。
+    #[test]
+    fn releasing_one_runtime_keeps_the_shared_engine_and_the_other_binding() {
+        let (a, c, s) = setup();
+        c.acquire(b("a", s.key.clone()), &s).unwrap();
+        c.acquire(b("b", s.key.clone()), &s).unwrap();
+
+        assert!(
+            !c.release("a").unwrap(),
+            "the outbound is still referenced by b"
+        );
+
+        assert_eq!(
+            c.state(),
+            EngineState::Running,
+            "a single teardown must not stop the shared engine"
+        );
+        assert_eq!(c.ref_count(&s.key), 1);
+        assert!(c.binding("a").is_none());
+        assert!(c.binding("b").is_some());
+        let rules = a.rules.lock().unwrap();
+        assert!(rules.iter().all(|rule| rule.tag != "rt:a:rule"));
+        assert!(rules.iter().any(|rule| rule.tag == "rt:b:rule"));
+        let inbounds = a.ins.lock().unwrap();
+        assert!(inbounds.iter().all(|inbound| inbound.tag != "rt:a:in"));
+        assert!(inbounds.iter().any(|inbound| inbound.tag == "rt:b:in"));
+        assert_eq!(
+            a.outs.lock().unwrap().len(),
+            1,
+            "the shared outbound stays while another runtime holds it"
+        );
+    }
+
+    // VER-RUNTIME-011 / REQ-PROXY-024
+    /// 删除必须用绑定里快照下来的 tag，而不是按运行时 id 重算或清空整张表。
+    #[test]
+    fn release_removes_the_snapshot_tags_only() {
+        let (a, c, s) = setup();
+        let mut first = b("a", s.key.clone());
+        first.inbound_tag = "rt:a:custom-in".into();
+        first.rule_tag = "rt:a:custom-rule".into();
+        c.acquire(first, &s).unwrap();
+        c.acquire(b("b", s.key.clone()), &s).unwrap();
+
+        assert!(!c.release("a").unwrap());
+
+        let rules = a.rules.lock().unwrap();
+        assert!(rules.iter().all(|rule| rule.tag != "rt:a:custom-rule"));
+        assert!(rules.iter().any(|rule| rule.tag == "rt:b:rule"));
+        let inbounds = a.ins.lock().unwrap();
+        assert!(
+            inbounds
+                .iter()
+                .all(|inbound| inbound.tag != "rt:a:custom-in")
+        );
+        assert!(inbounds.iter().any(|inbound| inbound.tag == "rt:b:in"));
+    }
     // PRD-FR-062
     /// `ENGINE-006`：凭据只在配置文件里，argv 只有 `run` 和配置路径。
     ///
@@ -923,5 +1521,116 @@ mod tests {
             assert!(!arg.contains("user"));
             assert!(!arg.contains("auth"));
         }
+    }
+
+    // VER-PROXY-023
+    /// 控制面崩溃时检查的 `chk:*` 资源留在引擎里；接管必须删掉它们，并保留
+    /// 运行档案自己的 `rt:*` 资源。规则先于入站、入站先于出站删除，重复接管
+    /// 是空操作。
+    #[test]
+    fn take_over_clears_check_orphans_and_keeps_runtime_resources() {
+        let (a, c, s) = setup();
+        c.acquire(b("live", s.key.clone()), &s).unwrap();
+        // 上一次检查留下的三项资源，外加第二个检查的规则。
+        for id in ["c1", "c2"] {
+            a.ins.lock().unwrap().push(api::Inbound {
+                tag: format!("chk:{id}:in"),
+                listen: "127.0.0.1".into(),
+                port: 40100,
+                protocol: "http".into(),
+                settings: Value::Null,
+            });
+            a.outs.lock().unwrap().push(api::Outbound {
+                tag: format!("chk:{id}:out"),
+                protocol: "vless".into(),
+                mux: Default::default(),
+                transport: super::super::keys::Transport::Tcp,
+                settings: Value::Null,
+                stream_settings: Value::Null,
+            });
+            a.rules.lock().unwrap().push(api::Rule {
+                tag: format!("chk:{id}:rule"),
+                inbound_tag: format!("chk:{id}:in"),
+                outbound_tag: format!("chk:{id}:out"),
+            });
+        }
+
+        let report = c.take_over().expect("takeover");
+        assert_eq!(report.checks_removed, 6, "two checks, three resources each");
+        assert_eq!(
+            report.bindings_repaired, 1,
+            "the live binding is re-ensured"
+        );
+        assert!(
+            a.ins
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|x| !x.tag.starts_with("chk:")),
+            "a leftover check inbound survived"
+        );
+        assert!(
+            a.outs
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|x| !x.tag.starts_with("chk:")),
+            "a leftover check outbound survived"
+        );
+        assert!(
+            a.rules
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|x| !x.tag.starts_with("chk:")),
+            "a leftover check rule survived"
+        );
+        let inbounds = a.ins.lock().unwrap();
+        assert!(inbounds.iter().any(|x| x.tag == "rt:live:in"));
+        let rules = a.rules.lock().unwrap();
+        assert!(rules.iter().any(|x| x.tag == "rt:live:rule"));
+        drop((inbounds, rules));
+        assert_eq!(a.outs.lock().unwrap().len(), 1, "one runtime outbound");
+        assert_eq!(c.ref_count(&s.key), 1, "the runtime reference survives");
+
+        // 第二次接管没有孤儿可删，也不重复创建运行档案资源。
+        let again = c.take_over().expect("second takeover");
+        assert_eq!(again.checks_removed, 0);
+        assert_eq!(again.bindings_repaired, 1);
+        assert_eq!(a.ins.lock().unwrap().len(), 1);
+        assert_eq!(a.rules.lock().unwrap().len(), 1);
+        assert_eq!(a.outs.lock().unwrap().len(), 1);
+    }
+
+    // VER-PROXY-023
+    /// 活内核/活引擎下资源缺项：接管按原 tag 与原端口重建出站、入站和规则，
+    /// 引用计数不变，也不产生重复出站。
+    #[test]
+    fn take_over_repairs_a_missing_runtime_resource() {
+        let (a, c, s) = setup();
+        c.acquire(b("live", s.key.clone()), &s).unwrap();
+        a.ins.lock().unwrap().clear();
+        a.outs.lock().unwrap().clear();
+        a.rules.lock().unwrap().clear();
+
+        let report = c.take_over().expect("takeover");
+        assert_eq!(report.checks_removed, 0);
+        assert_eq!(report.bindings_repaired, 1);
+        let inbounds = a.ins.lock().unwrap();
+        assert_eq!(inbounds.len(), 1, "exactly one inbound is restored");
+        assert_eq!(inbounds[0].tag, "rt:live:in");
+        assert_eq!(inbounds[0].listen, "127.0.0.1");
+        assert_eq!(inbounds[0].port, 40000, "the original port is reused");
+        drop(inbounds);
+        let rules = a.rules.lock().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].tag, "rt:live:rule");
+        drop(rules);
+        let outs = a.outs.lock().unwrap();
+        assert_eq!(outs.len(), 1, "no duplicate outbound");
+        assert_eq!(outs[0].tag, s.tag);
+        drop(outs);
+        assert_eq!(c.ref_count(&s.key), 1);
+        assert_eq!(c.binding("live").expect("binding").proxy_port, 40000);
     }
 }

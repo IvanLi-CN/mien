@@ -30,12 +30,12 @@ use futures_util::{SinkExt, StreamExt};
 use mien_core::fingerprint::capability::NetworkDohMode;
 use mien_core::fingerprint::spec::{FingerprintSpec, Platform};
 use mien_core::fingerprint::{
-    CapabilityManifest, Enforcement, build_launch_argv_for_mode, load_pinned_manifest,
+    CapabilityManifest, Enforcement, NetworkScope, build_launch_argv_for_mode, load_pinned_manifest,
 };
 use mien_core::network::{
-    ClassifiedQuery, DnsVerdict, QuerySource, WebRtcVerdict, classify_dns_observation,
-    doh_observation_from_netlog, doh_state, host_resolutions_from_netlog, ipv6_reachable,
-    reconcile, webrtc_candidates,
+    ClassifiedQuery, DnsVerdict, QuerySource, Reconciliation, WebRtcVerdict,
+    classify_dns_observation, doh_observation_from_netlog, doh_state, host_resolutions_from_netlog,
+    ipv6_reachable, reconcile, webrtc_candidates,
 };
 use mien_core::runtime::probe::wait_for_cdp;
 use mien_core::runtime::supervisor::LAUNCHER_FLAGS;
@@ -631,6 +631,7 @@ impl KernelSession {
             &manifest,
             &profile_dir,
             mien_core::domain::profile::ProfileMode::Headful,
+            NetworkScope::Direct,
         )
         .expect("launch plan");
         let mut args = plan.argv.clone();
@@ -1053,7 +1054,7 @@ async fn network_canary_measures_dns_webrtc_ipv6_and_doh() {
     let doh_status = reconcile(claim_doh, doh_verdict.evidence_for_disabled());
     let ipv6_status = reconcile(Enforcement::Declared, ipv6.evidence_for_block());
     let webrtc_status = reconcile(
-        Enforcement::Unverified,
+        Enforcement::Declared,
         webrtc.evidence_for_disable_non_proxied_udp(),
     );
     println!(
@@ -1081,14 +1082,14 @@ async fn network_canary_measures_dns_webrtc_ipv6_and_doh() {
     if webrtc == WebRtcVerdict::Inconclusive {
         assert_ne!(
             webrtc_status,
-            Enforcement::Declared,
+            Reconciliation::Declared,
             "an empty gatherer can never declare non-proxied UDP blocked"
         );
     }
     if ipv6 == mien_core::network::Ipv6Verdict::Reachable {
         assert_ne!(
             ipv6_status,
-            Enforcement::Declared,
+            Reconciliation::Declared,
             "observed IPv6 egress contradicts ipv6_mode=block"
         );
     }

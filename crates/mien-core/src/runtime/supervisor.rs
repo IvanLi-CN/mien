@@ -30,6 +30,7 @@ use super::{
         self, process_alive, process_belongs_to, process_group_alive, process_group_has_live,
         signal_process_group,
     },
+    sandbox::{self, SandboxAdmission, SandboxGate},
     state::{self, Isolation, RuntimeState},
 };
 
@@ -150,22 +151,12 @@ const MONITOR_INTERVAL: Duration = Duration::from_millis(50);
 /// A run this long clears the crash ladder; anything shorter keeps counting.
 const STABLE_RUN: Duration = Duration::from_secs(30);
 
-/// Whether the manifest itself says the artifact cannot sandbox.
-///
-/// Only `none` qualifies. A real kernel manifest never declares it (linux is
-/// `namespace`, macOS `seatbelt`, Windows `win32-restricted-token`), so a kernel
-/// that promises a mechanism still gets that mechanism verified; an empty or
-/// unknown kind is not a licence either.
-fn declares_no_sandbox(sandbox_kind: &str) -> bool {
-    sandbox_kind == "none"
-}
-
 fn spawn_failed(message: &str) -> CoreError {
     CoreError::validation(ErrorCode::RuntimeSpawnFailed, message)
 }
 
 /// 崩溃重启策略。默认关闭（SPEC REQ-RUNTIME-010：默认不自动重启）；启用时严格按
-/// `1s,2s,4s,8s` 四次上限，耗尽后进入 `failed`，不会无限重启。
+/// `1s,2s,4s` 三次上限，耗尽后进入 `failed`，不会无限重启。
 #[derive(Debug, Clone)]
 pub struct RestartPolicy {
     pub delays: Vec<Duration>,
@@ -183,7 +174,7 @@ impl RestartPolicy {
         }
     }
 
-    /// 文档化的有界阶梯：`1s, 2s, 4s, 8s`，最多四次。
+    /// 文档化的有界阶梯：`1s, 2s, 4s`，最多三次。
     #[must_use]
     pub fn bounded() -> Self {
         Self {
@@ -220,6 +211,8 @@ pub struct RuntimeOptions {
     pub binary: PathBuf,
     pub binary_sha256: String,
     pub manifest_sandbox_kind: String,
+    /// 沙箱门禁：桌面端没有无沙箱例外，服务端由 `ALLOW_UNSANDBOXED` 与包含性探针决定。
+    pub sandbox: SandboxGate,
     pub mode: ProfileMode,
     /// Kernel manifest `headless_chrome_ua_patch`; the only evidence `pseudo_headful` accepts.
     pub headless_chrome_ua_patch: bool,
@@ -229,6 +222,10 @@ pub struct RuntimeOptions {
     pub direct: bool,
     pub proxy_ready: bool,
     pub proxy_port: Option<u16>,
+    /// Write and verify `dns_over_https.mode=off` in the profile before spawn.
+    pub doh_disabled: bool,
+    /// Write and verify `webrtc.ip_handling_policy` in the profile before spawn.
+    pub disable_non_proxied_udp: bool,
     pub stop_timeout: Duration,
     /// 崩溃后的重启策略；默认关闭，显式启用才重启。
     pub restart: RestartPolicy,
@@ -259,6 +256,7 @@ impl RuntimeOptions {
             binary: binary.into(),
             binary_sha256: binary_sha256.into(),
             manifest_sandbox_kind: "seatbelt".into(),
+            sandbox: SandboxGate::desktop(),
             mode: ProfileMode::Headful,
             headless_chrome_ua_patch: false,
             automation_api: false,
@@ -267,6 +265,8 @@ impl RuntimeOptions {
             direct: false,
             proxy_ready: true,
             proxy_port: None,
+            doh_disabled: false,
+            disable_non_proxied_udp: false,
             stop_timeout: DEFAULT_STOP_TIMEOUT,
             restart: RestartPolicy::none(),
         }
@@ -320,9 +320,14 @@ pub struct RuntimeSnapshot {
     pub proxy_port: Option<u16>,
     pub exit_code: Option<i32>,
     pub error_code: Option<String>,
-    /// 启动探针在真实命令行里没找到的网络控制参数（PRD-FR-023）。
-    /// 非空时必须作为明确限制披露，不能宣称已保护。
-    pub missing_network_controls: Vec<String>,
+}
+
+/// How a supervised process group came to rest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StopOutcome {
+    /// `SIGKILL` was sent to the whole group after the graceful deadline.
+    /// Callers must record this; a silent forced kill hides why the kernel died.
+    pub forced: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -341,10 +346,6 @@ struct RuntimeMetadata {
     pgid: i32,
     cdp_port: Option<u16>,
     state: RuntimeState,
-    /// 探针在真实命令行里没找到的网络控制参数；启动时写入。
-    /// `serde(default)` 让旧记录仍能反序列化。
-    #[serde(default)]
-    missing_network_controls: Vec<String>,
 }
 
 pub(crate) struct RuntimeRecord {
@@ -353,6 +354,9 @@ pub(crate) struct RuntimeRecord {
     state: Mutex<RecordState>,
     child: Mutex<Option<Child>>,
     stop_requested: Mutex<bool>,
+    /// Set by the engine-failure teardown: the process exit that follows is not a
+    /// user stop, so the monitor must settle `failed`, never `stopped`.
+    engine_failure: Mutex<bool>,
     /// Bounded crash ladder; empty means no auto restart.
     backoff: Mutex<Backoff>,
     /// Concurrency slot, held from admission until a terminal state.
@@ -379,7 +383,6 @@ struct RecordState {
     cdp_port: Option<u16>,
     exit_code: Option<i32>,
     error_code: Option<String>,
-    missing_network_controls: Vec<String>,
 }
 
 impl RuntimeRecord {
@@ -405,10 +408,10 @@ impl RuntimeRecord {
                 cdp_port: None,
                 exit_code: None,
                 error_code: None,
-                missing_network_controls: Vec::new(),
             }),
             child: Mutex::new(None),
             stop_requested: Mutex::new(false),
+            engine_failure: Mutex::new(false),
             backoff: Mutex::new(backoff),
             permit: Mutex::new(None),
             mode_args,
@@ -506,7 +509,6 @@ impl RuntimeRecord {
             proxy_port: self.options.proxy_port,
             exit_code: state.exit_code,
             error_code: state.error_code,
-            missing_network_controls: state.missing_network_controls,
         }
     }
 
@@ -529,7 +531,6 @@ impl RuntimeRecord {
             pgid,
             cdp_port: snapshot.cdp_port,
             state: snapshot.state,
-            missing_network_controls: snapshot.missing_network_controls,
         };
         if let Ok(bytes) = serde_json::to_vec_pretty(&metadata) {
             let _ = std::fs::write(self.options.data_dir.join("runtime.json"), bytes);
@@ -548,14 +549,6 @@ impl RuntimeRecord {
 
     fn set_isolation(&self, isolation: Isolation) {
         self.state.lock().expect("runtime state lock").isolation = isolation;
-    }
-
-    /// 记录启动探针的结论；非空时调用方必须把它作为明确限制披露。
-    fn set_missing_network_controls(&self, missing: Vec<String>) {
-        self.state
-            .lock()
-            .expect("runtime state lock")
-            .missing_network_controls = missing;
     }
 
     fn set_cdp_port(&self, port: u16) {
@@ -605,6 +598,40 @@ impl RuntimeRecord {
 
     fn stop_requested(&self) -> bool {
         *self.stop_requested.lock().expect("stop lock")
+    }
+
+    /// Marks that the shared engine rebuild window is exhausted. The monitor
+    /// settles the kernel `failed` even though the kill looks like a user stop.
+    pub(crate) fn mark_engine_failure(&self) {
+        *self.engine_failure.lock().expect("engine failure lock") = true;
+    }
+
+    fn engine_failure_requested(&self) -> bool {
+        *self.engine_failure.lock().expect("engine failure lock")
+    }
+
+    /// Settles an engine-failure teardown as `failed`; `false` when no engine
+    /// failure was requested and the caller keeps its normal settlement.
+    fn settle_engine_failure(&self) -> bool {
+        if !self.engine_failure_requested() {
+            return false;
+        }
+        // An exit observed before the teardown reached `stopping` must still
+        // settle through it: `running -> failed` is not a valid transition and
+        // silently dropping it would leave a phantom `running` row.
+        if matches!(
+            self.persistable_state(),
+            RuntimeState::Starting | RuntimeState::Running | RuntimeState::Crashed
+        ) {
+            let _ = self.transition(RuntimeState::Stopping, None, None);
+        }
+        let _ = self.transition(
+            RuntimeState::Failed,
+            Some(ErrorCode::ProxyEngineCrashed.as_str().to_owned()),
+            Some("shared proxy engine rebuild window exhausted".into()),
+        );
+        self.release_permit();
+        true
     }
 
     fn shutting_down(&self) -> bool {
@@ -665,11 +692,18 @@ impl RuntimeRecord {
     /// Spawn the kernel once more without touching the state machine.
     async fn respawn_once(&self) -> Result<(), CoreError> {
         *self.stop_requested.lock().expect("stop lock") = false;
-        self.start_inner().await
+        // 重启同样要先拿到沙箱结论：上一次启动成功不代表这次宿主仍可确认。
+        let admission = sandbox::admit(
+            &self.options.manifest_sandbox_kind,
+            &self.options.sandbox,
+            &self.options.runtime_id,
+        )?;
+        self.start_inner(&admission).await
     }
 
-    pub(crate) async fn stop_process(&self, timeout: Duration) -> Result<(), CoreError> {
+    pub(crate) async fn stop_process(&self, timeout: Duration) -> Result<StopOutcome, CoreError> {
         let pgid = self.state.lock().expect("runtime state lock").pgid;
+        let mut forced = false;
         if let Some(pgid) = pgid {
             signal_process_group(pgid, false);
         }
@@ -693,6 +727,7 @@ impl RuntimeRecord {
                 break;
             }
             if tokio::time::Instant::now() >= deadline {
+                forced = true;
                 if let Some(pgid) = pgid {
                     signal_process_group(pgid, true);
                 }
@@ -719,10 +754,15 @@ impl RuntimeRecord {
         }
         self.child.lock().expect("child lock").take();
         self.clear_process();
-        Ok(())
+        Ok(StopOutcome { forced })
     }
 
-    async fn start_inner(&self) -> Result<(), CoreError> {
+    /// Spawn the kernel under an already-reached sandbox verdict.
+    ///
+    /// The verdict is an argument, not a re-derivation: SPEC REQ-RUNTIME-014
+    /// requires it before any proxy resource exists, and the proxy inbound port
+    /// is part of the kernel's argv. `unknown` never reaches this point.
+    async fn start_inner(&self, admission: &SandboxAdmission) -> Result<(), CoreError> {
         let options = &self.options;
         if !options.direct && !options.proxy_ready {
             return Err(CoreError::validation(
@@ -730,25 +770,13 @@ impl RuntimeRecord {
                 "shared proxy engine is not ready",
             ));
         }
-        // `sandbox_kind: none` is the manifest's own statement that this artifact
-        // cannot sandbox (`docs/contracts/kernel-manifest.schema.json`). Requiring
-        // seatbelt or a namespace tree from such a kernel would reject it on every
-        // host, so it is reported as `unsandboxed` up front instead. Every other
-        // kind stays fail-closed: the platform-specific check below must confirm
-        // the mechanism the manifest promises, and an unknown kind is not a licence.
-        let declared_unsandboxed = declares_no_sandbox(&options.manifest_sandbox_kind);
-        #[cfg(target_os = "linux")]
-        let isolation = if declared_unsandboxed {
-            Isolation::Unsandboxed
-        } else {
-            Isolation::Unknown
-        };
-        #[cfg(not(target_os = "linux"))]
-        let isolation = if declared_unsandboxed {
-            Isolation::Unsandboxed
-        } else {
-            probe::probe_macos_sandbox(&options.manifest_sandbox_kind)?
-        };
+        let isolation = admission.isolation();
+        if matches!(isolation, Isolation::Unknown) {
+            return Err(CoreError::validation(
+                ErrorCode::SandboxUnavailable,
+                "the runtime has no sandbox verdict",
+            ));
+        }
         probe::verify_kernel(&options.binary, &options.binary_sha256)?;
         std::fs::create_dir_all(options.data_dir.join("chrome"))
             .map_err(|_| spawn_failed("kernel process could not be created"))?;
@@ -759,6 +787,16 @@ impl RuntimeRecord {
         crate::storage::sqlite::restrict_downloads_dir(&downloads)
             .map_err(|_| spawn_failed("kernel process could not be created"))?;
         self.set_isolation(isolation);
+
+        // REQ-FP-017: Chromium 148 has no DoH or IPv6 argv switch. DoH and
+        // non-proxied UDP are profile preferences; write and verify them before
+        // the network service can start, and refuse rather than claim a control
+        // that is not observable.
+        probe::enforce_network_prefs(
+            &options.data_dir.join("chrome"),
+            options.doh_disabled,
+            options.disable_non_proxied_udp,
+        )?;
 
         let mut command = Command::new(&options.binary);
         let args = launcher_args(options, self.mode_args.headless);
@@ -802,24 +840,22 @@ impl RuntimeRecord {
                 return Err(spawn_failed("kernel process could not be created"));
             }
         }
-        // PRD-FR-023：启动探针验证网络控制真的生效。缺失的参数不是启动失败——
-        // 参数可能在进程启动后被忽略——但它必须作为明确限制披露，不能宣称已保护。
-        let missing_network = probe::probe_network_controls(pid, &options.launch_args);
-        if !missing_network.is_empty() {
-            tracing::warn!(
-                pid,
-                missing = ?missing_network,
-                "network controls missing from the kernel command line"
-            );
+        // PRD-FR-023 / REQ-FP-017: the start probe must see the network-control
+        // arguments in the running process. A missing argument or an unreadable
+        // command line is a refusal, not a disclosure: an unenforced control may
+        // never be recorded as a declared limitation and launched anyway.
+        if let Err(error) =
+            require_network_probe(probe::probe_network_controls(pid, &options.launch_args))
+        {
+            let _ = self.stop_process(Duration::from_secs(2)).await;
+            return Err(error);
         }
-        self.set_missing_network_controls(missing_network);
         #[cfg(target_os = "linux")]
         {
-            // The declared-`none` case already skipped the check above; everything
-            // else must show a sandboxed tree here or the launch is refused.
-            if declared_unsandboxed {
-                self.set_isolation(Isolation::Unsandboxed);
-            } else {
+            // An admitted `enforced` verdict is the host-level promise; the
+            // running tree is the confirmation. A tree that does not show the
+            // sandbox is a refusal, never a downgrade to `unsandboxed`.
+            if matches!(isolation, Isolation::Enforced) {
                 match probe::require_linux_isolation(pid).await {
                     Ok(isolation) => self.set_isolation(isolation),
                     Err(error) => {
@@ -830,6 +866,24 @@ impl RuntimeRecord {
             }
         }
         Ok(())
+    }
+}
+
+/// Turn a start probe into a refusal when any required control is not visible.
+fn require_network_probe(outcome: probe::NetworkProbe) -> Result<(), CoreError> {
+    match outcome {
+        probe::NetworkProbe::Verified => Ok(()),
+        probe::NetworkProbe::Missing(missing) => Err(CoreError::validation(
+            ErrorCode::KernelUnsupported,
+            format!(
+                "network controls are missing from the running kernel: {}",
+                missing.join(", ")
+            ),
+        )),
+        probe::NetworkProbe::Unreadable => Err(CoreError::validation(
+            ErrorCode::KernelUnsupported,
+            "the running kernel's network controls could not be verified",
+        )),
     }
 }
 
@@ -935,7 +989,17 @@ impl RuntimeSupervisor {
         if self.is_shutting_down() {
             return Err(CoreError::RuntimeConflict);
         }
+        // REQ-RUNTIME-014：沙箱结论先于运行时记录、准入槽位、代理资源与子进程。
+        // 在 `StartProfile` 之后仍然再判一次，是为了让绕过启动用例的调用方同样
+        // 拿不到内核：没有结论就没有 spawn。
+        // 模式与清单能力是输入错误，先于环境结论：沙箱未确认时也不能把
+        // `RUNTIME_MODE_UNSUPPORTED` 遮蔽成 `SANDBOX_UNAVAILABLE`。
         let mode_args = ModeArgs::resolve(options.mode, options.headless_chrome_ua_patch)?;
+        let admission = sandbox::admit(
+            &options.manifest_sandbox_kind,
+            &options.sandbox,
+            &options.runtime_id,
+        )?;
         let runtime_id = options.runtime_id.clone();
         let record = Arc::new(RuntimeRecord::new(
             options,
@@ -955,7 +1019,7 @@ impl RuntimeSupervisor {
             records.insert(record.options.runtime_id.clone(), record.clone());
         }
         record.transition(RuntimeState::Starting, None, None)?;
-        match record.start_inner().await {
+        match record.start_inner(&admission).await {
             Ok(()) => {
                 *record.started_at.lock().expect("started_at lock") = Some(Instant::now());
                 record.transition(RuntimeState::Running, None, None)?;
@@ -981,6 +1045,23 @@ impl RuntimeSupervisor {
     }
 
     pub async fn stop(&self, runtime_id: &str) -> Result<RuntimeSnapshot, CoreError> {
+        self.stop_with_outcome(runtime_id)
+            .await
+            .map(|(snapshot, _)| snapshot)
+    }
+
+    /// [`Self::stop`] plus how the process group came to rest.
+    ///
+    /// The caller needs `forced` for the audit trail: a timeout that ended in
+    /// `SIGKILL` must not look like a cooperative exit.
+    ///
+    /// # Errors
+    /// Unknown runtime, an illegal transition, or a group that is still alive
+    /// after the bounded kill grace.
+    pub async fn stop_with_outcome(
+        &self,
+        runtime_id: &str,
+    ) -> Result<(RuntimeSnapshot, StopOutcome), CoreError> {
         let record = self
             .records
             .lock()
@@ -990,20 +1071,17 @@ impl RuntimeSupervisor {
             .ok_or(CoreError::NotFound)?;
         let state = record.persistable_state();
         if state == RuntimeState::Stopped {
-            return Ok(record.snapshot());
+            return Ok((record.snapshot(), StopOutcome::default()));
         }
-        // Recorded before the transition so the monitor observes a user stop.
-        record.mark_stop_requested();
         // `crashed`/`failed` also settle through `stopping` (SPEC transition table).
         let target = match state {
             RuntimeState::Crashed | RuntimeState::Failed => RuntimeState::Stopped,
             _ => RuntimeState::Stopping,
         };
-        record.transition(target, None, None)?;
-        record.stop_process(record.options.stop_timeout).await?;
-        record.transition(RuntimeState::Stopped, None, None)?;
-        record.release_permit();
-        Ok(record.snapshot())
+        settle_stop(&record, target, || {
+            record.stop_process(record.options.stop_timeout)
+        })
+        .await
     }
 
     /// 测试和故障处理使用：不标记用户停止，因此监督器发出 crashed。
@@ -1135,6 +1213,33 @@ impl RuntimeSupervisor {
     }
 }
 
+/// 停止流程的结算点：写 `stopping`、执行 teardown、再写 `stopped`。
+///
+/// 终态与 pid/pgid 清理只在 teardown 成功后发生。teardown 失败时错误原样返回，
+/// 记录保持 `stopping` 并保留进程标识，资源因此仍可归属，后续重试可以接着收尾
+/// （SPEC REQ-RUNTIME-010：teardown 失败时保持 `stopping`，不得在资源仍存在时
+/// 写 `crashed`）。
+async fn settle_stop<F, Fut, T>(
+    record: &RuntimeRecord,
+    target: RuntimeState,
+    teardown: F,
+) -> Result<(RuntimeSnapshot, T), CoreError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<T, CoreError>>,
+{
+    // Recorded before the transition so the monitor observes a user stop.
+    record.mark_stop_requested();
+    record.transition(target, None, None)?;
+    let outcome = teardown().await?;
+    // 真实 teardown 自己会清；这里再清一次，保证注入的 teardown 不会把
+    // pid/pgid 留在已 `stopped` 的记录上（`clear_process` 幂等）。
+    record.clear_process();
+    record.transition(RuntimeState::Stopped, None, None)?;
+    record.release_permit();
+    Ok((record.snapshot(), outcome))
+}
+
 /// 对账结果快照：内核已退出时清空 pid/pgid，归属不明时保留原 pid。
 fn reconciled_snapshot(metadata: RuntimeMetadata, state: RuntimeState) -> RuntimeSnapshot {
     let settled = state != RuntimeState::Stopping;
@@ -1157,7 +1262,6 @@ fn reconciled_snapshot(metadata: RuntimeMetadata, state: RuntimeState) -> Runtim
         proxy_port: metadata.proxy_port,
         exit_code: None,
         error_code: None,
-        missing_network_controls: metadata.missing_network_controls,
     }
 }
 
@@ -1231,7 +1335,9 @@ fn spawn_monitor_record(record: Arc<RuntimeRecord>) {
                 // `renderer_count` 要读 `ps`，比 `try_wait` 贵得多，所以按秒级
                 // 节流；刚启动的前几秒渲染进程可能还没起来，用 `seen_renderers`
                 // 保证只在观察到过渲染进程之后才把"0 个"当成关窗。
-                if record.persistable_state() == RuntimeState::Running && record.window_check_due()
+                if record.persistable_state() == RuntimeState::Running
+                    && record.window_check_due()
+                    && !record.engine_failure_requested()
                 {
                     let pgid = record.state.lock().expect("runtime state lock").pgid;
                     if let Some(group) = pgid {
@@ -1257,6 +1363,9 @@ fn spawn_monitor_record(record: Arc<RuntimeRecord>) {
             record.clear_process();
             match record.persistable_state() {
                 RuntimeState::Starting | RuntimeState::Running => {
+                    if record.settle_engine_failure() {
+                        return;
+                    }
                     let _ = record.transition(
                         RuntimeState::Stopping,
                         None,
@@ -1299,6 +1408,9 @@ fn spawn_monitor_record(record: Arc<RuntimeRecord>) {
                     return;
                 }
                 RuntimeState::Stopping => {
+                    if record.settle_engine_failure() {
+                        return;
+                    }
                     let target = if record.stop_requested() || record.exited_cleanly() {
                         RuntimeState::Stopped
                     } else {
@@ -1341,6 +1453,7 @@ fn isolate_process(_: &mut Command) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     // PRD-FR-032
     /// 钥匙串必须被彻底隔离：任何一次启动都不得接触宿主登录钥匙串。
@@ -1506,19 +1619,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// Only the manifest's own `none` skips the platform sandbox check.
+    /// REQ-FP-017: a probe that cannot see the control refuses the launch.
     #[test]
-    fn only_a_declared_none_manifest_skips_sandbox_verification() {
-        assert!(declares_no_sandbox("none"));
-        for kind in [
-            "namespace",
-            "seatbelt",
-            "win32-restricted-token",
-            "unknown",
-            "",
-        ] {
-            assert!(!declares_no_sandbox(kind), "`{kind}` must stay fail-closed");
-        }
+    fn a_missing_or_unreadable_network_probe_refuses_the_launch() {
+        let missing = require_network_probe(probe::NetworkProbe::Missing(vec![
+            "--proxy-server=http://127.0.0.1:9".to_owned(),
+        ]))
+        .unwrap_err();
+        assert_eq!(missing.code(), ErrorCode::KernelUnsupported);
+        assert!(missing.to_string().contains("missing"));
+
+        let unreadable = require_network_probe(probe::NetworkProbe::Unreadable).unwrap_err();
+        assert_eq!(unreadable.code(), ErrorCode::KernelUnsupported);
+        assert!(unreadable.to_string().contains("could not be verified"));
+
+        assert!(require_network_probe(probe::NetworkProbe::Verified).is_ok());
+    }
+
+    /// The refusal is wired to the real command-line probe, not only to a
+    /// synthetic enum value.
+    #[cfg(unix)]
+    #[test]
+    fn a_real_process_without_the_proxy_argument_is_refused() {
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "while :; do sleep 1; done"])
+            .spawn()
+            .expect("spawn shell");
+        let outcome = probe::probe_network_controls(
+            child.id(),
+            &["--proxy-server=http://127.0.0.1:9".to_owned()],
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            matches!(&outcome, probe::NetworkProbe::Missing(_)),
+            "the probe must see the absent proxy argument: {outcome:?}"
+        );
+        assert_eq!(
+            require_network_probe(outcome).unwrap_err().code(),
+            ErrorCode::KernelUnsupported
+        );
     }
 
     #[test]
@@ -1550,5 +1690,190 @@ mod tests {
                 .map(|(_, value)| value.clone()),
             Some(std::ffi::OsString::from("rt-test"))
         );
+    }
+
+    /// 带“已记录进程”的记录：pid/pgid 非空，但没有真实子进程，teardown 由调用方注入。
+    fn record_with_retained_process(
+        root: &Path,
+        events: Arc<Mutex<Vec<RuntimeEvent>>>,
+    ) -> Arc<RuntimeRecord> {
+        let data_dir = root.join("rt-settle");
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+        let mut options = RuntimeOptions::new(
+            "rt-settle",
+            ProfileId::new(),
+            "/bin/true",
+            "unused",
+            &data_dir,
+        );
+        // An engine-recovery teardown must keep the port lease while it cannot
+        // confirm the process group is gone (REQ-RUNTIME-019).
+        options.proxy_port = Some(34567);
+        let record = Arc::new(
+            RuntimeRecord::new(
+                options,
+                events,
+                ModeArgs::resolve(ProfileMode::Headful, false).expect("mode args"),
+                Arc::new(AtomicBool::new(false)),
+            )
+            .expect("record"),
+        );
+        {
+            let mut state = record.state.lock().expect("runtime state lock");
+            state.state = RuntimeState::Running;
+            state.pid = Some(4242);
+            state.pgid = Some(4242);
+        }
+        record
+    }
+
+    // VER-RUNTIME-010
+    /// teardown 失败：保持 `stopping`，不写终态，pid/pgid 保留。
+    #[tokio::test]
+    async fn a_failing_teardown_keeps_the_record_stopping() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let record = record_with_retained_process(dir.path(), events.clone());
+
+        let error = settle_stop(&record, RuntimeState::Stopping, || async {
+            Err::<(), CoreError>(spawn_failed("kernel process could not be created"))
+        })
+        .await
+        .expect_err("a failing teardown must propagate");
+
+        assert_eq!(error.code(), ErrorCode::RuntimeSpawnFailed);
+        assert_eq!(record.persistable_state(), RuntimeState::Stopping);
+        let snapshot = record.snapshot();
+        assert_eq!(snapshot.pid, Some(4242), "resources must stay attributable");
+        assert_eq!(
+            snapshot.pgid,
+            Some(4242),
+            "resources must stay attributable"
+        );
+        assert_eq!(
+            snapshot.proxy_port,
+            Some(34567),
+            "an unfinished cleanup keeps the port lease"
+        );
+        let kinds: Vec<_> = events
+            .lock()
+            .expect("event lock")
+            .iter()
+            .map(|event| event.kind.clone())
+            .collect();
+        assert_eq!(
+            kinds,
+            ["runtime.stopping"],
+            "no terminal state may be written"
+        );
+        // 持久化的运行时元数据也必须停在 `stopping`：控制面重启后对账读的是它，
+        // 提前写成终态会让仍有进程的运行时看起来已经收尾。
+        let persisted: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(record.options.data_dir.join("runtime.json"))
+                .expect("a retained process must keep its metadata lease"),
+        )
+        .expect("metadata is JSON");
+        assert_eq!(persisted["state"], "stopping", "{persisted}");
+        assert_eq!(persisted["pid"], 4242, "{persisted}");
+        assert_eq!(persisted["pgid"], 4242, "{persisted}");
+    }
+
+    // VER-RUNTIME-018
+    /// 运行时事件只携带本次启动的隔离结论。`last_known_isolation` 是档案侧的
+    /// 历史值，运行时记录没有第二份历史可读；事件里的 `reduced_assurance`
+    /// 也必须从同一结论推导。
+    #[test]
+    fn runtime_events_report_the_run_isolation() {
+        for (isolation, reduced) in [(Isolation::Unsandboxed, true), (Isolation::Enforced, false)] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let record = record_with_retained_process(dir.path(), events.clone());
+            record.set_isolation(isolation);
+            record
+                .transition_check(RuntimeState::Stopping, None, None)
+                .expect("stopping");
+            record
+                .transition_check(RuntimeState::Stopped, None, None)
+                .expect("stopped");
+
+            assert_eq!(
+                record.snapshot().isolation,
+                isolation,
+                "the runtime uses this run's isolation"
+            );
+            let events = events.lock().expect("event lock");
+            assert!(!events.is_empty(), "a transition must emit an event");
+            for event in events.iter() {
+                assert_eq!(
+                    event.payload.isolation, isolation,
+                    "event {} must carry this run's isolation",
+                    event.kind
+                );
+                assert_eq!(
+                    event.payload.reduced_assurance, reduced,
+                    "event {} must derive reduced_assurance from the run isolation",
+                    event.kind
+                );
+            }
+        }
+    }
+
+    // VER-PROXY-022
+    /// 引擎失败后监视器先把进程退出结算为 `stopping`，再写 `failed`；
+    /// `running -> failed` 不是合法转移，不能因此留下幻影 `running`。
+    #[test]
+    fn an_engine_failure_settles_through_stopping_to_failed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let record = record_with_retained_process(dir.path(), events.clone());
+        record.mark_engine_failure();
+
+        assert!(record.settle_engine_failure());
+        let snapshot = record.snapshot();
+        assert_eq!(snapshot.state, RuntimeState::Failed);
+        assert_eq!(
+            snapshot.error_code.as_deref(),
+            Some(ErrorCode::ProxyEngineCrashed.as_str())
+        );
+        let kinds: Vec<_> = events
+            .lock()
+            .expect("event lock")
+            .iter()
+            .map(|event| event.kind.clone())
+            .collect();
+        assert_eq!(
+            kinds,
+            ["runtime.stopping", "runtime.failed"],
+            "failure must pass through stopping"
+        );
+    }
+
+    // VER-RUNTIME-010
+    /// teardown 成功：落 `stopped` 并清掉 pid/pgid，证明 seam 不是单向门。
+    #[tokio::test]
+    async fn a_successful_teardown_settles_stopped_and_clears_the_process() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let record = record_with_retained_process(dir.path(), events.clone());
+
+        let (snapshot, ()) = settle_stop(&record, RuntimeState::Stopping, || async { Ok(()) })
+            .await
+            .expect("teardown succeeds");
+
+        assert_eq!(snapshot.state, RuntimeState::Stopped);
+        assert_eq!(snapshot.pid, None);
+        assert_eq!(snapshot.pgid, None);
+        assert_eq!(record.persistable_state(), RuntimeState::Stopped);
+        assert!(
+            !record.options.data_dir.join("runtime.json").exists(),
+            "a settled record must not leave a process lease"
+        );
+        let kinds: Vec<_> = events
+            .lock()
+            .expect("event lock")
+            .iter()
+            .map(|event| event.kind.clone())
+            .collect();
+        assert_eq!(kinds, ["runtime.stopping", "runtime.stopped"]);
     }
 }

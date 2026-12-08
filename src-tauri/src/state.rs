@@ -31,7 +31,8 @@ use mien_core::proxy::keys::{
 };
 use mien_core::proxy::share_link::{ProxyDraft, ProxyDraftResponse, parse_share_link};
 use mien_core::runtime::{
-    Isolation, RestartPolicy, RuntimeSnapshot, RuntimeState, RuntimeSupervisor, StartProfile,
+    Isolation, RestartPolicy, RuntimeSnapshot, RuntimeState, RuntimeSupervisor, SandboxGate,
+    StartProfile,
 };
 use mien_core::secrets::MasterKey;
 use mien_core::storage::{
@@ -186,8 +187,15 @@ const fn default_schema_version() -> u32 {
     mien_core::fingerprint::spec::SCHEMA_VERSION
 }
 
-/// 创建档案输入；`fingerprint` 缺省时使用 `FingerprintSpec::fresh(Platform::Macos)`。
+/// 创建档案输入；`fingerprint` 缺省时使用宿主对齐的 `FingerprintSpec::host_aligned()`。
+///
+/// `REQ-FP-008`：默认画像与宿主一致；跨系统画像必须由调用方显式给出平台，
+/// 并在启动时显式确认，不得由默认值静默选择。
+///
+/// 与 HTTP 的 `ProfileInput` 同样拒绝未声明字段：顶层 `window` 必须被拒，
+/// 窗口只经 `fingerprint.window` 进入（`VER-PROFILE-014`）。
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateProfileInput {
     pub name: String,
     #[serde(default)]
@@ -218,6 +226,7 @@ pub struct CreateProfileInput {
 
 /// 更新档案输入；只遍历给出的字段，seed 不可改。
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateProfileInput {
     #[serde(default)]
     pub name: Option<String>,
@@ -664,6 +673,15 @@ impl AppState {
         self.supervisor.events()
     }
 
+    /// 共享代理引擎是否已在本进程落地。
+    ///
+    /// 桌面端只在内核校验通过后才创建引擎；启动前失败必须为 `false`，
+    /// 否则失败路径已经创建了入站、路由或出站引用。
+    #[allow(dead_code)]
+    pub fn proxy_engine_attached(&self) -> bool {
+        self.engine.get().is_some()
+    }
+
     /// 解析本次启动使用的内核；缺失时返回 `KERNEL_NOT_FOUND`。
     ///
     /// # Errors
@@ -856,7 +874,7 @@ impl AppState {
     ) -> Result<ProfileView, CoreError> {
         let fingerprint = match input.fingerprint {
             Some(fingerprint) => fingerprint.into_spec(None)?,
-            None => FingerprintSpec::fresh(Platform::Macos)?,
+            None => FingerprintSpec::host_aligned()?,
         };
         let create = CreateProfile {
             name: input.name,
@@ -1170,8 +1188,15 @@ impl AppState {
     ///
     /// # Errors
     /// `PROXY_ENGINE_NOT_READY`（有绑定无引擎）、`KERNEL_NOT_FOUND`（内核缺失）、
-    /// 指纹/内核准入失败或进程无法启动。
-    pub async fn start_runtime(&self, id: &str) -> Result<RuntimeStartView, CoreError> {
+    /// 指纹/内核准入失败、未确认的跨系统画像（`FINGERPRINT_INVALID`）或进程无法启动。
+    ///
+    /// `confirm_cross_system` 是启动输入（`REQ-FP-008`）：画像平台与宿主不同时，
+    /// 只有调用方显式确认才启动；宿主对齐的画像忽略它。
+    pub async fn start_runtime(
+        &self,
+        id: &str,
+        confirm_cross_system: bool,
+    ) -> Result<RuntimeStartView, CoreError> {
         let profile = self.repository.get(&Self::profile_id(id)).await?;
         // The proxy gate runs before kernel resolution: a binding without usable
         // credentials must fail closed as `PROXY_ENGINE_NOT_READY`, not as a
@@ -1214,7 +1239,8 @@ impl AppState {
                         path: self.xray_bin.clone(),
                         sha256: self.xray_sha256.clone(),
                     });
-                    let request = self.start_request(&profile, &kernel, Some(&attach));
+                    let request =
+                        self.start_request(&profile, &kernel, Some(&attach), confirm_cross_system);
                     match request.start(&self.supervisor, &runtime_id).await {
                         Ok(started) => {
                             let _ = self.engine.set(Arc::new(attach));
@@ -1233,12 +1259,17 @@ impl AppState {
                             "shared proxy engine is not ready",
                         ));
                     };
-                    let request = self.start_request(&profile, &kernel, Some(attach.as_ref()));
+                    let request = self.start_request(
+                        &profile,
+                        &kernel,
+                        Some(attach.as_ref()),
+                        confirm_cross_system,
+                    );
                     request.start(&self.supervisor, &runtime_id).await?
                 }
             }
             None => {
-                let request = self.start_request(&profile, &kernel, None);
+                let request = self.start_request(&profile, &kernel, None, confirm_cross_system);
                 request.start(&self.supervisor, &runtime_id).await?
             }
         };
@@ -1343,11 +1374,15 @@ impl AppState {
     }
 
     /// 启动请求装配；`proxy` 为代理档案的网关适配器。
+    ///
+    /// `confirm_cross_system` 是启动输入：只有调用方明确代表用户确认了跨系统
+    /// 画像才为真（`REQ-FP-008`）。
     fn start_request<'a>(
         &'a self,
         profile: &'a Profile,
         kernel: &'a KernelBinary,
         proxy: Option<&'a dyn mien_core::runtime::ProxyAttach>,
+        confirm_cross_system: bool,
     ) -> StartProfile<'a> {
         StartProfile {
             profile,
@@ -1356,9 +1391,13 @@ impl AppState {
             manifest: &self.manifest,
             data_root: self.data_root.clone(),
             sandbox_kind: self.manifest.sandbox_kind.clone(),
+            // 桌面端没有无沙箱例外：无法确认 seatbelt/restricted-token 就拒绝启动，
+            // `sandbox_kind=none` 同样拒绝（REQ-FP-019 / REQ-RUNTIME-014）。
+            sandbox: SandboxGate::desktop(),
             proxy,
             stop_timeout: std::time::Duration::from_secs(5),
             restart: restart_policy(),
+            persona_confirmed: confirm_cross_system,
         }
     }
 
@@ -1746,10 +1785,15 @@ impl AppState {
                 direct,
                 isolation,
             ),
+            limitations: {
+                let mut limitations = self.manifest.limitations.clone();
+                mien_core::fingerprint::PersonaAssurance::for_host(profile.fingerprint.platform)
+                    .push_limitation(&mut limitations);
+                limitations
+            },
             profile,
             isolation,
             direct,
-            limitations: self.manifest.limitations.clone(),
             runtime: snapshot.as_ref().map(RuntimeView::from),
         }
     }

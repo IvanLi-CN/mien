@@ -153,8 +153,13 @@ pub async fn profiles_update(
 pub async fn runtime_start(
     state: State<'_, AppState>,
     profile_id: String,
+    // 启动输入（`REQ-FP-008`）：调用方显式代表用户确认跨系统画像。
+    // 缺省为 `false`，不是静默确认。
+    confirm_cross_system: Option<bool>,
 ) -> CommandResult<RuntimeStartView> {
-    Ok(state.start_runtime(&profile_id).await?)
+    Ok(state
+        .start_runtime(&profile_id, confirm_cross_system.unwrap_or(false))
+        .await?)
 }
 
 /// 停止档案运行时；未启动时幂等返回 `stopped`。

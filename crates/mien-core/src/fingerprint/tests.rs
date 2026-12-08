@@ -1,14 +1,14 @@
-use super::argv::{Enforcement, build_launch_argv};
+use super::argv::{Enforcement, NetworkScope, build_launch_argv};
 use super::capability::CapabilityManifest;
 use super::spec::{
-    FingerprintSpec, Network, Platform, Spoof, Webrtc, Window, derive_traits,
+    FingerprintSpec, Network, Platform, SCHEMA_VERSION, Spoof, Webrtc, Window, derive_traits,
     validate_spec_with_manifest,
 };
 use crate::error::ErrorCode;
 
 fn valid_spec() -> FingerprintSpec {
     FingerprintSpec {
-        schema_version: 1,
+        schema_version: SCHEMA_VERSION,
         seed: 148001,
         platform: Platform::Macos,
         platform_version: "14.5".to_owned(),
@@ -48,7 +48,7 @@ fn validates_verified_spec_and_keeps_derived_traits_separate() {
 #[test]
 fn rejects_schema_version_with_stable_code() {
     let mut spec = valid_spec();
-    spec.schema_version = 2;
+    spec.schema_version = SCHEMA_VERSION + 1;
     let error = validate_spec_with_manifest(&spec, &manifest()).unwrap_err();
     assert_eq!(error.code(), ErrorCode::FingerprintInvalid);
 }
@@ -124,7 +124,7 @@ fn disable_spoofing_lists_exactly_the_categories_switched_off() {
     let caps = manifest();
     let path = std::path::Path::new("/synthetic/profile");
     let flag_of = |spec: &FingerprintSpec| {
-        build_launch_argv(spec, &caps, path)
+        build_launch_argv(spec, &caps, path, NetworkScope::Direct)
             .expect("plan")
             .argv
             .into_iter()
@@ -188,11 +188,21 @@ fn disable_spoofing_lists_exactly_the_categories_switched_off() {
 fn argv_is_deterministic_and_network_controls_are_explicit_but_not_flags() {
     let spec = valid_spec();
     let caps = manifest();
-    let first =
-        build_launch_argv(&spec, &caps, std::path::Path::new("/synthetic/profile")).expect("plan");
+    let first = build_launch_argv(
+        &spec,
+        &caps,
+        std::path::Path::new("/synthetic/profile"),
+        NetworkScope::Direct,
+    )
+    .expect("plan");
     for _ in 0..3 {
-        let next = build_launch_argv(&spec, &caps, std::path::Path::new("/synthetic/profile"))
-            .expect("plan");
+        let next = build_launch_argv(
+            &spec,
+            &caps,
+            std::path::Path::new("/synthetic/profile"),
+            NetworkScope::Direct,
+        )
+        .expect("plan");
         assert_eq!(next.argv, first.argv);
     }
     assert_eq!(
@@ -214,13 +224,25 @@ fn argv_is_deterministic_and_network_controls_are_explicit_but_not_flags() {
     assert_eq!(first.network.doh_mode.value, "disabled");
     assert_eq!(first.network.doh_mode.status, Enforcement::Declared);
     assert_eq!(first.network.ipv6_mode.value, "block");
-    // 无 IPv6 阻断开关；实测直连会出网，见 docs/spikes/network。
-    assert_eq!(first.network.ipv6_mode.status, Enforcement::Unverified);
+    // 无 IPv6 阻断开关，直连也没有代理路径；直连不声称该控制。
+    assert_eq!(first.network.ipv6_mode.status, Enforcement::Unsupported);
     assert!(first.network.disable_non_proxied_udp.value);
     assert_eq!(
         first.network.disable_non_proxied_udp.status,
-        Enforcement::Unverified
+        Enforcement::Declared
     );
+
+    // 代理路径是 IPv6 `block` 声明在代码里指向的控制：同一清单、同一规格，
+    // 代理范围下该控制才是可执行的。
+    let proxied = build_launch_argv(
+        &spec,
+        &caps,
+        std::path::Path::new("/synthetic/profile"),
+        NetworkScope::Proxied,
+    )
+    .expect("proxied plan");
+    assert_eq!(proxied.argv, first.argv);
+    assert_eq!(proxied.network.ipv6_mode.status, Enforcement::Declared);
     assert_ne!(derive_traits(148001), derive_traits(148002));
 }
 

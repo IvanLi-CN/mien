@@ -106,3 +106,13 @@ netlog 里只有 `HOST_RESOLVER_MANAGER_REQUEST`（主机名 + `secure_dns_polic
 - 本机 IPv6 出口依赖宿主网络（当前有全局 IPv6）；无 IPv6 的主机上该列恒为 `Inconclusive`。
 - 回环 ECHO 只是控制项，回环可达不代表公网可达。
 - 证据只含合成名字与地址，不含真实解析日志、凭据或 system profile。
+
+## 后续实现（FP-017）
+
+本 spike 只记录测量与当时的对账结论。当前启动路径不再用 `Unverified` 放行：DoH 通过档案
+`Local State` 的 `dns_over_https.mode=off` 偏好写入并读回；IPv6 `block` 由代理启动路径执行
+（每档案回环入站是唯一出站路径，共享引擎默认出站为 `block`，并用
+`webrtc.ip_handling_policy=disable_non_proxied_udp` 阻止 WebRTC 直连 UDP）。清单声明
+`unsupported` 时代理档案返回 `KERNEL_UNSUPPORTED` 且不创建代理资源；直连档案只应用内核支持的控制，
+返回 `direct=true` 与 `reduced_assurance=true`，不声称代理级 DoH 或 IPv6 失败关闭。当前覆盖状态见
+`docs/specs/fingerprint-engine/IMPLEMENTATION.md` 的 `VER-FP-017`。

@@ -11,10 +11,12 @@
 //! 各处理函数里「先授权、再查存在性」的固定次序保证。
 
 pub mod container;
+pub mod containment;
 pub mod export_import;
 pub mod idempotency;
 pub mod payload;
 pub mod routes;
+mod runtime_store;
 pub mod view;
 pub mod viewer;
 
@@ -35,7 +37,7 @@ use mien_core::error::ErrorCode;
 use mien_core::fingerprint::spec::{
     FingerprintSpec, Network, Platform, Spoof, Webrtc, Window, generate_seed,
 };
-use mien_core::fingerprint::{CapabilityManifest, validate_spec};
+use mien_core::fingerprint::{CapabilityManifest, NormalizedLocale, validate_spec};
 use mien_core::ports::proxy::{ProxyId, ProxyInput, ProxyRepository};
 use mien_core::ports::repository::ProfileRepository;
 use mien_core::proxy::api::GrpcXrayApi;
@@ -45,13 +47,15 @@ use mien_core::proxy::keys::{
     Credentials, MuxSettings, OutboundSpec, ProxyConfig, ProxyProtocol, TlsSettings, Transport,
     build_outbound,
 };
-use mien_core::runtime::{ProxyAttach, RestartPolicy, RuntimeSnapshot, RuntimeState, StartProfile};
+use mien_core::runtime::{
+    ProxyAttach, RestartPolicy, RuntimeSnapshot, RuntimeState, SandboxGate, StartProfile,
+};
 use mien_core::secrets::MasterKey;
 use mien_core::storage::proxy::SqliteProxyRepository;
 use mien_core::storage::sqlite::SqliteProfileRepository;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::{Row, SqlitePool};
 
 use crate::RequestId;
@@ -433,8 +437,8 @@ impl FingerprintInput {
             webrtc: self.webrtc,
             network: self.network,
         };
-        validate_spec(&spec)?;
-        Ok(spec)
+        let validated = validate_spec(&spec)?;
+        Ok(with_normalized_locale(spec, validated.locale))
     }
 
     /// 构造规格，并把 `disable_non_proxied_udp=false` 交给高级确认判定。
@@ -472,8 +476,16 @@ impl FingerprintInput {
         let manifest = mien_core::fingerprint::CapabilityManifest::pinned()?;
         let validated =
             mien_core::fingerprint::validate_spec_acknowledged(&spec, &manifest, acknowledged)?;
-        Ok((validated.explicit, validated.acknowledged_downgrade))
+        let explicit = with_normalized_locale(validated.explicit, validated.locale);
+        Ok((explicit, validated.acknowledged_downgrade))
     }
+}
+
+/// 校验通过后写入规范化后的语言与时区；其余字段保持用户值。
+fn with_normalized_locale(mut spec: FingerprintSpec, locale: NormalizedLocale) -> FingerprintSpec {
+    spec.languages = locale.languages;
+    spec.timezone = locale.timezone;
+    spec
 }
 
 /// `POST /api/v1/profiles/{id}/duplicate` 请求体。
@@ -1392,15 +1404,27 @@ pub async fn start(state: &AppState, id: &str) -> Result<view::RuntimeView, ApiE
         manifest,
         data_root: state.data_root().to_path_buf(),
         sandbox_kind: manifest.sandbox_kind.clone(),
+        // REQ-RUNTIME-014：服务端只有显式 `ALLOW_UNSANDBOXED=1` 且包含性探针
+        // 通过时才有无沙箱例外；桌面端没有这个构造。
+        sandbox: SandboxGate::server(state.allow_unsandboxed(), state.containment()),
         proxy,
         stop_timeout: Duration::from_secs(5),
         restart: RestartPolicy::none(),
+        // REQ-FP-008：HTTP 契约没有跨系统确认输入，控制面不得替调用方确认。
+        // 平台与宿主不一致的档案因此以 FINGERPRINT_INVALID 拒绝启动。
+        persona_confirmed: false,
     };
     let result = request.start(state.supervisor(), &runtime_id).await;
 
     match result {
         Ok(started) => {
-            persist_started(pool, &profile, &started.snapshot).await?;
+            let bindings = started.proxy.as_ref().map(|attachment| {
+                runtime_store::ProxyBindings::from_attachment(
+                    &started.snapshot.runtime_id,
+                    attachment,
+                )
+            });
+            persist_started(pool, &profile, &started.snapshot, bindings.as_ref()).await?;
             // 成功启动必然进入 `running`：同一事务把本次 isolation 复制为历史结论。
             match view::runtime_row(pool, &profile.id.0).await? {
                 Some(row) => Ok(view::RuntimeView::from_row(
@@ -1427,56 +1451,170 @@ pub async fn start(state: &AppState, id: &str) -> Result<view::RuntimeView, ApiE
 
 /// 停止档案；没有运行时记录时幂等返回 `stopped`。
 ///
+/// 清理顺序固定（REQ-RUNTIME-011）：确认进程组退出 → 快照四个 `proxy_*` 绑定 →
+/// 按快照 tag 删除路由和入站 → 在同一事务里递减非终态引用并清空绑定 → 归零时
+/// 删除 Xray 出站与 `proxy_outbounds` 行。进程组未确认退出时直接返回错误，绑定与
+/// 引用保持原样，由下一次重试继续。
+///
 /// # Errors
 /// 档案不存在、进程组无法终止或存储错误。
-pub async fn stop(state: &AppState, id: &str) -> Result<view::RuntimeView, ApiError> {
+pub async fn stop(
+    state: &AppState,
+    id: &str,
+    request_id: &str,
+) -> Result<view::RuntimeView, ApiError> {
     let pool = pool_for(state)?;
     let profile = load_profile(state, id).await?;
     let runtime_id = view::runtime_id(&profile.id);
-    let snapshot = if state.supervisor().state(&runtime_id).is_some() {
+    let stopped = if state.supervisor().state(&runtime_id).is_some() {
         Some(
             state
                 .supervisor()
-                .stop(&runtime_id)
+                .stop_with_outcome(&runtime_id)
                 .await
                 .map_err(ApiError::from_core)?,
         )
     } else {
         None
     };
-    if profile.proxy_id.is_some() {
-        let engine = state.engine_slot().lock().await.clone();
-        if let Some(engine) = engine {
-            let _ = engine.detach(&runtime_id);
+    let engine = state.engine_slot().lock().await.clone();
+
+    // 第 2 步：在任何清空之前快照四个绑定。控制面重启后进程内绑定已不存在，
+    // 持久化行是 tag 的唯一来源。
+    let bindings = runtime_store::proxy_bindings(pool, &profile.id.0).await?;
+    // 第 3 步：按快照 tag 删除路由与入站；两个调用都幂等，重复清理安全。
+    if let Some(engine) = &engine {
+        remove_engine_proxy_resources(engine, &bindings);
+        if profile.proxy_id.is_some() {
+            if let Err(error) = engine.detach(&runtime_id) {
+                tracing::warn!(
+                    runtime_id = %runtime_id,
+                    code = error.code().as_str(),
+                    "cannot release the in-memory proxy binding"
+                );
+            }
         }
     }
-    match snapshot {
-        Some(snapshot) => {
-            persist_stopped(pool, &profile.id.0, &snapshot).await?;
+
+    let view = match &stopped {
+        Some((snapshot, _)) => {
+            // 第 4 步：递减与清空在同一事务里完成（见 `persist_stopped`）。
+            persist_stopped(pool, &profile.id.0, snapshot).await?;
             match view::runtime_row(pool, &profile.id.0).await? {
-                Some(row) => Ok(view::RuntimeView::from_row(
+                Some(row) => view::RuntimeView::from_row(
                     &row,
                     profile.proxy_id.is_none(),
                     manifest()?.limitations.clone(),
-                )),
-                None => Ok(view::RuntimeView::from_snapshot(
-                    &snapshot,
-                    manifest()?.limitations.clone(),
-                )),
+                ),
+                None => view::RuntimeView::from_snapshot(snapshot, manifest()?.limitations.clone()),
             }
         }
         None => {
             persist_stopped_without_snapshot(pool, &profile.id.0).await?;
             match view::runtime_row(pool, &profile.id.0).await? {
-                Some(row) => Ok(view::RuntimeView::from_row(
+                Some(row) => view::RuntimeView::from_row(
                     &row,
                     profile.proxy_id.is_none(),
                     manifest()?.limitations.clone(),
-                )),
-                None => Ok(view::RuntimeView::never_started(&profile)),
+                ),
+                None => view::RuntimeView::never_started(&profile),
             }
         }
+    };
+
+    // 第 5 步：零引用孤儿清理。绑定已清空的运行时不再贡献 key，重试只会清理
+    // 上一次删除失败留下的 `proxy_outbounds` 行，不会重复递减。
+    sweep_zero_ref_outbounds(pool, engine.as_deref()).await;
+
+    // 强制终止必须留审计：超时后的整组 `SIGKILL` 与用户主动停止不是一回事。
+    if let Some((snapshot, outcome)) = &stopped {
+        if outcome.forced {
+            audit_forced_stop(state, &profile.id.0, request_id, snapshot).await;
+        }
     }
+    Ok(view)
+}
+
+/// 按快照 tag 删除运行时自己的路由与入站；不清空整张路由表。
+fn remove_engine_proxy_resources(engine: &SharedEngine, bindings: &runtime_store::ProxyBindings) {
+    let api = engine.api();
+    if let Some(rule_tag) = &bindings.rule_tag {
+        if let Err(error) = mien_core::proxy::api::remove_rule(&*api, rule_tag) {
+            tracing::warn!(
+                rule_tag = %rule_tag,
+                code = error.code().as_str(),
+                "cannot remove the runtime route rule"
+            );
+        }
+    }
+    if let Some(inbound_tag) = &bindings.inbound_tag {
+        if let Err(error) = mien_core::proxy::api::remove_inbound(&*api, inbound_tag) {
+            tracing::warn!(
+                inbound_tag = %inbound_tag,
+                code = error.code().as_str(),
+                "cannot remove the runtime inbound"
+            );
+        }
+    }
+}
+
+/// 清理零引用出站：先删 Xray 出站，成功后才删除数据库行。
+///
+/// 删除失败时保留零引用行作为孤儿标记，下一次停止或启动对账会重试；不会因为
+/// 运行时绑定已清空而失去要清理的 key。
+async fn sweep_zero_ref_outbounds(pool: &SqlitePool, engine: Option<&SharedEngine>) {
+    // 没有共享引擎就无法确认 Xray 出站已删除；保留零引用行作为重试标记，
+    // 而不是在数据库里假装资源已经消失。
+    let Some(engine) = engine else {
+        return;
+    };
+    let keys = match runtime_store::zero_ref_outbound_keys(pool).await {
+        Ok(keys) => keys,
+        Err(error) => {
+            tracing::warn!(
+                code = error.code.as_str(),
+                "cannot list zero-reference outbounds"
+            );
+            return;
+        }
+    };
+    for key in keys {
+        if mien_core::proxy::api::remove_outbound(&*engine.api(), &key).is_err() {
+            tracing::warn!(
+                outbound_key = %key,
+                "cannot remove the Xray outbound; keeping the zero-reference row for a retry"
+            );
+            continue;
+        }
+        if let Err(error) = runtime_store::delete_zero_ref_outbound(pool, &key).await {
+            tracing::warn!(
+                outbound_key = %key,
+                code = error.code.as_str(),
+                "cannot delete the zero-reference outbound row"
+            );
+        }
+    }
+}
+
+/// 记录一次强制终止；事件类型沿用既有的 `runtime.stopped`。
+async fn audit_forced_stop(
+    state: &AppState,
+    profile_id: &str,
+    request_id: &str,
+    snapshot: &RuntimeSnapshot,
+) {
+    audit(
+        state,
+        "runtime.stopped",
+        &format!("profile:{profile_id}"),
+        request_id,
+        json!({
+            "forced": true,
+            "runtime_id": snapshot.runtime_id,
+            "exit_code": snapshot.exit_code,
+        }),
+    )
+    .await;
 }
 
 /// 当前运行时：优先进程内快照，其次持久化行，最后合成 `stopped`。
@@ -1586,6 +1724,11 @@ pub struct SharedEngine {
 }
 
 impl SharedEngine {
+    /// 共享引擎的控制器；检查资源接管与 `chk:*` 清理需要在同一把锁下调用。
+    pub(crate) fn controller(&self) -> &Arc<EngineController<GrpcXrayApi>> {
+        &self.controller
+    }
+
     /// 为一个代理配置构造出站适配器；不复用其他档案的出站规格。
     pub fn attach(&self, spec: OutboundSpec) -> Arc<GatewayAttach<GrpcXrayApi>> {
         let attach = Arc::new(GatewayAttach::new(self.controller.clone(), spec));
@@ -1709,6 +1852,14 @@ pub(crate) async fn ensure_engine(state: &AppState) -> Result<Arc<SharedEngine>,
         binary,
         sha256,
     });
+    // 接管：上一个控制面崩溃时检查留下的 `chk:*` 资源只存在于引擎里。这里在
+    // 引擎槽位锁内完成；检查路径必须等 `ensure_engine` 返回后才会创建新资源。
+    if crate::proxies::take_over_check_resources(&shared)
+        .await
+        .is_err()
+    {
+        return Err(proxy_not_ready());
+    }
     *slot = Some(shared.clone());
     Ok(shared)
 }
@@ -1728,17 +1879,36 @@ async fn persist_started(
     pool: &SqlitePool,
     profile: &Profile,
     snapshot: &RuntimeSnapshot,
+    proxy: Option<&runtime_store::ProxyBindings>,
 ) -> Result<(), ApiError> {
     let isolation = isolation_str(snapshot.isolation);
     let now = mien_server_timestamp();
+    let key = proxy.and_then(|bindings| bindings.outbound_key.as_deref());
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|error| ApiError::storage(&error))?;
+    // 同一档案重放启动时不能重复计数：只有 key 真的变化才先释放旧引用。
+    let previous: Option<String> =
+        sqlx::query_scalar("SELECT proxy_outbound_key FROM runtimes WHERE profile_id=?1")
+            .bind(&profile.id.0)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(|error| ApiError::storage(&error))?
+            .flatten();
+    if previous.as_deref() != key && previous.is_some() {
+        runtime_store::release_proxy_bindings_in(&mut transaction, &profile.id.0).await?;
+    }
     sqlx::query(
         "INSERT INTO runtimes \
-         (id, profile_id, state, mode, isolation, last_known_isolation, pid, pgid, proxy_port, cdp_port, started_at, exit_code, last_error, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?10) \
+         (id, profile_id, state, mode, isolation, last_known_isolation, pid, pgid, proxy_port, proxy_inbound_tag, proxy_outbound_key, proxy_rule_tag, cdp_port, started_at, exit_code, last_error, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?13) \
          ON CONFLICT(profile_id) DO UPDATE SET \
            state=excluded.state, mode=excluded.mode, isolation=excluded.isolation, \
            last_known_isolation=excluded.last_known_isolation, pid=excluded.pid, pgid=excluded.pgid, \
-           proxy_port=excluded.proxy_port, cdp_port=excluded.cdp_port, started_at=excluded.started_at, \
+           proxy_port=excluded.proxy_port, proxy_inbound_tag=excluded.proxy_inbound_tag, \
+           proxy_outbound_key=excluded.proxy_outbound_key, proxy_rule_tag=excluded.proxy_rule_tag, \
+           cdp_port=excluded.cdp_port, started_at=excluded.started_at, \
            exit_code=excluded.exit_code, last_error=excluded.last_error, updated_at=excluded.updated_at",
     )
     .bind(&snapshot.runtime_id)
@@ -1749,13 +1919,25 @@ async fn persist_started(
     .bind(snapshot.pid.map(i64::from))
     .bind(snapshot.pgid.map(i64::from))
     .bind(snapshot.proxy_port.map(i64::from))
+    .bind(proxy.and_then(|bindings| bindings.inbound_tag.clone()))
+    .bind(key)
+    .bind(proxy.and_then(|bindings| bindings.rule_tag.clone()))
     .bind(snapshot.cdp_port.map(i64::from))
     .bind(&now)
     .bind(snapshot.exit_code.map(i64::from))
     .bind(snapshot.error_code.clone())
-    .execute(pool)
+    .execute(&mut *transaction)
     .await
     .map_err(|error| ApiError::storage(&error))?;
+    if let Some(key) = key {
+        if previous.as_deref() != Some(key) {
+            runtime_store::acquire_proxy_outbound_in(&mut transaction, key).await?;
+        }
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|error| ApiError::storage(&error))?;
     Ok(())
 }
 
@@ -1764,6 +1946,12 @@ async fn persist_failed(
     profile: &Profile,
     error_code: &str,
 ) -> Result<(), ApiError> {
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|error| ApiError::storage(&error))?;
+    // 失败行是终态：先按非终态引用递减并清空绑定，再写 `failed`。
+    runtime_store::release_proxy_bindings_in(&mut transaction, &profile.id.0).await?;
     // 失败尝试不得覆盖 `last_known_isolation`；新行默认 `unknown`。
     sqlx::query(
         "INSERT INTO runtimes (id, profile_id, state, mode, isolation, last_known_isolation, last_error, updated_at) \
@@ -1777,9 +1965,13 @@ async fn persist_failed(
     .bind(profile.mode.as_str())
     .bind(error_code)
     .bind(mien_server_timestamp())
-    .execute(pool)
+    .execute(&mut *transaction)
     .await
     .map_err(|error| ApiError::storage(&error))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| ApiError::storage(&error))?;
     Ok(())
 }
 
@@ -1794,8 +1986,17 @@ pub(crate) async fn persist_stopped(
     profile_id: &str,
     snapshot: &RuntimeSnapshot,
 ) -> Result<(), ApiError> {
-    let settled = snapshot.state == RuntimeState::Stopped;
-    let statement = if settled {
+    // 三个终态都不得保留 `proxy_*` 或仍计数的引用（REQ-RUNTIME-011 invariant）。
+    let terminal = snapshot.state.is_terminal();
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|error| ApiError::storage(&error))?;
+    // 递减必须发生在行仍是非终态时；清空与状态写入同事务，重试看到空绑定。
+    if terminal {
+        runtime_store::release_proxy_bindings_in(&mut transaction, profile_id).await?;
+    }
+    let statement = if terminal {
         "UPDATE runtimes SET state=?1, isolation=?2, pid=NULL, pgid=NULL, exit_code=?3, \
          last_error=?4, updated_at=?5 WHERE profile_id=?6"
     } else {
@@ -1809,7 +2010,11 @@ pub(crate) async fn persist_stopped(
         .bind(snapshot.error_code.clone())
         .bind(mien_server_timestamp())
         .bind(profile_id)
-        .execute(pool)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| ApiError::storage(&error))?;
+    transaction
+        .commit()
         .await
         .map_err(|error| ApiError::storage(&error))?;
     Ok(())
@@ -1820,14 +2025,23 @@ pub(crate) async fn persist_stopped_without_snapshot(
     pool: &SqlitePool,
     profile_id: &str,
 ) -> Result<(), ApiError> {
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|error| ApiError::storage(&error))?;
+    runtime_store::release_proxy_bindings_in(&mut transaction, profile_id).await?;
     sqlx::query(
         "UPDATE runtimes SET state='stopped', pid=NULL, pgid=NULL, updated_at=?1 WHERE profile_id=?2",
     )
     .bind(mien_server_timestamp())
     .bind(profile_id)
-    .execute(pool)
+    .execute(&mut *transaction)
     .await
     .map_err(|error| ApiError::storage(&error))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| ApiError::storage(&error))?;
     Ok(())
 }
 
@@ -1907,7 +2121,24 @@ async fn reconcile_and_persist(
 /// Write one reconciled snapshot. Only a still-live, unattributable group keeps
 /// `stopping`; it also keeps `pid`/`pgid`/`proxy_port` so the lease is not lost.
 async fn persist_reconciled(pool: &SqlitePool, snapshot: &RuntimeSnapshot) -> Result<(), ()> {
-    let updated = if snapshot.state.is_terminal() {
+    let terminal = snapshot.state.is_terminal();
+    let mut transaction = pool.begin().await.map_err(|error| {
+        tracing::warn!(profile_id = %snapshot.profile_id, %error, "cannot open the reconcile transaction");
+    })?;
+    // 终态行不得保留 `proxy_*` 或仍计数的引用：在写终态之前按当前（非终态）
+    // 行递减并清空，两个动作同事务提交。
+    if terminal {
+        runtime_store::release_proxy_bindings_in(&mut transaction, &snapshot.profile_id)
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    profile_id = %snapshot.profile_id,
+                    code = error.code.as_str(),
+                    "cannot release the reconciled runtime's proxy bindings"
+                );
+            })?;
+    }
+    let updated = if terminal {
         sqlx::query(
             "UPDATE runtimes SET state=?1, pid=NULL, pgid=NULL, isolation=?2, updated_at=?3 \
              WHERE profile_id=?4",
@@ -1916,7 +2147,7 @@ async fn persist_reconciled(pool: &SqlitePool, snapshot: &RuntimeSnapshot) -> Re
         .bind(isolation_str(snapshot.isolation))
         .bind(mien_server_timestamp())
         .bind(&snapshot.profile_id)
-        .execute(pool)
+        .execute(&mut *transaction)
         .await
     } else {
         sqlx::query("UPDATE runtimes SET state=?1, isolation=?2, updated_at=?3 WHERE profile_id=?4")
@@ -1924,11 +2155,14 @@ async fn persist_reconciled(pool: &SqlitePool, snapshot: &RuntimeSnapshot) -> Re
             .bind(isolation_str(snapshot.isolation))
             .bind(mien_server_timestamp())
             .bind(&snapshot.profile_id)
-            .execute(pool)
+            .execute(&mut *transaction)
             .await
     };
-    updated.map(|_| ()).map_err(|error| {
+    updated.map_err(|error| {
         tracing::warn!(profile_id = %snapshot.profile_id, %error, "cannot persist reconciled runtime");
+    })?;
+    transaction.commit().await.map_err(|error| {
+        tracing::warn!(profile_id = %snapshot.profile_id, %error, "cannot commit the reconciled runtime");
     })
 }
 
@@ -1954,16 +2188,31 @@ async fn persist_rows_without_metadata(pool: &SqlitePool, covered: &[&str]) -> R
             profile_id = %profile_id,
             "runtime row has no runtime metadata after restart; settling it as crashed"
         );
+        let mut transaction = pool.begin().await.map_err(|error| {
+            tracing::warn!(%error, %profile_id, "cannot open the reconcile transaction");
+        })?;
+        runtime_store::release_proxy_bindings_in(&mut transaction, &profile_id)
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    %profile_id,
+                    code = error.code.as_str(),
+                    "cannot release the orphaned runtime's proxy bindings"
+                );
+            })?;
         sqlx::query(
             "UPDATE runtimes SET state='crashed', pid=NULL, pgid=NULL, updated_at=?1 \
              WHERE profile_id=?2",
         )
         .bind(mien_server_timestamp())
         .bind(&profile_id)
-        .execute(pool)
+        .execute(&mut *transaction)
         .await
         .map_err(|error| {
             tracing::warn!(%error, %profile_id, "cannot settle runtime row");
+        })?;
+        transaction.commit().await.map_err(|error| {
+            tracing::warn!(%error, %profile_id, "cannot commit the reconciled runtime row");
         })?;
         settled += 1;
     }
@@ -2344,5 +2593,72 @@ pub fn parse_permanent(params: &BTreeMap<String, String>) -> Result<bool, ApiErr
         None | Some("false") => Ok(false),
         Some("true") => Ok(true),
         Some(_) => Err(ApiError::validation("permanent", "must be true or false")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mien_core::fingerprint::spec::SCHEMA_VERSION;
+
+    use super::*;
+
+    fn input(languages: Vec<String>, timezone: &str) -> FingerprintInput {
+        FingerprintInput {
+            schema_version: SCHEMA_VERSION,
+            platform: Platform::Macos,
+            platform_version: "14.5".to_owned(),
+            brand: "Edge".to_owned(),
+            brand_version: "148.0.0.0".to_owned(),
+            hardware_concurrency: 12,
+            languages,
+            timezone: timezone.to_owned(),
+            window: Window {
+                width: 1280,
+                height: 720,
+            },
+            spoof: None,
+            webrtc: Webrtc {
+                disable_non_proxied_udp: true,
+            },
+            network: Network {
+                doh_mode: "disabled".to_owned(),
+                ipv6_mode: "block".to_owned(),
+            },
+        }
+    }
+
+    // VER-FP-006
+    #[test]
+    fn a_created_profile_persists_the_normalized_locale() {
+        let spec = input(vec!["EN-us".to_owned()], "US/Pacific")
+            .into_spec(Some(424242))
+            .expect("valid input");
+        assert_eq!(spec.seed, 424242);
+        assert_eq!(spec.languages, ["en-US"]);
+        assert_eq!(spec.timezone, "America/Los_Angeles");
+    }
+
+    // VER-FP-013
+    #[test]
+    fn an_imported_v1_spec_is_migrated_before_it_is_stored() {
+        let value = serde_json::json!({
+            "schema_version": 1,
+            "seed": 424242,
+            "platform": "macos",
+            "platform_version": "14.5",
+            "brand": "Edge",
+            "brand_version": "148.0.0.0",
+            "hardware_concurrency": 12,
+            "languages": ["EN-us"],
+            "timezone": "US/Pacific",
+            "window": {"width": 1280, "height": 720},
+            "webrtc": {"disable_non_proxied_udp": true},
+            "network": {"doh_mode": "disabled", "ipv6_mode": "block"}
+        });
+        let spec = payload::fingerprint_spec(&value).expect("migratable");
+        assert_eq!(spec.schema_version, SCHEMA_VERSION);
+        assert_eq!(spec.seed, 424242);
+        assert_eq!(spec.languages, ["en-US"]);
+        assert_eq!(spec.timezone, "America/Los_Angeles");
     }
 }

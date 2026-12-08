@@ -7,8 +7,21 @@ use crate::{
     error::{CoreError, ErrorCode},
 };
 
-use super::capability::{self, CapabilityManifest};
+use super::capability::{self, CapabilityManifest, NetworkDohMode, NetworkIpv6Mode};
 use super::spec::{FingerprintSpec, Network, ValidatedSpec, Window, validate_spec_with_manifest};
+
+/// Which launch path the network controls are evaluated for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkScope {
+    /// The profile has a proxy binding: every browser connection goes through
+    /// the per-runtime loopback HTTP inbound, and the shared engine's default
+    /// outbound is `block`, so an IPv6 target is proxied or refused, never
+    /// reached directly.
+    Proxied,
+    /// The profile has no proxy binding: only kernel-supported controls apply,
+    /// and no proxy-level remote-DNS, DoH or IPv6 fail-closed claim is made.
+    Direct,
+}
 
 /// Runtime/proxy network controls preserved beside browser argv.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,13 +40,16 @@ pub struct NetworkControl<T> {
 
 /// Evidence level available to the launch/runtime consumer.
 ///
-/// `Declared` is verified by the capability manifest. `Unverified` requires
-/// runtime fail-closed behavior and disclosure. `Unsupported` means execution
-/// cannot be guaranteed and must be rejected.
+/// `Declared` means this launch applies a control this repository can point at
+/// — the loopback proxy path, a profile preference, or a verified argv flag —
+/// and the start probe confirms it. `Unsupported` means this launch cannot
+/// enforce the control: a proxied launch must be refused with
+/// `KERNEL_UNSUPPORTED`, while a direct launch discloses the reduction and
+/// continues with `reduced_assurance=true`. There is deliberately no third
+/// value that lets an unenforced control pass as declared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Enforcement {
     Declared,
-    Unverified,
     Unsupported,
 }
 
@@ -112,16 +128,18 @@ impl ModeArgs {
 ///
 /// The array order is profile directory, seed, platform fields, brand fields,
 /// hardware, locale, timezone, window, then merged spoof toggles. Network
-/// controls and credentials are excluded from argv; the caller passes the array
-/// directly to a process API without shell interpretation. `window` describes
-/// browser window geometry only; it makes no `screen.*` claim. Pseudo-headful
-/// mode likewise is not a headful-equivalence claim.
+/// controls are applied by the runtime as profile preferences and, for proxied
+/// launches, the proxy path; they are not guessed into argv. The caller passes
+/// the array directly to a process API without shell interpretation. `window`
+/// describes browser window geometry only; it makes no `screen.*` claim.
+/// Pseudo-headful mode likewise is not a headful-equivalence claim.
 pub fn build_launch_argv(
     spec: &FingerprintSpec,
     manifest: &CapabilityManifest,
     data_dir: &Path,
+    scope: NetworkScope,
 ) -> Result<LaunchPlan, CoreError> {
-    build_launch_argv_for_mode(spec, manifest, data_dir, ProfileMode::Headful)
+    build_launch_argv_for_mode(spec, manifest, data_dir, ProfileMode::Headful, scope)
 }
 
 /// Mode-aware [`build_launch_argv`].
@@ -137,10 +155,11 @@ pub fn build_launch_argv_for_mode(
     manifest: &CapabilityManifest,
     data_dir: &Path,
     mode: ProfileMode,
+    scope: NetworkScope,
 ) -> Result<LaunchPlan, CoreError> {
     let mode_args = ModeArgs::resolve(mode, manifest.headless_chrome_ua_patch)?;
     let validated = validate_spec_with_manifest(spec, manifest)?;
-    let mut plan = build_from_validated(&validated, manifest, data_dir)?;
+    let mut plan = build_from_validated(&validated, manifest, data_dir, scope)?;
     if mode_args.headless {
         plan.argv.push(HEADLESS_ARG.to_owned());
     }
@@ -154,6 +173,7 @@ fn build_from_validated(
     validated: &ValidatedSpec,
     manifest: &CapabilityManifest,
     data_dir: &Path,
+    scope: NetworkScope,
 ) -> Result<LaunchPlan, CoreError> {
     let data_dir = data_dir
         .to_str()
@@ -238,7 +258,12 @@ fn build_from_validated(
     Ok(LaunchPlan {
         argv,
         window: spec.window,
-        network: NetworkControls::from_spec(&spec.network, spec.webrtc.disable_non_proxied_udp),
+        network: NetworkControls::from_spec(
+            &spec.network,
+            spec.webrtc.disable_non_proxied_udp,
+            manifest,
+            scope,
+        ),
         mode: ProfileMode::Headful,
         ua_scope: None,
         limitation: None,
@@ -246,22 +271,42 @@ fn build_from_validated(
 }
 
 impl NetworkControls {
-    fn from_spec(network: &Network, disable_non_proxied_udp: bool) -> Self {
+    fn from_spec(
+        network: &Network,
+        disable_non_proxied_udp: bool,
+        manifest: &CapabilityManifest,
+        scope: NetworkScope,
+    ) -> Self {
+        // The manifest is the only source of network capability. A control the
+        // manifest calls `unsupported` is never upgraded here.
+        let doh_status = match manifest.network_controls.doh_mode {
+            NetworkDohMode::Disabled => Enforcement::Declared,
+            NetworkDohMode::Unsupported => Enforcement::Unsupported,
+        };
+        // The pinned Chromium has no IPv6-blocking argv flag. A proxied launch
+        // still blocks IPv6 direct egress through the loopback proxy path plus
+        // the `disable_non_proxied_udp` preference; a direct launch has neither
+        // and therefore does not claim the manifest's `block` value.
+        let ipv6_status = match (manifest.network_controls.ipv6_mode, scope) {
+            (NetworkIpv6Mode::Block, NetworkScope::Proxied) => Enforcement::Declared,
+            (NetworkIpv6Mode::Block, NetworkScope::Direct) | (NetworkIpv6Mode::Unsupported, _) => {
+                Enforcement::Unsupported
+            }
+        };
         Self {
             doh_mode: NetworkControl {
                 value: network.doh_mode.clone(),
-                status: Enforcement::Declared,
+                status: doh_status,
             },
             ipv6_mode: NetworkControl {
                 value: network.ipv6_mode.clone(),
-                // 实测（docs/spikes/network）：pinned 148 没有任何 IPv6 阻断开关，
-                // 直连下 IPv6 走真实出口。清单声明是期望，不是已执行的控制，
-                // 因此只能是 Unverified；代理模式下的阻断由代理层负责。
-                status: Enforcement::Unverified,
+                status: ipv6_status,
             },
             disable_non_proxied_udp: NetworkControl {
                 value: disable_non_proxied_udp,
-                status: Enforcement::Unverified,
+                // Applied through `webrtc.ip_handling_policy`; `false` is an
+                // explicit audited downgrade and needs no flag to be applied.
+                status: Enforcement::Declared,
             },
         }
     }

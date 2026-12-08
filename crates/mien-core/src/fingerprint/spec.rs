@@ -7,11 +7,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, ErrorCode};
 
-use super::capability::{self, CapabilityManifest, NetworkDohMode, NetworkIpv6Mode};
+use super::capability::{self, CapabilityManifest};
+use super::locale::{NormalizedLocale, normalize_locale};
 
-pub const SCHEMA_VERSION: u32 = 1;
+/// Current stored/exported spec schema.
+///
+/// v2 requires canonical locale spellings (BCP-47 tags, IANA zone names); a v1
+/// document is migrated by [`super::json::parse_spec_json`], which records the
+/// version it came from.
+pub const SCHEMA_VERSION: u32 = 2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Oldest schema version this build can migrate forward.
+pub const MIN_MIGRATABLE_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Platform {
     Windows,
@@ -25,6 +34,22 @@ impl Platform {
             Self::Windows => "windows",
             Self::Macos => "macos",
             Self::Linux => "linux",
+        }
+    }
+
+    /// The persona platform that matches the running host (`REQ-FP-008`).
+    ///
+    /// `None` on a host this product does not ship for; an undetermined host
+    /// can never claim host alignment.
+    pub const fn host() -> Option<Self> {
+        if cfg!(target_os = "macos") {
+            Some(Self::Macos)
+        } else if cfg!(target_os = "windows") {
+            Some(Self::Windows)
+        } else if cfg!(target_os = "linux") {
+            Some(Self::Linux)
+        } else {
+            None
         }
     }
 }
@@ -112,6 +137,21 @@ impl FingerprintSpec {
         Ok(spec)
     }
 
+    /// Fresh spec whose persona platform is the host's (`REQ-FP-008`).
+    ///
+    /// # Errors
+    /// The host is not one of the three supported systems, or the fresh spec
+    /// does not validate.
+    pub fn host_aligned() -> Result<Self, CoreError> {
+        let platform = Platform::host().ok_or_else(|| {
+            CoreError::validation(
+                ErrorCode::FingerprintInvalid,
+                "the host is not one of windows, macos or linux; pass an explicit persona platform",
+            )
+        })?;
+        Self::fresh(platform)
+    }
+
     /// Duplicate every explicit field and draw a seed that differs from the source.
     ///
     /// Derived traits are never stored on [`FingerprintSpec`]; consumers obtain
@@ -172,9 +212,9 @@ pub fn generate_seed() -> Result<u32, CoreError> {
     ))
 }
 
-pub fn validate_spec(spec: &FingerprintSpec) -> Result<(), CoreError> {
+pub fn validate_spec(spec: &FingerprintSpec) -> Result<ValidatedSpec, CoreError> {
     let manifest = CapabilityManifest::pinned()?;
-    validate_spec_with_manifest(spec, &manifest).map(|_| ())
+    validate_spec_with_manifest(spec, &manifest)
 }
 
 /// 带高级确认的验证（PRD-FR-020 / FP-012）。
@@ -219,8 +259,8 @@ pub fn validate_spec_with_manifest(
     manifest.validate()?;
     if spec.schema_version != SCHEMA_VERSION {
         return Err(capability::schema(format!(
-            "expected {}, got {}",
-            SCHEMA_VERSION, spec.schema_version
+            "expected {SCHEMA_VERSION}, got {}; older documents must be migrated by fingerprint::json::parse_spec_json",
+            spec.schema_version
         )));
     }
     if spec.seed == 0 {
@@ -234,27 +274,7 @@ pub fn validate_spec_with_manifest(
             "brand or brand_version has invalid format",
         ));
     }
-    if spec.languages.is_empty() {
-        return Err(capability::required("languages is required"));
-    }
-    if spec
-        .languages
-        .iter()
-        .any(|language| !valid_language(language))
-    {
-        return Err(capability::invalid("languages contains an invalid value"));
-    }
-    if spec
-        .languages
-        .iter()
-        .enumerate()
-        .any(|(index, language)| spec.languages[..index].contains(language))
-    {
-        return Err(capability::invalid("languages must not contain duplicates"));
-    }
-    if spec.timezone.is_empty() || !valid_timezone(&spec.timezone) {
-        return Err(capability::invalid("timezone has invalid format"));
-    }
+    let locale = normalize_locale(&spec.languages, &spec.timezone, None)?;
     if !(320..=7680).contains(&spec.window.width) || !(240..=4320).contains(&spec.window.height) {
         return Err(capability::invalid(format!(
             "window dimensions are outside the allowed range (width 320..=7680, height 240..=4320), got {}x{}",
@@ -272,29 +292,11 @@ pub fn validate_spec_with_manifest(
         &spec.platform_version,
         spec.platform,
     )?;
-    manifest.supports_string("fingerprint-brand", &spec.brand, spec.platform)?;
-    let kernel_major = manifest
-        .kernel_version
-        .split('.')
-        .next()
-        .and_then(|part| part.parse::<u32>().ok())
-        .ok_or_else(|| capability::invalid("manifest kernel version is invalid"))?;
-    let brand_major = spec
-        .brand_version
-        .split('.')
-        .next()
-        .and_then(|part| part.parse::<u32>().ok())
-        .ok_or_else(|| capability::invalid("brand_version has invalid format"))?;
-    if brand_major > kernel_major {
-        return Err(capability::invalid(
-            "brand_version cannot exceed kernel major version",
-        ));
-    }
-    manifest.supports_string(
-        "fingerprint-brand-version",
-        &spec.brand_version,
-        spec.platform,
-    )?;
+    // REQ-FP-005: brand, platform and version are one admission matrix, not
+    // three independent checks; the matrix is rebuilt from this manifest.
+    manifest
+        .brand_matrix()?
+        .supports(spec.platform, &spec.brand, &spec.brand_version)?;
     if spec.hardware_concurrency == 0 || spec.hardware_concurrency > 256 {
         return Err(capability::invalid(
             "hardware_concurrency must be between 1 and 256",
@@ -305,9 +307,9 @@ pub fn validate_spec_with_manifest(
         spec.hardware_concurrency,
         spec.platform,
     )?;
-    manifest.supports_string("lang", &spec.languages[0], spec.platform)?;
-    manifest.supports_string("accept-lang", &spec.languages.join(","), spec.platform)?;
-    manifest.supports_string("timezone", &spec.timezone, spec.platform)?;
+    manifest.supports_string("lang", &locale.languages[0], spec.platform)?;
+    manifest.supports_string("accept-lang", &locale.languages.join(","), spec.platform)?;
+    manifest.supports_string("timezone", &locale.timezone, spec.platform)?;
     manifest.supports_window(spec.window, spec.platform)?;
 
     if let Some(spoof) = &spec.spoof {
@@ -342,27 +344,24 @@ pub fn validate_spec_with_manifest(
     if spec.network.ipv6_mode != "block" {
         return Err(capability::invalid("network.ipv6_mode must be block"));
     }
-    if manifest.network_controls.doh_mode == NetworkDohMode::Unsupported
-        || manifest.network_controls.ipv6_mode == NetworkIpv6Mode::Unsupported
-    {
-        return Err(capability::unsupported(
-            "manifest cannot enforce required network controls",
-        ));
-    }
     Ok(ValidatedSpec {
         explicit: spec.clone(),
         derived: derive_traits(spec.seed),
         acknowledged_downgrade: None,
+        locale,
     })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedSpec {
+    /// The user's values, unchanged; warnings never rewrite them.
     pub explicit: FingerprintSpec,
     pub derived: DerivedTraits,
     /// 本次验证放行了一个默认禁止的保护关闭；调用方必须为它写审计事件
     /// `proxy.non_proxied_udp.disable`。`None` 表示没有任何降级被放行。
     pub acknowledged_downgrade: Option<NetworkDowngrade>,
+    /// 规范化后的语言与时区；调用方持久化时应写入这些值。
+    pub locale: NormalizedLocale,
 }
 
 /// 被高级确认放行的网络保护降级。
@@ -405,28 +404,11 @@ fn splitmix64(state: &mut u64) -> u64 {
     value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     value ^ (value >> 31)
 }
-fn valid_version(value: &str) -> bool {
+pub(crate) fn valid_version(value: &str) -> bool {
     let parts: Vec<_> = value.split('.').collect();
     !parts.is_empty()
         && parts.len() <= 4
         && parts
             .iter()
             .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-}
-fn valid_language(value: &str) -> bool {
-    let mut parts = value.split('-');
-    let Some(language) = parts.next() else {
-        return false;
-    };
-    (2..=3).contains(&language.len())
-        && language.bytes().all(|byte| byte.is_ascii_alphabetic())
-        && parts.all(|part| {
-            (2..=8).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        })
-}
-fn valid_timezone(value: &str) -> bool {
-    value
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'+' | b'-' | b'/'))
-        && !value.contains("//")
 }

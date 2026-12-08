@@ -14,6 +14,8 @@ pub mod check;
 pub mod routes;
 pub mod view;
 
+use std::sync::LazyLock;
+
 use mien_core::CoreError;
 use mien_core::error::ErrorCode;
 use mien_core::ports::proxy::{
@@ -26,6 +28,22 @@ use sqlx::SqlitePool;
 
 use crate::profiles::ApiError;
 use crate::state::AppState;
+
+/// 进程内检查串行锁：`chk:*` 资源的创建、探测、清理与接管时的孤儿清理
+/// 互斥，二者不会交错（`REQ-PROXY-013` / `REQ-PROXY-023`）。
+static CHECK_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+/// 控制面接管：删除上一个控制面崩溃时检查留下的 `chk:*` 入站、规则与出站，
+/// 并修复仍持有的 `rt:*` 绑定。与检查创建共用同一把锁。
+///
+/// # Errors
+/// 管理 API 不可用或持有绑定无法重放时返回稳定控制面错误。
+pub(crate) async fn take_over_check_resources(
+    engine: &crate::profiles::SharedEngine,
+) -> Result<mien_core::proxy::engine::Takeover, ApiError> {
+    let _serialized = CHECK_LOCK.lock().await;
+    engine.controller().take_over().map_err(ApiError::from_core)
+}
 
 /// 代理读操作 scope（`proxiesList`/`proxiesCheck`）。
 pub const SCOPE_READ: &str = "proxies.read";

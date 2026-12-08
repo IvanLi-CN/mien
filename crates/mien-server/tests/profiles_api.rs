@@ -15,6 +15,8 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::Response;
 use mien_core::ports::proxy::ProxyRepository;
+use mien_core::{CoreError, ErrorCode};
+use mien_server::profiles::ApiError;
 use mien_server::router;
 use mien_server::state::{AppState, AuthState, SecuritySettings};
 use serde_json::{Value, json};
@@ -220,7 +222,7 @@ fn profile_input(name: &str) -> Value {
 
 fn fingerprint() -> Value {
     json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "platform": "macos",
         "platform_version": "14.5",
         "brand": "Edge",
@@ -269,6 +271,42 @@ async fn create_profile(app: axum::Router, session: &Session, name: &str) -> Val
         .await;
     assert_eq!(response.status(), StatusCode::CREATED, "create {name}");
     body_json(response).await
+}
+
+/// 与上面相同，但指纹由调用方给出。
+async fn create_profile_with(
+    app: axum::Router,
+    session: &Session,
+    name: &str,
+    fingerprint: Value,
+) -> Value {
+    let mut input = profile_input(name);
+    input["fingerprint"] = fingerprint;
+    let response = Call::new(Method::POST, "/api/v1/profiles")
+        .cookie(session)
+        .csrf(session)
+        .origin()
+        .json(input)
+        .send(app)
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED, "create {name}");
+    body_json(response).await
+}
+
+/// 宿主对齐的指纹（`REQ-FP-008`）。
+///
+/// 跨系统画像需要显式确认，而 HTTP 启动契约没有该输入；真实内核用例要验证的是
+/// 启动与停止路径本身，所以它们的画像必须与宿主一致。
+fn host_fingerprint() -> Value {
+    let mut value = fingerprint();
+    if cfg!(target_os = "linux") {
+        value["platform"] = json!("linux");
+        value["platform_version"] = json!("6.8.0");
+    } else if cfg!(target_os = "windows") {
+        value["platform"] = json!("windows");
+        value["platform_version"] = json!("10.0.0");
+    }
+    value
 }
 
 // ---------------------------------------------------------------------------
@@ -722,6 +760,111 @@ fn starting_a_direct_profile_requires_the_server_direct_egress_switch() {
     });
 }
 
+// REQ-RUNTIME-014
+/// 宿主无法确认清单声明的沙箱机制时，服务端在创建代理资源与子进程之前拒绝。
+///
+/// 触发条件只来自钉住的内核清单声明与平台规则，不读运行中的 `seccomp` 或
+/// `unshare`：声明 `seatbelt` 时只有 macOS 能确认它，声明 `namespace` 时
+/// Linux 会去读真实内核，结论随 runner 漂移。后一种按「可能确认」处理并
+/// 打印显式跳过原因；与宿主无关的顺序断言在
+/// `mien-core` 的 `runtime::starter::a_sandbox_refusal_creates_no_proxy_resource_and_no_child`。
+#[test]
+fn an_unconfirmable_sandbox_refuses_before_any_proxy_resource() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let declared = AppState::manifest().expect("manifest").sandbox_kind.clone();
+    if mechanism_may_be_confirmed_here(&declared) {
+        eprintln!("skipped: this host may confirm the pinned manifest's `{declared}` sandbox");
+        return;
+    }
+
+    let (dir, state) = state();
+    let marker = dir.path().join("spawned");
+    let kernel = dir.path().join("kernel");
+    std::fs::write(
+        &kernel,
+        format!(
+            "#!/bin/sh\ntouch {}\nwhile :; do sleep 1; done\n",
+            marker.display()
+        ),
+    )
+    .expect("kernel script");
+    std::fs::set_permissions(&kernel, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let state = state.with_kernel_bin(Some(kernel));
+    let rt = runtime();
+    rt.block_on(async move {
+        let app = router(state.clone());
+        let session = login(app.clone()).await;
+        // 这里的主语是沙箱门禁；画像必须与宿主对齐，否则人格门禁会先返回
+        // `FINGERPRINT_INVALID`。
+        let created =
+            create_profile_with(app.clone(), &session, "unconfirmable", host_fingerprint()).await;
+        let id = created["id"].as_str().expect("id").to_owned();
+
+        let start = Call::new(Method::POST, format!("/api/v1/profiles/{id}/start"))
+            .cookie(&session)
+            .csrf(&session)
+            .origin()
+            .send(app.clone())
+            .await;
+        assert_eq!(start.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body_json(start).await["code"], "SANDBOX_UNAVAILABLE");
+
+        let pool = state.db().expect("db");
+        // 失败尝试只落一条 `failed`/`unknown` 行：它不得声称任何隔离结论，
+        // 也不得留下代理资源或子进程。
+        let row: (String, String, Option<String>) =
+            sqlx::query_as("SELECT state, isolation, last_error FROM runtimes WHERE profile_id=?1")
+                .bind(&id)
+                .fetch_one(pool)
+                .await
+                .expect("runtime row");
+        assert_eq!(row.0, "failed");
+        assert_eq!(row.1, "unknown");
+        assert_eq!(row.2.as_deref(), Some("SANDBOX_UNAVAILABLE"));
+        let outbounds: i64 = sqlx::query_scalar("SELECT count(*) FROM proxy_outbounds")
+            .fetch_one(pool)
+            .await
+            .expect("count outbounds");
+        assert_eq!(outbounds, 0, "a sandbox refusal creates no outbound");
+        let audits: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events \
+             WHERE event_type='runtime.running' AND profile_id=?1",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .expect("count audits");
+        assert_eq!(audits, 0, "a refused launch is not a running runtime");
+        assert!(!marker.exists(), "the kernel must not be spawned");
+    });
+}
+
+/// 钉住清单声明的机制在本平台是否可能被确认。
+///
+/// 只看平台规则，不调用探针：Linux 的 `namespace` 结论来自真实内核，无法在
+/// 这里预判，因此按「可能确认」处理。
+fn mechanism_may_be_confirmed_here(kind: &str) -> bool {
+    (kind == "seatbelt" && cfg!(target_os = "macos"))
+        || (kind == "namespace" && cfg!(target_os = "linux"))
+}
+
+// REQ-RUNTIME-014
+/// `SANDBOX_UNAVAILABLE` 在 HTTP 上固定是 500（`docs/ERROR-CODES.md`）。
+///
+/// 启动路径上没有一条所有宿主都确定无法确认的机制，所以映射单独钉住；它
+/// 既不依赖内核探针，也不依赖宿主平台。
+#[test]
+fn a_sandbox_refusal_maps_to_500_sandbox_unavailable() {
+    let error = ApiError::from_core(CoreError::validation(
+        ErrorCode::SandboxUnavailable,
+        "the manifest declares `seatbelt`, which is not the Linux namespace sandbox",
+    ));
+    assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(error.code, ErrorCode::SandboxUnavailable);
+    assert!(!error.retryable, "a sandbox verdict is not retryable");
+}
+
 // ---------------------------------------------------------------------------
 // 幂等
 // ---------------------------------------------------------------------------
@@ -744,7 +887,8 @@ fn idempotent_start_does_not_start_twice_and_conflicts_on_a_different_body() {
     rt.block_on(async move {
         let app = router(state.clone());
         let session = login(app.clone()).await;
-        let created = create_profile(app.clone(), &session, "idempotent").await;
+        let created =
+            create_profile_with(app.clone(), &session, "idempotent", host_fingerprint()).await;
         let id = created["id"].as_str().expect("id").to_owned();
 
         let first = Call::new(Method::POST, format!("/api/v1/profiles/{id}/start"))
@@ -1137,6 +1281,70 @@ fn unknown_fields_in_a_patch_are_422() {
     });
 }
 
+/// `VER-PROFILE-014`：窗口只经 `fingerprint.window`；顶层 `window` 与任意未知字段
+/// 都是 422 `VALIDATION_FAILED`，不会被静默忽略。
+#[test]
+fn create_rejects_a_top_level_window_and_unknown_fields() {
+    let (_dir, state) = state();
+    let rt = runtime();
+    rt.block_on(async move {
+        let app = router(state);
+        let session = login(app.clone()).await;
+
+        let mut with_window = profile_input("top-level-window");
+        with_window["window"] = json!({ "width": 800, "height": 600 });
+        let rejected = Call::new(Method::POST, "/api/v1/profiles")
+            .cookie(&session)
+            .csrf(&session)
+            .origin()
+            .json(with_window)
+            .send(app.clone())
+            .await;
+        assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body_json(rejected).await["code"], "VALIDATION_FAILED");
+
+        let mut unknown = profile_input("unknown-field");
+        unknown["display"] = json!("headful");
+        let rejected = Call::new(Method::POST, "/api/v1/profiles")
+            .cookie(&session)
+            .csrf(&session)
+            .origin()
+            .json(unknown)
+            .send(app.clone())
+            .await;
+        assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body_json(rejected).await["code"], "VALIDATION_FAILED");
+
+        // 静默忽略会在这里留下两行；被拒的请求不得写任何档案。
+        let listed = Call::new(Method::GET, "/api/v1/profiles")
+            .cookie(&session)
+            .send(app.clone())
+            .await;
+        assert_eq!(listed.status(), StatusCode::OK);
+        assert_eq!(
+            body_json(listed).await["items"]
+                .as_array()
+                .expect("items")
+                .len(),
+            0
+        );
+
+        // 只用 `fingerprint.window` 的请求被接受，窗口随规格保存。
+        let accepted = Call::new(Method::POST, "/api/v1/profiles")
+            .cookie(&session)
+            .csrf(&session)
+            .origin()
+            .json(profile_input("fingerprint-window"))
+            .send(app)
+            .await;
+        assert_eq!(accepted.status(), StatusCode::CREATED);
+        assert_eq!(
+            body_json(accepted).await["fingerprint"]["window"],
+            json!({ "width": 1280, "height": 720 })
+        );
+    });
+}
+
 #[test]
 fn grouping_and_tagging_round_trip_through_relations() {
     let (_dir, state) = state();
@@ -1217,6 +1425,54 @@ fn query_parsing_rejects_unknown_grid_and_accepts_the_openapi_defaults() {
 // 真实内核
 // ---------------------------------------------------------------------------
 
+// REQ-FP-008
+/// 跨系统画像在 HTTP 启动路径上必须被拒绝：控制面不替调用方确认。
+///
+/// 拒绝发生在 `StartProfile::start` 内、进程创建之前，所以这里只需要一个存在
+/// 的内核文件，不需要可执行的内核。
+#[test]
+fn an_unconfirmed_cross_system_persona_is_refused_over_http() {
+    let (dir, state) = state();
+    let kernel = dir.path().join("kernel-not-spawned");
+    std::fs::write(&kernel, b"#!/bin/sh\n").expect("kernel placeholder");
+    let rt = runtime();
+    let state = state.with_kernel_bin(Some(kernel));
+    rt.block_on(async move {
+        let app = router(state.clone());
+        let session = login(app.clone()).await;
+        // 与宿主不同的画像平台；夹具的 macOS 画像在 macOS 宿主上不成立，换 linux。
+        let mut cross = fingerprint();
+        if cfg!(target_os = "macos") {
+            cross["platform"] = json!("linux");
+            cross["platform_version"] = json!("6.8.0");
+        }
+        let created = create_profile_with(app.clone(), &session, "cross-system", cross).await;
+        let id = created["id"].as_str().expect("id").to_owned();
+
+        let start = Call::new(Method::POST, format!("/api/v1/profiles/{id}/start"))
+            .cookie(&session)
+            .csrf(&session)
+            .origin()
+            .send(app)
+            .await;
+        assert_eq!(start.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body_json(start).await["code"], "FINGERPRINT_INVALID");
+
+        // 被拒绝的启动只留下终态的失败行，不产生运行中的运行时。
+        let rows: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT state, last_error FROM runtimes WHERE profile_id=?1")
+                .bind(&id)
+                .fetch_all(state.db().expect("db"))
+                .await
+                .expect("runtime rows");
+        assert_eq!(
+            rows,
+            vec![("failed".to_owned(), Some("FINGERPRINT_INVALID".to_owned()))],
+            "a refused cross-system start is terminal and names the stable code"
+        );
+    });
+}
+
 /// 真实启动一次：`MIEN_KERNEL_BIN` 缺失时显式跳过。
 ///
 /// 覆盖 `REQ-API-021` 的 `isolation`/`direct`/`reduced_assurance` 与
@@ -1237,7 +1493,8 @@ fn real_kernel_start_reports_running_and_stops_cleanly() {
     rt.block_on(async move {
         let app = router(state.clone());
         let session = login(app.clone()).await;
-        let created = create_profile(app.clone(), &session, "real-kernel").await;
+        let created =
+            create_profile_with(app.clone(), &session, "real-kernel", host_fingerprint()).await;
         let id = created["id"].as_str().expect("id").to_owned();
 
         let started = Call::new(Method::POST, format!("/api/v1/profiles/{id}/start"))

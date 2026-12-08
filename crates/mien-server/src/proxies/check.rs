@@ -17,13 +17,11 @@
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Mutex;
 
 use mien_core::error::ErrorCode;
 use mien_core::ports::proxy::{ProxyId, ProxyKind, ProxyRepository, ProxySecret, ProxyView};
@@ -47,10 +45,6 @@ use crate::state::AppState;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 /// 节点 TCP 预检的独立上限：不让不可达节点吃掉全部预算。
 const MAX_REACH_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// 进程内检查串行锁：`chk:*` 资源的创建、探测与清理与其他检查互斥，
-/// 与接管时的孤儿清理共用同一把锁（`REQ-PROXY-013`/`REQ-PROXY-023`）。
-static CHECK_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 /// 一次检查的结果；节点失败用左值，控制面失败用 [`ApiError`]。
 type ProbeOutcome = Result<ParsedResponse, CheckErrorCode>;
@@ -90,7 +84,7 @@ pub async fn run(
     // 引擎不可用属于控制面失败：契约声明 503，而不是 200 的节点错误。
     let engine = ensure_engine(state).await?;
 
-    let _serialized = CHECK_LOCK.lock().await;
+    let _serialized = super::CHECK_LOCK.lock().await;
     let check_id = ProxyId::new().0;
     let inbound_tag = format!("chk:{check_id}:in");
     let rule_tag = format!("chk:{check_id}:rule");

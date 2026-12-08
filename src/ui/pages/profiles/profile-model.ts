@@ -64,7 +64,7 @@ export const defaultProfileInput: ProfileInput = {
   tags: [],
   notes: null,
   fingerprint: {
-    schema_version: 1,
+    schema_version: 2,
     platform: "macos",
     platform_version: "14.5",
     brand: "Edge",

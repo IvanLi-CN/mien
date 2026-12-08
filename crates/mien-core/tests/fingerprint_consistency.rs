@@ -13,10 +13,10 @@ use std::path::Path;
 use mien_core::ErrorCode;
 use mien_core::domain::profile::{CopyOptions, CreateProfile, ProfileMode};
 use mien_core::fingerprint::spec::{
-    FingerprintSpec, Network, Platform, Spoof, Webrtc, Window, derive_traits,
+    FingerprintSpec, Network, Platform, SCHEMA_VERSION, Spoof, Webrtc, Window, derive_traits,
 };
 use mien_core::fingerprint::{
-    Enforcement, build_launch_argv, load_pinned_manifest, validate_spec_with_manifest,
+    Enforcement, NetworkScope, build_launch_argv, load_pinned_manifest, validate_spec_with_manifest,
 };
 use mien_core::ports::repository::ProfileRepository;
 use mien_core::storage::{open_and_migrate, sqlite::SqliteProfileRepository};
@@ -30,7 +30,7 @@ const PROFILE_DIR: &str = "/synthetic/profile";
 
 fn spec(seed: u32) -> FingerprintSpec {
     FingerprintSpec {
-        schema_version: 1,
+        schema_version: SCHEMA_VERSION,
         seed,
         platform: Platform::Macos,
         platform_version: "14.5".to_owned(),
@@ -79,7 +79,6 @@ struct ExpectedControl<T> {
 fn status(value: &str) -> Enforcement {
     match value {
         "declared" => Enforcement::Declared,
-        "unverified" => Enforcement::Unverified,
         "unsupported" => Enforcement::Unsupported,
         other => panic!("unknown enforcement status `{other}`"),
     }
@@ -237,12 +236,23 @@ fn zero_seed_is_rejected_as_fingerprint_invalid() {
 fn repeated_launches_of_one_profile_produce_byte_identical_argv() {
     let manifest = load_pinned_manifest().expect("pinned manifest");
     let profile = spec(148_001);
-    let first = build_launch_argv(&profile, &manifest, Path::new(PROFILE_DIR)).expect("launch");
+    let first = build_launch_argv(
+        &profile,
+        &manifest,
+        Path::new(PROFILE_DIR),
+        NetworkScope::Direct,
+    )
+    .expect("launch");
     let first_bytes = first.argv.join("\u{0}").into_bytes();
 
     for launch in 1..3 {
-        let next = build_launch_argv(&profile, &manifest, Path::new(PROFILE_DIR))
-            .unwrap_or_else(|error| panic!("launch {launch}: {error}"));
+        let next = build_launch_argv(
+            &profile,
+            &manifest,
+            Path::new(PROFILE_DIR),
+            NetworkScope::Direct,
+        )
+        .unwrap_or_else(|error| panic!("launch {launch}: {error}"));
         assert_eq!(next.argv.len(), first.argv.len(), "launch {launch}");
         assert_eq!(
             next.argv.join("\u{0}").into_bytes(),
@@ -265,13 +275,23 @@ fn repeated_launches_of_one_profile_produce_byte_identical_argv() {
 fn one_hundred_builds_are_byte_identical_and_ignore_the_host_environment() {
     let manifest = load_pinned_manifest().expect("pinned manifest");
     let profile = spec(148_001);
-    let baseline = build_launch_argv(&profile, &manifest, Path::new(PROFILE_DIR))
-        .expect("launch")
-        .argv;
+    let baseline = build_launch_argv(
+        &profile,
+        &manifest,
+        Path::new(PROFILE_DIR),
+        NetworkScope::Direct,
+    )
+    .expect("launch")
+    .argv;
 
     for launch in 0..100 {
-        let next = build_launch_argv(&profile, &manifest, Path::new(PROFILE_DIR))
-            .unwrap_or_else(|error| panic!("launch {launch}: {error}"));
+        let next = build_launch_argv(
+            &profile,
+            &manifest,
+            Path::new(PROFILE_DIR),
+            NetworkScope::Direct,
+        )
+        .unwrap_or_else(|error| panic!("launch {launch}: {error}"));
         assert_eq!(next.argv, baseline, "launch {launch} is not byte-identical");
     }
 
@@ -283,8 +303,13 @@ fn one_hundred_builds_are_byte_identical_and_ignore_the_host_environment() {
         let previous = std::env::var_os(key);
         // SAFETY: 本二进制里的其余用例都不读这三个变量，也不并发读写进程环境。
         unsafe { std::env::set_var(key, value) };
-        let plan = build_launch_argv(&profile, &manifest, Path::new(PROFILE_DIR))
-            .unwrap_or_else(|error| panic!("{key}: {error}"));
+        let plan = build_launch_argv(
+            &profile,
+            &manifest,
+            Path::new(PROFILE_DIR),
+            NetworkScope::Direct,
+        )
+        .unwrap_or_else(|error| panic!("{key}: {error}"));
         // SAFETY: 同上；恢复原值后再断言，避免把环境影响留给后面的用例。
         match previous {
             Some(previous) => unsafe { std::env::set_var(key, previous) },
@@ -297,10 +322,20 @@ fn one_hundred_builds_are_byte_identical_and_ignore_the_host_environment() {
 #[test]
 fn different_seeds_change_only_the_fingerprint_flag_value() {
     let manifest = load_pinned_manifest().expect("pinned manifest");
-    let low =
-        build_launch_argv(&spec(148_001), &manifest, Path::new(PROFILE_DIR)).expect("launch plan");
-    let high =
-        build_launch_argv(&spec(148_002), &manifest, Path::new(PROFILE_DIR)).expect("launch plan");
+    let low = build_launch_argv(
+        &spec(148_001),
+        &manifest,
+        Path::new(PROFILE_DIR),
+        NetworkScope::Direct,
+    )
+    .expect("launch plan");
+    let high = build_launch_argv(
+        &spec(148_002),
+        &manifest,
+        Path::new(PROFILE_DIR),
+        NetworkScope::Direct,
+    )
+    .expect("launch plan");
 
     assert_eq!(low.argv.len(), high.argv.len());
     let seed_index = low
@@ -440,8 +475,13 @@ fn golden_consistency_fixture_matches_all_three_launches() {
     assert_eq!(golden.expected_argv_runs.len(), 3, "{}", golden.case);
 
     for expected in &golden.expected_argv_runs {
-        let plan = build_launch_argv(&golden.spec, &manifest, Path::new(PROFILE_DIR))
-            .unwrap_or_else(|error| panic!("{}: {error}", golden.case));
+        let plan = build_launch_argv(
+            &golden.spec,
+            &manifest,
+            Path::new(PROFILE_DIR),
+            NetworkScope::Direct,
+        )
+        .unwrap_or_else(|error| panic!("{}: {error}", golden.case));
         assert_eq!(&plan.argv, expected, "{}", golden.case);
         assert_eq!(
             plan.network.doh_mode.value, golden.expected_network.doh_mode.value,

@@ -5,7 +5,7 @@
 //! - [`RuntimeAdmission`] 是 `max_concurrent_runtimes` 信号量。槽位从启动被接纳开始，
 //!   一直持有到运行时进入终态，因此超限在创建任何进程之前就返回 `RUNTIME_CONFLICT`，
 //!   停止或终态清理会立即释放槽位。
-//! - [`Backoff`] 是内核与共享引擎共用的有界重启阶梯（`1s, 2s, 4s, 8s`）。
+//! - [`Backoff`] 是内核与共享引擎共用的有界重启阶梯（`1s, 2s, 4s`）。
 //!   [`Backoff::next_delay`] 返回 `None` 表示窗口耗尽，调用方必须先完成 teardown，
 //!   再写终态失败，不得再次拉起进程。
 
@@ -23,11 +23,12 @@ use crate::error::{CoreError, ErrorCode};
 pub const DEFAULT_MAX_CONCURRENT_RUNTIMES: usize = 10;
 
 /// 内核或共享引擎连续崩溃后的重启间隔。
-pub const DEFAULT_RESTART_DELAYS: [Duration; 4] = [
+///
+/// 三次是 SPEC REQ-RUNTIME-010 的上限：第四次连续崩溃不再重启，写 `failed`。
+pub const DEFAULT_RESTART_DELAYS: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
     Duration::from_secs(4),
-    Duration::from_secs(8),
 ];
 
 /// 并发运行时准入闸门。
@@ -201,17 +202,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_ladder_is_one_two_four_eight_seconds() {
+    fn the_default_ladder_is_one_two_four_seconds() {
         let mut backoff = Backoff::default();
-        assert_eq!(backoff.max_attempts(), 4);
+        assert_eq!(backoff.max_attempts(), 3);
         let ladder: Vec<_> = std::iter::from_fn(|| backoff.next_delay()).collect();
         assert_eq!(
             ladder,
-            [1, 2, 4, 8].map(Duration::from_secs).to_vec(),
-            "kernel and engine crashes share the documented ladder"
+            [1, 2, 4].map(Duration::from_secs).to_vec(),
+            "kernel and engine crashes share the documented three-step ladder"
+        );
+        assert!(
+            ladder.windows(2).all(|pair| pair[0] < pair[1]),
+            "the ladder must increase strictly: {ladder:?}"
         );
         assert!(backoff.exhausted());
-        assert_eq!(backoff.next_delay(), None, "no fifth restart");
+        assert_eq!(backoff.next_delay(), None, "no fourth restart");
     }
 
     #[test]

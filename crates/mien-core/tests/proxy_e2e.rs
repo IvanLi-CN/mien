@@ -41,16 +41,21 @@ use std::{
 };
 
 use mien_core::{
+    domain::profile::{Profile, ProfileId, ProfileMode, ProfileStatus},
+    fingerprint::spec::{FingerprintSpec, Platform},
     proxy::{
-        api::XrayApi,
+        api::{self, XrayApi},
         attach::GatewayAttach,
-        engine::{EngineController, EngineProcess, EngineState},
+        engine::{EngineBinary, EngineController, EngineProcess, EngineState},
         keys::{
             Credentials, MuxSettings, ProxyConfig, ProxyProtocol, TlsSettings, Transport,
             build_outbound,
         },
     },
-    runtime::ProxyAttach,
+    runtime::{
+        ProxyAttach, RestartPolicy, RuntimeState, RuntimeSupervisor, StartProfile,
+        probe::{process_alive, process_belongs_to},
+    },
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -90,6 +95,15 @@ fn digest(path: &Path) -> String {
 fn free_port() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.local_addr().unwrap().port()
+}
+
+/// 服务端显式无沙箱门禁：脚本内核在清单里没有沙箱机制，只有显式开关加
+/// 包含性探针才允许启动。
+fn unsandboxed_server_gate() -> mien_core::runtime::SandboxGate {
+    fn pass(_: &str) -> Result<(), mien_core::CoreError> {
+        Ok(())
+    }
+    mien_core::runtime::SandboxGate::server(true, Some(Arc::new(pass)))
 }
 
 // ---------------------------------------------------------------------------
@@ -814,12 +828,21 @@ async fn proxied_traffic_traverses_shared_engine(name: &str) {
             .any(|outbound| outbound.tag == spec.tag),
         "{name}: shared outbound survived detach"
     );
-    assert!(
-        TcpStream::connect(("127.0.0.1", binding.proxy_port))
+    // Xray 关闭入站监听是异步的：`RemoveInbound` 返回不代表端口已释放。
+    let closed_by = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if TcpStream::connect(("127.0.0.1", binding.proxy_port))
             .await
-            .is_err(),
-        "{name}: runtime inbound port still open after detach"
-    );
+            .is_err()
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < closed_by,
+            "{name}: runtime inbound port still open after detach"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     engine.stop(Duration::from_secs(2)).await.unwrap();
     server.kill();
 }
@@ -1009,7 +1032,8 @@ async fn dead_node_never_reaches_origin() {
     );
     let _ = attach;
     if engine.api().probe().await.is_ok() {
-        engine.stop(Duration::from_secs(1)).await.unwrap();
+        // 节点已被杀掉，引擎可能已经不健康；清理失败不改变本用例的结论。
+        let _ = engine.stop(Duration::from_secs(1)).await;
     }
 }
 
@@ -1065,6 +1089,225 @@ async fn engine_api_is_not_reachable_from_a_lan_address() {
     drop(engine);
 }
 
+// VER-PROXY-017
+/// 运行档案入站只绑定回环：非回环地址连不上；运行时结算后端口关闭。
+///
+/// 管理 API 的回环绑定由 `engine_api_is_not_reachable_from_a_lan_address` 钉住；
+/// 这里钉住同一引擎创建的运行档案入站，避免只测控制面端口而放过数据面。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_runtime_inbound_is_loopback_only_and_closes_after_release() {
+    let Some(bin) = binary() else { return };
+    let Some(lan) = local_lan_ip() else {
+        eprintln!("skipped: this host has no non-loopback IPv4 address");
+        return;
+    };
+    let engine = EngineProcess::start(&bin, &digest(&bin))
+        .await
+        .expect("start the engine");
+    let controller = Arc::new(EngineController::new(engine.api()));
+    controller.set_state(EngineState::Running);
+    let spec = build_outbound(
+        &ProxyConfig {
+            protocol: ProxyProtocol::Vless,
+            server: "127.0.0.1".into(),
+            port: 1,
+            transport: Transport::Tcp,
+            tls: TlsSettings::default(),
+            mux: MuxSettings::default(),
+            options: BTreeMap::new(),
+            credentials: Credentials {
+                values: [("id".into(), "00000000-0000-4000-8000-000000000017".into())]
+                    .into_iter()
+                    .collect(),
+            },
+        },
+        b"loopback-inbound",
+    )
+    .expect("spec");
+    let attach = GatewayAttach::new(controller, spec);
+    let runtime = "t20-loopback-inbound";
+    let attachment = attach.attach(runtime).expect("attach");
+    let port = attachment.port;
+
+    assert!(
+        TcpStream::connect(("127.0.0.1", port)).await.is_ok(),
+        "the runtime inbound must serve loopback"
+    );
+    let blocked = std::net::TcpStream::connect_timeout(
+        &(lan, port).into(),
+        std::time::Duration::from_secs(2),
+    );
+    assert!(
+        blocked.is_err(),
+        "the runtime inbound answered on {lan}:{port}; it must bind loopback only"
+    );
+
+    attach.detach(runtime).expect("detach");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while TcpStream::connect(("127.0.0.1", port)).await.is_ok()
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        TcpStream::connect(("127.0.0.1", port)).await.is_err(),
+        "the inbound port must close once the runtime settles"
+    );
+    let api = engine.api();
+    assert!(
+        api.list_inbounds()
+            .expect("inbounds")
+            .iter()
+            .all(|inbound| inbound.tag != format!("rt:{runtime}:in")),
+        "the runtime inbound survived its teardown"
+    );
+    assert!(
+        api.list_rules()
+            .expect("rules")
+            .iter()
+            .all(|rule| rule.tag != format!("rt:{runtime}:rule")),
+        "the runtime rule survived its teardown"
+    );
+    drop(engine);
+}
+
+// VER-PROXY-023
+/// 控制面崩溃注入：引擎继续运行，遗留的 `chk:*` 入站/规则/出站由接管清除，
+/// 有效 `rt:*` 资源保留。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn takeover_clears_check_resources_and_keeps_runtime_resources() {
+    let Some(bin) = binary() else { return };
+    let engine = EngineProcess::start(&bin, &digest(&bin))
+        .await
+        .expect("start the engine");
+    let api = engine.api();
+
+    // 上一个控制面留下的运行档案资源。
+    let runtime = "t20-takeover";
+    let runtime_port = free_port();
+    api::ensure_inbound(
+        &*api,
+        api::Inbound {
+            tag: format!("rt:{runtime}:in"),
+            listen: "127.0.0.1".into(),
+            port: runtime_port,
+            protocol: "http".into(),
+            settings: json!({}),
+        },
+    )
+    .expect("runtime inbound");
+    api::ensure_rule(
+        &*api,
+        api::Rule {
+            tag: format!("rt:{runtime}:rule"),
+            inbound_tag: format!("rt:{runtime}:in"),
+            outbound_tag: "block".into(),
+        },
+    )
+    .expect("runtime rule");
+
+    // 检查中途崩溃留下的三项 `chk:*` 资源。
+    let check = "crashed-check";
+    api::ensure_inbound(
+        &*api,
+        api::Inbound {
+            tag: format!("chk:{check}:in"),
+            listen: "127.0.0.1".into(),
+            port: free_port(),
+            protocol: "http".into(),
+            settings: json!({}),
+        },
+    )
+    .expect("check inbound");
+    let check_spec = build_outbound(
+        &ProxyConfig {
+            protocol: ProxyProtocol::Vless,
+            server: "127.0.0.1".into(),
+            port: 1,
+            transport: Transport::Tcp,
+            tls: TlsSettings::default(),
+            mux: MuxSettings::default(),
+            options: BTreeMap::new(),
+            credentials: Credentials {
+                values: [("id".into(), "00000000-0000-4000-8000-000000000023".into())]
+                    .into_iter()
+                    .collect(),
+            },
+        },
+        b"takeover-check",
+    )
+    .expect("check spec");
+    api::ensure_outbound(
+        &*api,
+        api::Outbound {
+            tag: format!("chk:{check}:out"),
+            protocol: check_spec.protocol.clone(),
+            mux: check_spec.mux,
+            transport: Transport::Tcp,
+            settings: check_spec.settings.clone(),
+            stream_settings: check_spec.stream_settings.clone(),
+        },
+    )
+    .expect("check outbound");
+    api::ensure_rule(
+        &*api,
+        api::Rule {
+            tag: format!("chk:{check}:rule"),
+            inbound_tag: format!("chk:{check}:in"),
+            outbound_tag: format!("chk:{check}:out"),
+        },
+    )
+    .expect("check rule");
+
+    // 控制面崩溃：进程内绑定消失，引擎与它的资源仍在。
+    let previous = Arc::new(EngineController::new(api.clone()));
+    previous.set_state(EngineState::Running);
+    drop(previous);
+
+    // 接管的新控制面没有检查 lease，也没有旧绑定。
+    let next = EngineController::new(api.clone());
+    next.set_state(EngineState::Running);
+    let report = next.take_over().expect("takeover");
+    assert_eq!(report.checks_removed, 3, "three leftover check resources");
+    assert_eq!(
+        report.bindings_repaired, 0,
+        "no in-process binding survives"
+    );
+
+    let inbounds = api.list_inbounds().expect("inbounds");
+    assert!(
+        inbounds
+            .iter()
+            .all(|inbound| !inbound.tag.starts_with("chk:")),
+        "a leftover check inbound survived: {inbounds:?}"
+    );
+    assert!(
+        inbounds
+            .iter()
+            .any(|inbound| inbound.tag == format!("rt:{runtime}:in")),
+        "a valid runtime inbound must survive"
+    );
+    let rules = api.list_rules().expect("rules");
+    assert!(
+        rules.iter().all(|rule| !rule.tag.starts_with("chk:")),
+        "a leftover check rule survived: {rules:?}"
+    );
+    assert!(
+        rules
+            .iter()
+            .any(|rule| rule.tag == format!("rt:{runtime}:rule")),
+        "a valid runtime rule must survive"
+    );
+    let outbounds = api.list_outbounds().expect("outbounds");
+    assert!(
+        outbounds
+            .iter()
+            .all(|outbound| !outbound.tag.starts_with("chk:")),
+        "a leftover check outbound survived: {outbounds:?}"
+    );
+    drop(engine);
+}
+
 /// 返回本机的一个非回环 IPv4 地址。
 fn local_lan_ip() -> Option<std::net::Ipv4Addr> {
     let output = std::process::Command::new("ifconfig").output().ok()?;
@@ -1082,4 +1325,386 @@ fn local_lan_ip() -> Option<std::net::Ipv4Addr> {
         }
     }
     None
+}
+
+/// 测试用服务端门禁：显式 `ALLOW_UNSANDBOXED=1` 且包含性探针通过。
+fn proxied_profile() -> Profile {
+    Profile {
+        id: ProfileId::new(),
+        name: "rebuild".into(),
+        status: ProfileStatus::Active,
+        fingerprint: FingerprintSpec::fresh(Platform::Macos).expect("spec"),
+        start_url: None,
+        notes: None,
+        kernel_version: "148".into(),
+        mode: ProfileMode::Headful,
+        automation_api: false,
+        proxy_id: Some("proxy-1".into()),
+        created_at: "2026-01-01T00:00:00Z".into(),
+        updated_at: "2026-01-01T00:00:00Z".into(),
+        archived_at: None,
+        deleted_at: None,
+        deletion_error: None,
+    }
+}
+
+/// VER-PROXY-022: killing the shared engine makes the proxied runtime's only
+/// egress fail closed, keeps the live kernel running on its original
+/// `proxy_port`, and a bounded rebuild on the same management API port restores
+/// the outbound, inbound and rule so the kernel keeps running.
+///
+/// Gated on `MIEN_XRAY_BIN` like the rest of this file; the kernel is a stub
+/// process because this clause is about the engine reaction, not Chromium.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_xray_rebuild_restores_a_live_kernel_on_its_original_port() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let Some(bin) = binary() else { return };
+    let bin_sha = digest(&bin);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+
+    // A live, attributable stub kernel; the engine under test is real.
+    let kernel = dir.path().join("kernel");
+    std::fs::write(&kernel, "#!/bin/sh\nwhile :; do sleep 1; done\n").expect("kernel script");
+    std::fs::set_permissions(&kernel, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let kernel_sha = digest(&kernel);
+
+    let engine = EngineProcess::start(&bin, &bin_sha).await.expect("engine");
+    let api_port = engine.api_port();
+    let engine_pid = engine.pid().expect("engine pid");
+    let controller = Arc::new(EngineController::new(engine.api()));
+    controller.set_state(EngineState::Running);
+    controller.register_binary(EngineBinary {
+        path: bin.clone(),
+        sha256: bin_sha.clone(),
+    });
+    controller.set_rebuild_delays(&[Duration::from_millis(20)]);
+    // The adopted process records the management API port a rebuild must reuse.
+    controller.adopt_engine(engine, "boot").await;
+
+    let spec = build_outbound(
+        &ProxyConfig {
+            protocol: ProxyProtocol::Vless,
+            server: "127.0.0.1".into(),
+            port: free_port(),
+            transport: Transport::Tcp,
+            tls: TlsSettings::default(),
+            mux: MuxSettings::default(),
+            options: BTreeMap::new(),
+            credentials: Credentials {
+                values: [("id".into(), "00000000-0000-4000-8000-000000000007".into())]
+                    .into_iter()
+                    .collect(),
+            },
+        },
+        b"rebuild-master",
+    )
+    .expect("spec");
+    let attach = GatewayAttach::new(controller.clone(), spec.clone());
+    let profile = proxied_profile();
+    let manifest = mien_core::fingerprint::load_pinned_manifest().expect("manifest");
+    let supervisor = RuntimeSupervisor::new(&root);
+    let runtime_id = format!("rt-{}", profile.id.0);
+    let request = StartProfile {
+        profile: &profile,
+        binary: kernel.clone(),
+        binary_sha256: kernel_sha,
+        manifest: &manifest,
+        data_root: root.clone(),
+        sandbox_kind: "none".into(),
+        sandbox: unsandboxed_server_gate(),
+        proxy: Some(&attach),
+        stop_timeout: Duration::from_secs(2),
+        restart: RestartPolicy::none(),
+        persona_confirmed: true,
+    };
+    let started = request
+        .start(&supervisor, &runtime_id)
+        .await
+        .expect("start");
+    assert_eq!(started.snapshot.state, RuntimeState::Running);
+    let proxy_port = started.snapshot.proxy_port.expect("proxy port");
+    let kernel_pid = started.snapshot.pid.expect("kernel pid");
+    assert!(
+        process_belongs_to(kernel_pid, &kernel, &runtime_id),
+        "the live kernel must be attributable to this runtime"
+    );
+    let binding = controller.binding(&runtime_id).expect("binding");
+    assert_eq!(binding.proxy_port, proxy_port);
+
+    // Kill the engine the way an OS-level crash would.
+    unsafe { libc::kill(engine_pid as i32, libc::SIGKILL) };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    // A killed child whose handle is still held reads as alive through
+    // `kill(pid, 0)` until it is reaped, so the closed management API port is
+    // the observable proof that the engine exited.
+    while TcpStream::connect(("127.0.0.1", api_port)).await.is_ok()
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        TcpStream::connect(("127.0.0.1", api_port)).await.is_err(),
+        "the engine did not exit"
+    );
+
+    // Fail closed: the runtime's only egress (its loopback inbound) is gone,
+    // while the kernel itself keeps running.
+    assert!(
+        TcpStream::connect(("127.0.0.1", proxy_port)).await.is_err(),
+        "the proxy inbound must not accept traffic after the engine crash"
+    );
+    assert!(process_alive(kernel_pid));
+    controller.fail_closed();
+    assert_eq!(controller.state(), EngineState::Failed);
+    assert!(
+        supervisor.state(&runtime_id).expect("record").state == RuntimeState::Running,
+        "the live kernel keeps its state during recovery"
+    );
+
+    // Bounded rebuild on the same management API port.
+    controller.rebuild().await.expect("bounded rebuild");
+    assert_eq!(controller.state(), EngineState::Running);
+    let rebuilt_api = api::GrpcXrayApi::connect(([127, 0, 0, 1], api_port).into())
+        .await
+        .expect("rebuilt API");
+    let outbounds = rebuilt_api.list_outbounds().expect("outbounds");
+    assert!(
+        outbounds.iter().any(|outbound| outbound.tag == spec.tag),
+        "the shared outbound was not replayed"
+    );
+    let inbounds = rebuilt_api.list_inbounds().expect("inbounds");
+    assert!(
+        inbounds
+            .iter()
+            .any(|inbound| inbound.tag == binding.inbound_tag),
+        "the runtime inbound was not recreated"
+    );
+    let rules = rebuilt_api.list_rules().expect("rules");
+    assert!(
+        rules.iter().any(|rule| rule.tag == binding.rule_tag),
+        "the runtime rule was not replayed"
+    );
+    assert_eq!(
+        controller.ref_count(&spec.key),
+        1,
+        "the binding was not lost"
+    );
+
+    // The kernel kept running and its original port serves again.
+    assert!(process_alive(kernel_pid));
+    assert!(process_belongs_to(kernel_pid, &kernel, &runtime_id));
+    assert_eq!(
+        supervisor.state(&runtime_id).expect("record").proxy_port,
+        Some(proxy_port),
+        "the kernel must keep its original proxy port"
+    );
+    assert!(
+        TcpStream::connect(("127.0.0.1", proxy_port)).await.is_ok(),
+        "the rebuilt inbound must accept traffic again"
+    );
+    assert_eq!(
+        controller.binding(&runtime_id).expect("binding").proxy_port,
+        proxy_port
+    );
+
+    request.stop(&supervisor, &runtime_id).await.expect("stop");
+    assert!(!process_alive(kernel_pid));
+}
+
+/// VER-PROXY-003: 全宿主只有一个 Xray 引擎。
+///
+/// 三个运行档案经同一个控制器挂到同一个引擎：两个不同 key、一个复用第一个
+/// key。入站/端口/规则按档案隔离，出站按 key 共享；释放一个档案只删它自己
+/// 的入站与规则，共享出站留到最后一个引用归零。
+///
+/// Gated on `MIEN_XRAY_BIN` like the rest of this file. The process count reads
+/// the engine's own private config directory, so a second engine would be
+/// visible even if it were started outside the controller.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_engine_serves_isolated_runtimes_and_shares_the_same_key_outbound() {
+    let Some(bin) = binary() else { return };
+    let mut engine = EngineProcess::start(&bin, &digest(&bin))
+        .await
+        .expect("engine");
+    let controller = Arc::new(EngineController::with_fallback(engine.api(), false));
+    controller.set_state(EngineState::Running);
+
+    let spec = |credential: &str| {
+        build_outbound(
+            &ProxyConfig {
+                protocol: ProxyProtocol::Vless,
+                server: "127.0.0.1".into(),
+                port: 1,
+                transport: Transport::Tcp,
+                tls: TlsSettings::default(),
+                mux: MuxSettings::default(),
+                options: BTreeMap::new(),
+                credentials: Credentials {
+                    values: [("id".to_owned(), credential.to_owned())]
+                        .into_iter()
+                        .collect(),
+                },
+            },
+            b"proxy-e2e-003-master",
+        )
+        .expect("spec")
+    };
+    let first = spec("00000000-0000-4000-8000-000000000011");
+    let second = spec("00000000-0000-4000-8000-000000000012");
+    let attach_first = GatewayAttach::new(controller.clone(), first.clone());
+    let attach_second = GatewayAttach::new(controller.clone(), second.clone());
+
+    let one = attach_first.attach("rt-one").expect("rt-one");
+    let two = attach_second.attach("rt-two").expect("rt-two");
+    let three = attach_first.attach("rt-three").expect("rt-three");
+
+    // 单引擎：三个档案只对应一个真实进程。
+    let processes = engine_processes(engine.private_dir());
+    assert_eq!(
+        processes.len(),
+        1,
+        "one Xray engine per host, saw {processes:?}"
+    );
+
+    // 每个运行档案有独立的入站、端口与规则。
+    assert_ne!(one.port, two.port, "runtime ports must be independent");
+    assert_ne!(one.port, three.port, "runtime ports must be independent");
+    assert_ne!(two.port, three.port, "runtime ports must be independent");
+    let api = engine.api();
+    // `ListInbounds`/`ListRule` only return tags; the port and the
+    // inbound->outbound mapping are asserted by the `Fake` unit test, and the
+    // attachment port is what the browser would be pointed at.
+    let inbounds = api.list_inbounds().expect("inbounds");
+    let rules = api.list_rules().expect("rules");
+    for (runtime, attachment) in [("rt-one", &one), ("rt-two", &two), ("rt-three", &three)] {
+        assert!(
+            inbounds
+                .iter()
+                .any(|inbound| inbound.tag == format!("rt:{runtime}:in")),
+            "{runtime}: inbound missing"
+        );
+        assert!(
+            rules
+                .iter()
+                .any(|rule| rule.tag == format!("rt:{runtime}:rule")),
+            "{runtime}: rule missing"
+        );
+        let binding = controller.binding(runtime).expect("binding");
+        assert_eq!(
+            binding.proxy_port, attachment.port,
+            "{runtime}: binding port must match the attachment"
+        );
+    }
+
+    // 相同 key 的档案共享一个出站；不同 key 不共享。
+    assert_eq!(controller.ref_count(&first.key), 2);
+    assert_eq!(controller.ref_count(&second.key), 1);
+    let outbounds = api.list_outbounds().expect("outbounds");
+    assert_eq!(
+        outbounds.iter().filter(|out| out.tag == first.tag).count(),
+        1,
+        "the same key must have exactly one outbound"
+    );
+    assert_eq!(
+        outbounds.iter().filter(|out| out.tag == second.tag).count(),
+        1,
+        "a different key must have its own outbound"
+    );
+
+    // 停止：只释放自己的入站与规则；共享出站留到最后一个引用归零。
+    assert!(
+        !controller.release("rt-one").expect("release rt-one"),
+        "the shared outbound survives while rt-three holds it"
+    );
+    assert_eq!(controller.ref_count(&first.key), 1);
+    assert!(
+        !api.list_inbounds()
+            .expect("inbounds")
+            .iter()
+            .any(|inbound| inbound.tag == "rt:rt-one:in"),
+        "the stopped runtime's inbound must be gone"
+    );
+    assert!(
+        !api.list_rules()
+            .expect("rules")
+            .iter()
+            .any(|rule| rule.tag == "rt:rt-one:rule"),
+        "the stopped runtime's rule must be gone"
+    );
+    assert!(
+        api.list_outbounds()
+            .expect("outbounds")
+            .iter()
+            .any(|outbound| outbound.tag == first.tag),
+        "the shared outbound stays while another runtime holds it"
+    );
+
+    assert!(
+        controller.release("rt-three").expect("release rt-three"),
+        "the last holder removes the shared outbound"
+    );
+    assert_eq!(controller.ref_count(&first.key), 0);
+    let outbounds = api.list_outbounds().expect("outbounds");
+    assert!(
+        !outbounds.iter().any(|outbound| outbound.tag == first.tag),
+        "the shared outbound must be removed at zero references"
+    );
+    assert!(
+        outbounds.iter().any(|outbound| outbound.tag == second.tag),
+        "the other key's outbound must survive"
+    );
+
+    assert!(controller.release("rt-two").expect("release rt-two"));
+    assert!(
+        api.list_inbounds()
+            .expect("inbounds")
+            .iter()
+            .all(|inbound| !inbound.tag.starts_with("rt:")),
+        "no runtime inbound may remain"
+    );
+    assert!(
+        api.list_rules()
+            .expect("rules")
+            .iter()
+            .all(|rule| !rule.tag.starts_with("rt:")),
+        "no runtime rule may remain"
+    );
+    assert!(
+        api.list_outbounds()
+            .expect("outbounds")
+            .iter()
+            .all(|outbound| outbound.tag == "block"),
+        "no runtime outbound may remain"
+    );
+
+    // `stop()` also removes the private directory, which can race the log
+    // writer that is being aborted; the resource assertions above are the
+    // subject here, so kill the process and let `Drop` clean the directory.
+    engine.force_kill().await.expect("engine stop");
+}
+
+/// 列出以 `private_dir` 为配置目录的进程；引擎的 argv 只有 `run` 和
+/// `-config=<private_dir>/bootstrap.json`，因此这是“同一个引擎”的直接证据。
+#[cfg(unix)]
+fn engine_processes(private_dir: &Path) -> Vec<String> {
+    let output = Command::new("ps")
+        .args(["-axww", "-o", "pid=,args="])
+        .output()
+        .expect("ps");
+    assert!(
+        output.status.success(),
+        "ps failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let needle = private_dir.display().to_string();
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.contains(&needle))
+        .map(str::to_owned)
+        .collect()
 }

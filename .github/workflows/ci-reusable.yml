@@ -274,7 +274,7 @@ jobs:
             -e MIEN_PUBLIC_URL=http://127.0.0.1:18787 \
             -e MIEN_ALLOW_DIRECT_EGRESS=1 \
             --stop-timeout 20 mien-server:local
-          trap 'docker rm -f mien-accept >/dev/null 2>&1 || true' EXIT
+          trap 'docker rm -f mien-accept mien-screen-custom >/dev/null 2>&1 || true' EXIT
           # The image ships `curl` but no `wget`, and the health probe is the
           # shipped script rather than a hand-written one: probing with a tool the
           # image does not have reports an unhealthy container that is in fact
@@ -286,6 +286,24 @@ jobs:
             [ "$i" = 60 ] && { echo 'container never became healthy' >&2; docker logs mien-accept; exit 1; }
             sleep 1
           done
+          # `VER-RUNTIME-007` 的两个几何：默认值已由主容器的 `display` 阶段断言；
+          # 这里用同一个镜像、同一个 entrypoint 以 `MIEN_SCREEN` 启动第二个容器，
+          # 只跑显示栈（`sleep` 代替 server），再由 `display` 阶段读 `xdpyinfo`
+          # 与 openbox。两个容器共用一份断言，不是第二套运行方式。
+          docker rm -f mien-screen-custom >/dev/null 2>&1 || true
+          docker run -d --name mien-screen-custom \
+            --cap-drop ALL --security-opt no-new-privileges \
+            -e MIEN_SCREEN=1280x1024x24 \
+            --stop-timeout 20 mien-server:local sleep infinity
+          for i in $(seq 1 60); do
+            if docker exec mien-screen-custom xdpyinfo -display :99 >/dev/null 2>&1; then
+              echo "custom screen ready after ${i}s"; break
+            fi
+            [ "$i" = 60 ] && { echo 'custom-screen container never started its display' >&2; docker logs mien-screen-custom; exit 1; }
+            sleep 1
+          done
+          docker exec -e MIEN_VERIFY_PHASE=display mien-screen-custom \
+            verify-server.sh | tee "$GITHUB_WORKSPACE/container-screen-custom.txt"
           # Ubuntu 24.04 默认 `kernel.apparmor_restrict_unprivileged_userns=1`，它会
           # 连带禁止容器内创建 user namespace；而本产品的 fail-closed 契约要求
           # Chromium 必须真的进 namespace，否则拒绝启动。runner 有 sudo，先放开
@@ -326,7 +344,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: container-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
-          path: container-acceptance.txt
+          path: |
+            container-acceptance.txt
+            container-screen-custom.txt
           retention-days: 14
       - name: Upload failed Playwright traces
         if: failure() && hashFiles('ui/test-results/**') != ''
