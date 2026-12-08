@@ -32,6 +32,7 @@
     "Host-bound screen size, devicePixelRatio, color depth and font enumeration remain observable.",
     "Docker uses Xvfb; screen attributes are shared by all profiles.",
     "Headless pseudo_headful mode changes UA only; other Headless characteristics remain.",
+    "IPv6 blocking is enforced by the proxied launch path (loopback proxy plus disable_non_proxied_udp); direct launches apply only kernel-supported controls and do not claim it.",
     "Canvas sub-region readback can differ from full-surface readback (#98); WebGL readPixels can differ between 1x1 and 8x8 reads (#99); probe reports must attribute both gaps to the kernel, not to the spec."
   ],
   "sandbox_kind": "namespace",

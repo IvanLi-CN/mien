@@ -1,5 +1,5 @@
 use super::Enforcement;
-use super::argv::build_launch_argv;
+use super::argv::{NetworkScope, build_launch_argv};
 use super::capability::CapabilityManifest;
 use super::json::parse_spec_json;
 use super::spec::{FingerprintSpec, Spoof, derive_traits, validate_spec_with_manifest};
@@ -41,6 +41,7 @@ fn golden_argv_matches_exactly_and_builds_repeatably() {
             &golden.spec,
             &caps,
             std::path::Path::new("/synthetic/profile"),
+            NetworkScope::Direct,
         )
         .expect(&golden.case);
         assert_eq!(plan.argv, golden.expected_argv, "{}", golden.case);
@@ -49,7 +50,8 @@ fn golden_argv_matches_exactly_and_builds_repeatably() {
                 build_launch_argv(
                     &golden.spec,
                     &caps,
-                    std::path::Path::new("/synthetic/profile")
+                    std::path::Path::new("/synthetic/profile"),
+                    NetworkScope::Direct,
                 )
                 .unwrap()
                 .argv,
@@ -67,15 +69,15 @@ fn golden_argv_matches_exactly_and_builds_repeatably() {
             plan.network.ipv6_mode.value,
             golden.expected_network.ipv6_mode
         );
-        // 没有任何 IPv6 开关，清单声明只是期望；实测见 docs/spikes/network。
-        assert_eq!(plan.network.ipv6_mode.status, Enforcement::Unverified);
+        // 没有 IPv6 开关；直连也没有代理路径，因此直连不声称该控制。
+        assert_eq!(plan.network.ipv6_mode.status, Enforcement::Unsupported);
         assert_eq!(
             plan.network.disable_non_proxied_udp.value,
             golden.expected_network.disable_non_proxied_udp
         );
         assert_eq!(
             plan.network.disable_non_proxied_udp.status,
-            Enforcement::Unverified
+            Enforcement::Declared
         );
         assert!(plan.argv.iter().all(|arg| !arg.contains("doh")
             && !arg.contains("ipv6")
