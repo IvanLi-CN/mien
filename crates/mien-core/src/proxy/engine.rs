@@ -67,13 +67,28 @@ pub struct EngineProcess {
 }
 
 impl EngineProcess {
-    /// 最近的引擎输出，最旧在前；超过 [`RECENT_LOG_LINES`] 行就丢最旧的。
+    /// 最近的引擎输出，最旧在前；每行都已脱敏，超过 [`RECENT_LOG_LINES`] 行就丢最旧的。
     pub fn recent_logs(&self) -> Vec<String> {
         self.recent
             .lock()
             .map(|lines| lines.iter().cloned().collect())
             .unwrap_or_default()
     }
+}
+
+/// 把一行引擎输出脱敏后放进环形缓冲，并保持 [`RECENT_LOG_LINES`] 行上限。
+///
+/// 引擎输出会带出目标 URL、授权头与分享链接的查询参数；缓冲是控制面可读的
+/// 诊断面，入环前必须走与运行时日志同一个 [`crate::runtime::logs::redact`]，
+/// 不另写一套规则。
+fn push_engine_log(buffer: &Mutex<VecDeque<String>>, line: String) {
+    let Ok(mut lines) = buffer.lock() else {
+        return;
+    };
+    while lines.len() >= RECENT_LOG_LINES {
+        lines.pop_front();
+    }
+    lines.push_back(crate::runtime::logs::redact(&line));
 }
 
 impl EngineProcess {
@@ -164,12 +179,7 @@ impl EngineProcess {
         let logs = tokio::spawn(async move {
             let _ = tokio::join!(a, b);
             while let Some(line) = rx.recv().await {
-                if let Ok(mut lines) = sink.lock() {
-                    if lines.len() == RECENT_LOG_LINES {
-                        lines.pop_front();
-                    }
-                    lines.push_back(line);
-                }
+                push_engine_log(&sink, line);
             }
         });
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -907,6 +917,47 @@ mod tests {
         assert!(c.release("a").unwrap());
         assert!(!c.release("a").unwrap())
     }
+
+    // PRD-FR-030
+    /// `RECENT_LOG_LINES` 是硬上限：超出后最旧的先丢，缓冲不随运行时长增长。
+    #[test]
+    fn the_engine_log_buffer_keeps_only_the_most_recent_lines() {
+        let buffer = Mutex::new(VecDeque::new());
+        for index in 0..RECENT_LOG_LINES + 5 {
+            push_engine_log(&buffer, format!("line {index}"));
+        }
+        let lines = buffer.lock().unwrap();
+        assert_eq!(lines.len(), RECENT_LOG_LINES);
+        assert_eq!(lines.front().unwrap(), "line 5", "the oldest five are gone");
+        assert_eq!(
+            lines.back().unwrap(),
+            &format!("line {}", RECENT_LOG_LINES + 4)
+        );
+    }
+
+    // PRD-FR-030
+    /// 引擎输出里的目标 URL、授权头与分享链接查询在入环前就被脱敏。
+    #[test]
+    fn engine_logs_are_redacted_before_they_enter_the_buffer() {
+        let buffer = Mutex::new(VecDeque::new());
+        let bearer = "eyJhbGciOiJIUzI1NiJ9.engine-bearer-secret";
+        let share_token = "share-token-9f3c";
+        push_engine_log(
+            &buffer,
+            format!(
+                "dial https://alice:hunter2@api.invalid/ws failed: \
+                 share=vless://node.invalid:443?type=ws&token={share_token} \
+                 authorization={bearer}"
+            ),
+        );
+        let stored = buffer.lock().unwrap().front().cloned().expect("one line");
+        for secret in ["alice", "hunter2", "api.invalid", share_token, bearer] {
+            assert!(!stored.contains(secret), "{secret} survived: {stored}");
+        }
+        assert!(stored.contains("[redacted-url]"), "{stored}");
+        assert!(stored.contains("token=[redacted]"), "{stored}");
+    }
+
     // PRD-FR-062
     /// `ENGINE-006`：凭据只在配置文件里，argv 只有 `run` 和配置路径。
     ///
