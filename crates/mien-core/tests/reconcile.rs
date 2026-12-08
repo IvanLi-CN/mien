@@ -969,7 +969,7 @@ async fn an_engine_failure_settles_through_stopping_to_failed() {
     assert_eq!(failed.error_code.as_deref(), Some("PROXY_ENGINE_CRASHED"));
     assert_eq!(
         proxy.detached.lock().expect("lock").as_slice(),
-        [runtime_id.clone()],
+        std::slice::from_ref(&runtime_id),
         "the proxy binding must be released exactly once"
     );
 
