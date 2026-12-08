@@ -601,10 +601,14 @@ mod network_tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_present_flag_is_verified_from_the_real_command_line() {
-        let mut child = std::process::Command::new("/bin/sh")
-            .args(["-c", "while :; do sleep 1; done", "--disable-ipv6"])
+        // `sh` may be dash, which rewrites its own argv (the trailing operands
+        // disappear from `/proc/<pid>/cmdline`), so the probe would see a
+        // process that never had the flag. `yes` keeps the argv it was given.
+        let mut child = std::process::Command::new("yes")
+            .arg("--disable-ipv6")
+            .stdout(std::process::Stdio::null())
             .spawn()
-            .expect("spawn shell");
+            .expect("spawn yes");
         let probe = probe_network_controls(child.id(), &["--disable-ipv6".to_owned()]);
         let _ = child.kill();
         let _ = child.wait();
