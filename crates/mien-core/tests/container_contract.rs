@@ -14,8 +14,8 @@
 use std::path::PathBuf;
 
 use mien_core::fingerprint::{
-    CapabilityManifest, FingerprintSpec, build_launch_argv,
-    spec::{Network, Platform, Webrtc, Window},
+    CapabilityManifest, FingerprintSpec, NetworkScope, build_launch_argv,
+    spec::{Network, Platform, SCHEMA_VERSION, Webrtc, Window},
 };
 
 fn repo_root() -> PathBuf {
@@ -121,7 +121,8 @@ fn container_manifest() -> CapabilityManifest {
 /// screen: equal values would hide a window/screen coupling.
 fn container_profile() -> FingerprintSpec {
     FingerprintSpec {
-        schema_version: 1,
+        // 直接喂给 `build_launch_argv`，必须是当前 schema；迁移走 `parse_spec_json`。
+        schema_version: SCHEMA_VERSION,
         seed: 148001,
         platform: Platform::Linux,
         platform_version: "6.8.0".to_owned(),
@@ -265,6 +266,8 @@ fn the_kernel_window_size_comes_from_the_profile_not_the_screen() {
         &container_profile(),
         &manifest,
         std::path::Path::new("/data/profiles/container-contract"),
+        // 容器档案是直连模式：这里只验证窗口来源，网络控制不在本用例范围。
+        NetworkScope::Direct,
     )
     .expect("the container profile must build launch argv");
 
