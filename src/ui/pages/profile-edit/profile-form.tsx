@@ -523,21 +523,22 @@ function toPatch(values: ProfileInput): ProfilePatch {
 }
 
 /**
- * 命令参数按 ADR-0008 用 camelCase 顶层键；`fingerprint` 内部保持契约的
- * snake_case 字段。这里显式映射，避免把 OpenAPI 的 snake_case body 直接当 IPC 参数。
+ * 创建与更新都直接发送契约 `ProfileInput` 的 snake_case 请求体：桌面 IPC 与 HTTP
+ * 用同一份形状，两个宿主都会拒绝未声明字段，顶层 `window` 因此不会被静默忽略
+ * （`VER-PROFILE-014`）；窗口只在 `fingerprint.window` 里。
  */
 function toCreateArgs(values: ProfileInput) {
   return {
     name: values.name,
     fingerprint: values.fingerprint,
     mode: values.mode,
-    startUrl: values.start_url || undefined,
+    start_url: values.start_url || undefined,
     notes: values.notes ?? undefined,
-    groupId: values.group_id || undefined,
+    group_id: values.group_id || undefined,
     tags: values.tags ?? [],
-    proxyId: values.proxy_id || undefined,
+    proxy_id: values.proxy_id || undefined,
     // 契约 `ProfileInput.automation_api` 默认 false；不传就永远拿不到 CDP 端口，
     // 自动化 API 开关在 UI 上等于无效。
-    automationApi: values.automation_api ?? false,
+    automation_api: values.automation_api ?? false,
   };
 }

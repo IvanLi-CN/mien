@@ -147,6 +147,7 @@ pub struct ProfilePage {
 
 /// 创建档案输入。
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateProfile {
     pub name: String,
     pub fingerprint: FingerprintSpec,
@@ -168,6 +169,7 @@ fn default_kernel_version() -> String {
     "default".to_owned()
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProfilePatch {
     pub name: Option<String>,
     pub notes: Option<String>,

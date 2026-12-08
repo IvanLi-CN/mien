@@ -1137,6 +1137,70 @@ fn unknown_fields_in_a_patch_are_422() {
     });
 }
 
+/// `VER-PROFILE-014`：窗口只经 `fingerprint.window`；顶层 `window` 与任意未知字段
+/// 都是 422 `VALIDATION_FAILED`，不会被静默忽略。
+#[test]
+fn create_rejects_a_top_level_window_and_unknown_fields() {
+    let (_dir, state) = state();
+    let rt = runtime();
+    rt.block_on(async move {
+        let app = router(state);
+        let session = login(app.clone()).await;
+
+        let mut with_window = profile_input("top-level-window");
+        with_window["window"] = json!({ "width": 800, "height": 600 });
+        let rejected = Call::new(Method::POST, "/api/v1/profiles")
+            .cookie(&session)
+            .csrf(&session)
+            .origin()
+            .json(with_window)
+            .send(app.clone())
+            .await;
+        assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body_json(rejected).await["code"], "VALIDATION_FAILED");
+
+        let mut unknown = profile_input("unknown-field");
+        unknown["display"] = json!("headful");
+        let rejected = Call::new(Method::POST, "/api/v1/profiles")
+            .cookie(&session)
+            .csrf(&session)
+            .origin()
+            .json(unknown)
+            .send(app.clone())
+            .await;
+        assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body_json(rejected).await["code"], "VALIDATION_FAILED");
+
+        // 静默忽略会在这里留下两行；被拒的请求不得写任何档案。
+        let listed = Call::new(Method::GET, "/api/v1/profiles")
+            .cookie(&session)
+            .send(app.clone())
+            .await;
+        assert_eq!(listed.status(), StatusCode::OK);
+        assert_eq!(
+            body_json(listed).await["items"]
+                .as_array()
+                .expect("items")
+                .len(),
+            0
+        );
+
+        // 只用 `fingerprint.window` 的请求被接受，窗口随规格保存。
+        let accepted = Call::new(Method::POST, "/api/v1/profiles")
+            .cookie(&session)
+            .csrf(&session)
+            .origin()
+            .json(profile_input("fingerprint-window"))
+            .send(app)
+            .await;
+        assert_eq!(accepted.status(), StatusCode::CREATED);
+        assert_eq!(
+            body_json(accepted).await["fingerprint"]["window"],
+            json!({ "width": 1280, "height": 720 })
+        );
+    });
+}
+
 #[test]
 fn grouping_and_tagging_round_trip_through_relations() {
     let (_dir, state) = state();
