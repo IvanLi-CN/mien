@@ -173,6 +173,126 @@ pub async fn require_linux_isolation(root_pid: u32) -> Result<Isolation, CoreErr
     }
 }
 
+/// `namespace` 机制的三条启动前证据所在路径。
+const MAX_USER_NAMESPACES: &str = "/proc/sys/user/max_user_namespaces";
+const UNPRIVILEGED_USERNS_CLONE: &str = "/proc/sys/kernel/unprivileged_userns_clone";
+const APPARMOR_RESTRICT_USERNS: &str = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+
+/// Linux：在 spawn 之前确认命名空间沙箱可用。
+///
+/// 启动前没有运行树可读，但清单声明的 `namespace` 机制有三个可观测前提：
+///
+/// 1. 本进程树已经处在强制 seccomp 过滤下（`Seccomp: 2`）。Docker 的
+///    `--security-opt seccomp=` 对容器内所有进程生效，内核继承它；没有过滤器的
+///    宿主不满足清单与 `SECURITY.md` 5.5 的「seccomp 为必选项」。
+/// 2. 非特权用户命名空间被允许：`max_user_namespaces` 大于 0，Ubuntu 的
+///    `unprivileged_userns_clone` 与 AppArmor 的 `apparmor_restrict_unprivileged_userns`
+///    没有把机制关掉（sysctl 文件不存在时视为内核没有该限制）。
+/// 3. 机制真的能工作：一个只调用 `unshare(CLONE_NEWUSER|CLONE_NEWPID)` 的子进程必须
+///    成功。Chromium zygote 用的正是这对命名空间，所以它同时覆盖 sysctl、LSM 与容器
+///    配置，是唯一不依赖运行树的证据。
+///
+/// 任何一条不成立都返回 `SANDBOX_UNAVAILABLE`；调用方必须在创建代理资源与子进程之前
+/// 调用它。
+#[cfg(target_os = "linux")]
+pub fn probe_linux_sandbox_host() -> Result<(), CoreError> {
+    let seccomp = seccomp_mode(std::process::id());
+    let sysctls: Vec<(&str, Option<String>)> = [
+        MAX_USER_NAMESPACES,
+        UNPRIVILEGED_USERNS_CLONE,
+        APPARMOR_RESTRICT_USERNS,
+    ]
+    .into_iter()
+    .map(|path| (path, std::fs::read_to_string(path).ok()))
+    .collect();
+    linux_sandbox_verdict(seccomp, &sysctls, namespace_probe())
+        .map_err(|detail| sandbox_unavailable(&detail))
+}
+
+/// 把三条观测拼成结论。纯函数，测试可以直接喂合成值。
+pub fn linux_sandbox_verdict(
+    seccomp: Option<u32>,
+    sysctls: &[(&str, Option<String>)],
+    namespace_ok: bool,
+) -> Result<(), String> {
+    match seccomp {
+        Some(2) => {}
+        Some(mode) => {
+            return Err(format!(
+                "the process tree is not under a seccomp filter (Seccomp={mode})"
+            ));
+        }
+        None => return Err("the seccomp mode of the process tree could not be read".to_owned()),
+    }
+    for (path, value) in sysctls {
+        let Some(value) = value.as_deref().map(str::trim) else {
+            continue;
+        };
+        // 用比较而不是 match：`match` 里的常量路径是绑定模式，会把每条规则
+        // 悄悄变成通配，规则之间还会互相覆盖。
+        let allowed = if *path == MAX_USER_NAMESPACES {
+            value.parse::<u64>().is_ok_and(|limit| limit > 0)
+        } else if *path == UNPRIVILEGED_USERNS_CLONE {
+            value == "1"
+        } else if *path == APPARMOR_RESTRICT_USERNS {
+            value == "0"
+        } else {
+            true
+        };
+        if !allowed {
+            return Err(format!(
+                "{path}={value} does not permit the namespace sandbox"
+            ));
+        }
+    }
+    if !namespace_ok {
+        return Err(
+            "an unprivileged user and pid namespace could not be created on this host".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// 在一个一次性子进程里试建 `CLONE_NEWUSER|CLONE_NEWPID`。
+///
+/// 子进程只调用 `unshare` 与 `_exit`，两者都是 async-signal-safe，因此多线程
+/// 宿主里 fork 之后不做任何分配。等待有上限：探针卡住不得拖住启动。
+#[cfg(target_os = "linux")]
+fn namespace_probe() -> bool {
+    // SAFETY: `fork` is the syscall under test's precondition; the child only
+    // calls `unshare` and `_exit`, and the parent only waits on its own child.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return false;
+    }
+    if pid == 0 {
+        // SAFETY: single syscall in the forked child, no allocation or locks.
+        let created = unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWPID) };
+        // SAFETY: `_exit` terminates the child without running destructors.
+        unsafe { libc::_exit(if created == 0 { 0 } else { 1 }) };
+    }
+    let deadline = std::time::Instant::now() + Duration::from_millis(500);
+    let mut status = 0;
+    loop {
+        // SAFETY: `pid` is our child and `status` is a valid out pointer.
+        let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if reaped == pid {
+            return libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0;
+        }
+        if reaped < 0 {
+            return false;
+        }
+        if std::time::Instant::now() >= deadline {
+            // SAFETY: the child is ours and has not been reaped yet.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            // SAFETY: blocking reap of the same child so it cannot linger.
+            unsafe { libc::waitpid(pid, &mut status, 0) };
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// 读取 Chromium 的 `DevToolsActivePort`，并确认端口只在 loopback 可连。
 pub async fn wait_for_cdp(user_data_dir: &Path, timeout: Duration) -> Result<u16, CoreError> {
     let deadline = tokio::time::Instant::now() + timeout;
@@ -350,6 +470,45 @@ mod tests {
         let error = verify_kernel(Path::new("/definitely/missing/kernel"), "00").unwrap_err();
         assert_eq!(error.code(), ErrorCode::KernelNotFound);
         assert_eq!(error.code_str(), "KERNEL_NOT_FOUND");
+    }
+
+    /// REQ-RUNTIME-014：Linux 启动前证据的三条缺一不可。
+    #[test]
+    fn the_linux_namespace_verdict_requires_seccomp_userns_and_a_working_probe() {
+        let permissive: &[(&str, Option<String>)] = &[
+            (
+                "/proc/sys/user/max_user_namespaces",
+                Some("63000\n".to_owned()),
+            ),
+            ("/proc/sys/kernel/unprivileged_userns_clone", None),
+            (
+                "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+                Some("0\n".to_owned()),
+            ),
+        ];
+        assert_eq!(linux_sandbox_verdict(Some(2), permissive, true), Ok(()));
+
+        let no_filter = linux_sandbox_verdict(Some(0), permissive, true).unwrap_err();
+        assert!(no_filter.contains("seccomp"), "{no_filter}");
+        assert!(linux_sandbox_verdict(None, permissive, true).is_err());
+
+        let no_userns = [("/proc/sys/user/max_user_namespaces", Some("0\n".to_owned()))];
+        let error = linux_sandbox_verdict(Some(2), &no_userns, true).unwrap_err();
+        assert!(error.contains("max_user_namespaces=0"), "{error}");
+
+        let apparmor = [(
+            "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+            Some("1\n".to_owned()),
+        )];
+        assert!(
+            linux_sandbox_verdict(Some(2), &apparmor, true)
+                .unwrap_err()
+                .contains("apparmor_restrict_unprivileged_userns=1")
+        );
+
+        // sysctl 允许但机制实际不工作：结论仍是拒绝，不靠读数猜。
+        let error = linux_sandbox_verdict(Some(2), permissive, false).unwrap_err();
+        assert!(error.contains("could not be created"), "{error}");
     }
 }
 

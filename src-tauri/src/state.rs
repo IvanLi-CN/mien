@@ -31,7 +31,8 @@ use mien_core::proxy::keys::{
 };
 use mien_core::proxy::share_link::{ProxyDraft, ProxyDraftResponse, parse_share_link};
 use mien_core::runtime::{
-    Isolation, RestartPolicy, RuntimeSnapshot, RuntimeState, RuntimeSupervisor, StartProfile,
+    Isolation, RestartPolicy, RuntimeSnapshot, RuntimeState, RuntimeSupervisor, SandboxGate,
+    StartProfile,
 };
 use mien_core::secrets::MasterKey;
 use mien_core::storage::{
@@ -1381,6 +1382,9 @@ impl AppState {
             manifest: &self.manifest,
             data_root: self.data_root.clone(),
             sandbox_kind: self.manifest.sandbox_kind.clone(),
+            // 桌面端没有无沙箱例外：无法确认 seatbelt/restricted-token 就拒绝启动，
+            // `sandbox_kind=none` 同样拒绝（REQ-FP-019 / REQ-RUNTIME-014）。
+            sandbox: SandboxGate::desktop(),
             proxy,
             stop_timeout: std::time::Duration::from_secs(5),
             restart: restart_policy(),

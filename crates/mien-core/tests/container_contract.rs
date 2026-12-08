@@ -262,6 +262,7 @@ fn the_kernel_window_size_comes_from_the_profile_not_the_screen() {
     );
 
     let manifest = container_manifest();
+    // 容器档案没有代理绑定：直连范围不改变窗口参数，只决定披露文本。
     let plan = build_launch_argv(
         &container_profile(),
         &manifest,

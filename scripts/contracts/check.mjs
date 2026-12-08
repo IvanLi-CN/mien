@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { spawnSync } from "node:child_process";
+import { spawnSync as nodeSpawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +10,27 @@ import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import ts from "typescript";
 import { parse } from "yaml";
+
+// 默认运行器是 `bun`（`package.json#contracts:check`）。`node scripts/contracts/check.mjs`
+// 也受支持：补上脚本实际用到的两处 Bun API，行为与 bun 下一致。
+if (typeof globalThis.Bun === "undefined") {
+  globalThis.Bun = {
+    spawnSync: (command, options = {}) => {
+      const { stdin, ...rest } = options;
+      const result = nodeSpawnSync(command[0], command.slice(1), {
+        ...rest,
+        encoding: null,
+        input: stdin,
+      });
+      return {
+        exitCode: result.status ?? 1,
+        stdout: result.stdout ?? Buffer.alloc(0),
+        stderr: result.stderr ?? Buffer.alloc(0),
+      };
+    },
+    file: (filename) => readFileSync(filename),
+  };
+}
 
 const workspaceRoot = process.cwd();
 const root = process.env.CONTRACTS_ROOT ?? process.cwd();

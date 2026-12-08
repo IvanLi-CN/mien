@@ -30,6 +30,7 @@ use super::{
         self, process_alive, process_belongs_to, process_group_alive, process_group_has_live,
         signal_process_group,
     },
+    sandbox::{self, SandboxAdmission, SandboxGate},
     state::{self, Isolation, RuntimeState},
 };
 
@@ -150,16 +151,6 @@ const MONITOR_INTERVAL: Duration = Duration::from_millis(50);
 /// A run this long clears the crash ladder; anything shorter keeps counting.
 const STABLE_RUN: Duration = Duration::from_secs(30);
 
-/// Whether the manifest itself says the artifact cannot sandbox.
-///
-/// Only `none` qualifies. A real kernel manifest never declares it (linux is
-/// `namespace`, macOS `seatbelt`, Windows `win32-restricted-token`), so a kernel
-/// that promises a mechanism still gets that mechanism verified; an empty or
-/// unknown kind is not a licence either.
-fn declares_no_sandbox(sandbox_kind: &str) -> bool {
-    sandbox_kind == "none"
-}
-
 fn spawn_failed(message: &str) -> CoreError {
     CoreError::validation(ErrorCode::RuntimeSpawnFailed, message)
 }
@@ -220,6 +211,8 @@ pub struct RuntimeOptions {
     pub binary: PathBuf,
     pub binary_sha256: String,
     pub manifest_sandbox_kind: String,
+    /// 沙箱门禁：桌面端没有无沙箱例外，服务端由 `ALLOW_UNSANDBOXED` 与包含性探针决定。
+    pub sandbox: SandboxGate,
     pub mode: ProfileMode,
     /// Kernel manifest `headless_chrome_ua_patch`; the only evidence `pseudo_headful` accepts.
     pub headless_chrome_ua_patch: bool,
@@ -263,6 +256,7 @@ impl RuntimeOptions {
             binary: binary.into(),
             binary_sha256: binary_sha256.into(),
             manifest_sandbox_kind: "seatbelt".into(),
+            sandbox: SandboxGate::desktop(),
             mode: ProfileMode::Headful,
             headless_chrome_ua_patch: false,
             automation_api: false,
@@ -660,7 +654,13 @@ impl RuntimeRecord {
     /// Spawn the kernel once more without touching the state machine.
     async fn respawn_once(&self) -> Result<(), CoreError> {
         *self.stop_requested.lock().expect("stop lock") = false;
-        self.start_inner().await
+        // 重启同样要先拿到沙箱结论：上一次启动成功不代表这次宿主仍可确认。
+        let admission = sandbox::admit(
+            &self.options.manifest_sandbox_kind,
+            &self.options.sandbox,
+            &self.options.runtime_id,
+        )?;
+        self.start_inner(&admission).await
     }
 
     pub(crate) async fn stop_process(&self, timeout: Duration) -> Result<StopOutcome, CoreError> {
@@ -719,7 +719,12 @@ impl RuntimeRecord {
         Ok(StopOutcome { forced })
     }
 
-    async fn start_inner(&self) -> Result<(), CoreError> {
+    /// Spawn the kernel under an already-reached sandbox verdict.
+    ///
+    /// The verdict is an argument, not a re-derivation: SPEC REQ-RUNTIME-014
+    /// requires it before any proxy resource exists, and the proxy inbound port
+    /// is part of the kernel's argv. `unknown` never reaches this point.
+    async fn start_inner(&self, admission: &SandboxAdmission) -> Result<(), CoreError> {
         let options = &self.options;
         if !options.direct && !options.proxy_ready {
             return Err(CoreError::validation(
@@ -727,25 +732,13 @@ impl RuntimeRecord {
                 "shared proxy engine is not ready",
             ));
         }
-        // `sandbox_kind: none` is the manifest's own statement that this artifact
-        // cannot sandbox (`docs/contracts/kernel-manifest.schema.json`). Requiring
-        // seatbelt or a namespace tree from such a kernel would reject it on every
-        // host, so it is reported as `unsandboxed` up front instead. Every other
-        // kind stays fail-closed: the platform-specific check below must confirm
-        // the mechanism the manifest promises, and an unknown kind is not a licence.
-        let declared_unsandboxed = declares_no_sandbox(&options.manifest_sandbox_kind);
-        #[cfg(target_os = "linux")]
-        let isolation = if declared_unsandboxed {
-            Isolation::Unsandboxed
-        } else {
-            Isolation::Unknown
-        };
-        #[cfg(not(target_os = "linux"))]
-        let isolation = if declared_unsandboxed {
-            Isolation::Unsandboxed
-        } else {
-            probe::probe_macos_sandbox(&options.manifest_sandbox_kind)?
-        };
+        let isolation = admission.isolation();
+        if matches!(isolation, Isolation::Unknown) {
+            return Err(CoreError::validation(
+                ErrorCode::SandboxUnavailable,
+                "the runtime has no sandbox verdict",
+            ));
+        }
         probe::verify_kernel(&options.binary, &options.binary_sha256)?;
         std::fs::create_dir_all(options.data_dir.join("chrome"))
             .map_err(|_| spawn_failed("kernel process could not be created"))?;
@@ -821,11 +814,10 @@ impl RuntimeRecord {
         }
         #[cfg(target_os = "linux")]
         {
-            // The declared-`none` case already skipped the check above; everything
-            // else must show a sandboxed tree here or the launch is refused.
-            if declared_unsandboxed {
-                self.set_isolation(Isolation::Unsandboxed);
-            } else {
+            // An admitted `enforced` verdict is the host-level promise; the
+            // running tree is the confirmation. A tree that does not show the
+            // sandbox is a refusal, never a downgrade to `unsandboxed`.
+            if matches!(isolation, Isolation::Enforced) {
                 match probe::require_linux_isolation(pid).await {
                     Ok(isolation) => self.set_isolation(isolation),
                     Err(error) => {
@@ -959,6 +951,14 @@ impl RuntimeSupervisor {
         if self.is_shutting_down() {
             return Err(CoreError::RuntimeConflict);
         }
+        // REQ-RUNTIME-014：沙箱结论先于运行时记录、准入槽位、代理资源与子进程。
+        // 在 `StartProfile` 之后仍然再判一次，是为了让绕过启动用例的调用方同样
+        // 拿不到内核：没有结论就没有 spawn。
+        let admission = sandbox::admit(
+            &options.manifest_sandbox_kind,
+            &options.sandbox,
+            &options.runtime_id,
+        )?;
         let mode_args = ModeArgs::resolve(options.mode, options.headless_chrome_ua_patch)?;
         let runtime_id = options.runtime_id.clone();
         let record = Arc::new(RuntimeRecord::new(
@@ -979,7 +979,7 @@ impl RuntimeSupervisor {
             records.insert(record.options.runtime_id.clone(), record.clone());
         }
         record.transition(RuntimeState::Starting, None, None)?;
-        match record.start_inner().await {
+        match record.start_inner(&admission).await {
             Ok(()) => {
                 *record.started_at.lock().expect("started_at lock") = Some(Instant::now());
                 record.transition(RuntimeState::Running, None, None)?;
@@ -1569,21 +1569,6 @@ mod tests {
         );
         assert_eq!(supervisor.admission().active(), 0, "no slot on refusal");
         let _ = std::fs::remove_dir_all(root);
-    }
-
-    /// Only the manifest's own `none` skips the platform sandbox check.
-    #[test]
-    fn only_a_declared_none_manifest_skips_sandbox_verification() {
-        assert!(declares_no_sandbox("none"));
-        for kind in [
-            "namespace",
-            "seatbelt",
-            "win32-restricted-token",
-            "unknown",
-            "",
-        ] {
-            assert!(!declares_no_sandbox(kind), "`{kind}` must stay fail-closed");
-        }
     }
 
     /// REQ-FP-017: a probe that cannot see the control refuses the launch.
