@@ -1784,10 +1784,7 @@ mod tests {
     /// 也必须从同一结论推导。
     #[test]
     fn runtime_events_report_the_run_isolation() {
-        for (isolation, reduced) in [
-            (Isolation::Unsandboxed, true),
-            (Isolation::Enforced, false),
-        ] {
+        for (isolation, reduced) in [(Isolation::Unsandboxed, true), (Isolation::Enforced, false)] {
             let dir = tempfile::tempdir().expect("tempdir");
             let events = Arc::new(Mutex::new(Vec::new()));
             let record = record_with_retained_process(dir.path(), events.clone());
