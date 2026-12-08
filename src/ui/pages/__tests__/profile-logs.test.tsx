@@ -13,7 +13,7 @@ const PROFILE = {
   name: "Growth",
   status: "active",
   fingerprint: {
-    schema_version: 1,
+    schema_version: 2,
     seed: 42,
     platform: "macos",
     platform_version: "14.5",

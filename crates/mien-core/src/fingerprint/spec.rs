@@ -8,8 +8,17 @@ use serde::{Deserialize, Serialize};
 use crate::error::{CoreError, ErrorCode};
 
 use super::capability::{self, CapabilityManifest, NetworkDohMode, NetworkIpv6Mode};
+use super::locale::{NormalizedLocale, normalize_locale};
 
-pub const SCHEMA_VERSION: u32 = 1;
+/// Current stored/exported spec schema.
+///
+/// v2 requires canonical locale spellings (BCP-47 tags, IANA zone names); a v1
+/// document is migrated by [`super::json::parse_spec_json`], which records the
+/// version it came from.
+pub const SCHEMA_VERSION: u32 = 2;
+
+/// Oldest schema version this build can migrate forward.
+pub const MIN_MIGRATABLE_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -172,9 +181,9 @@ pub fn generate_seed() -> Result<u32, CoreError> {
     ))
 }
 
-pub fn validate_spec(spec: &FingerprintSpec) -> Result<(), CoreError> {
+pub fn validate_spec(spec: &FingerprintSpec) -> Result<ValidatedSpec, CoreError> {
     let manifest = CapabilityManifest::pinned()?;
-    validate_spec_with_manifest(spec, &manifest).map(|_| ())
+    validate_spec_with_manifest(spec, &manifest)
 }
 
 /// 带高级确认的验证（PRD-FR-020 / FP-012）。
@@ -219,8 +228,8 @@ pub fn validate_spec_with_manifest(
     manifest.validate()?;
     if spec.schema_version != SCHEMA_VERSION {
         return Err(capability::schema(format!(
-            "expected {}, got {}",
-            SCHEMA_VERSION, spec.schema_version
+            "expected {SCHEMA_VERSION}, got {}; older documents must be migrated by fingerprint::json::parse_spec_json",
+            spec.schema_version
         )));
     }
     if spec.seed == 0 {
@@ -234,27 +243,7 @@ pub fn validate_spec_with_manifest(
             "brand or brand_version has invalid format",
         ));
     }
-    if spec.languages.is_empty() {
-        return Err(capability::required("languages is required"));
-    }
-    if spec
-        .languages
-        .iter()
-        .any(|language| !valid_language(language))
-    {
-        return Err(capability::invalid("languages contains an invalid value"));
-    }
-    if spec
-        .languages
-        .iter()
-        .enumerate()
-        .any(|(index, language)| spec.languages[..index].contains(language))
-    {
-        return Err(capability::invalid("languages must not contain duplicates"));
-    }
-    if spec.timezone.is_empty() || !valid_timezone(&spec.timezone) {
-        return Err(capability::invalid("timezone has invalid format"));
-    }
+    let locale = normalize_locale(&spec.languages, &spec.timezone, None)?;
     if !(320..=7680).contains(&spec.window.width) || !(240..=4320).contains(&spec.window.height) {
         return Err(capability::invalid(format!(
             "window dimensions are outside the allowed range (width 320..=7680, height 240..=4320), got {}x{}",
@@ -305,9 +294,9 @@ pub fn validate_spec_with_manifest(
         spec.hardware_concurrency,
         spec.platform,
     )?;
-    manifest.supports_string("lang", &spec.languages[0], spec.platform)?;
-    manifest.supports_string("accept-lang", &spec.languages.join(","), spec.platform)?;
-    manifest.supports_string("timezone", &spec.timezone, spec.platform)?;
+    manifest.supports_string("lang", &locale.languages[0], spec.platform)?;
+    manifest.supports_string("accept-lang", &locale.languages.join(","), spec.platform)?;
+    manifest.supports_string("timezone", &locale.timezone, spec.platform)?;
     manifest.supports_window(spec.window, spec.platform)?;
 
     if let Some(spoof) = &spec.spoof {
@@ -353,16 +342,20 @@ pub fn validate_spec_with_manifest(
         explicit: spec.clone(),
         derived: derive_traits(spec.seed),
         acknowledged_downgrade: None,
+        locale,
     })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedSpec {
+    /// The user's values, unchanged; warnings never rewrite them.
     pub explicit: FingerprintSpec,
     pub derived: DerivedTraits,
     /// 本次验证放行了一个默认禁止的保护关闭；调用方必须为它写审计事件
     /// `proxy.non_proxied_udp.disable`。`None` 表示没有任何降级被放行。
     pub acknowledged_downgrade: Option<NetworkDowngrade>,
+    /// 规范化后的语言与时区；调用方持久化时应写入这些值。
+    pub locale: NormalizedLocale,
 }
 
 /// 被高级确认放行的网络保护降级。
@@ -412,21 +405,4 @@ fn valid_version(value: &str) -> bool {
         && parts
             .iter()
             .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-}
-fn valid_language(value: &str) -> bool {
-    let mut parts = value.split('-');
-    let Some(language) = parts.next() else {
-        return false;
-    };
-    (2..=3).contains(&language.len())
-        && language.bytes().all(|byte| byte.is_ascii_alphabetic())
-        && parts.all(|part| {
-            (2..=8).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        })
-}
-fn valid_timezone(value: &str) -> bool {
-    value
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'+' | b'-' | b'/'))
-        && !value.contains("//")
 }

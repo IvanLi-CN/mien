@@ -103,7 +103,7 @@ function schemaCheck() {
     [
       "fingerprint-spec.schema.json",
       {
-        schema_version: 1,
+        schema_version: 2,
         platform: "windows",
         platform_version: "10.0",
         brand: "Chrome",

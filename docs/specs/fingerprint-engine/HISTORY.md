@@ -5,7 +5,7 @@
 ## Lifecycle / Compatibility
 
 - 主题在开发启动前建立，绑定 fingerprint-chromium 148 的已文档化开关。
-- 规格 schema 与内核版本解耦，但校验必须读取具体内核能力清单。
+- 规格 schema 与内核版本解耦，但校验必须读取具体内核能力清单。`schema_version` 升到 2：v2 要求 BCP-47 规范语言标签与 IANA 规范时区名，v1 文档加载时迁移并记录原版本；未知字段与不可迁移版本都返回稳定错误，不静默丢弃。
 - 内核升级可能改变派生特征；迁移必须保留原内核、种子和规格版本用于回滚。
 - 窗口尺寸 `window` 只在指纹规格内保存，映射为清单声明的 `window-size`（`type: string`，`WIDTH,HEIGHT`）；档案顶层字段、启动偏好、导出 `runtime` 与 `window_json` 列均已移除。
 - `spoof` 及其类别为可选字段，省略即启用；只有显式 `false` 才生成 `--disable-spoofing`。

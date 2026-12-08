@@ -13,7 +13,7 @@ use std::path::Path;
 use mien_core::ErrorCode;
 use mien_core::domain::profile::{CopyOptions, CreateProfile, ProfileMode};
 use mien_core::fingerprint::spec::{
-    FingerprintSpec, Network, Platform, Spoof, Webrtc, Window, derive_traits,
+    FingerprintSpec, Network, Platform, SCHEMA_VERSION, Spoof, Webrtc, Window, derive_traits,
 };
 use mien_core::fingerprint::{
     Enforcement, build_launch_argv, load_pinned_manifest, validate_spec_with_manifest,
@@ -30,7 +30,7 @@ const PROFILE_DIR: &str = "/synthetic/profile";
 
 fn spec(seed: u32) -> FingerprintSpec {
     FingerprintSpec {
-        schema_version: 1,
+        schema_version: SCHEMA_VERSION,
         seed,
         platform: Platform::Macos,
         platform_version: "14.5".to_owned(),

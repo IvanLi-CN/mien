@@ -255,13 +255,6 @@ pub(crate) fn invalid(detail: impl Into<String>) -> CoreError {
     CoreError::validation(ErrorCode::FingerprintInvalid, detail)
 }
 
-pub(crate) fn required(detail: impl Into<String>) -> CoreError {
-    CoreError::validation(
-        ErrorCode::FingerprintInvalid,
-        format!("required field is missing: {}", detail.into()),
-    )
-}
-
 pub(crate) fn schema(detail: impl Into<String>) -> CoreError {
     CoreError::validation(
         ErrorCode::FingerprintInvalid,
