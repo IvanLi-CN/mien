@@ -287,12 +287,15 @@ impl EngineProcess {
     pub async fn stop(&mut self, d: Duration) -> Result<(), CoreError> {
         stop_child(&mut self.child, self.group, d).await;
         self.logs.abort();
-        std::fs::remove_dir_all(&self.dir).map_err(|_| {
-            err(
-                ErrorCode::ProxyEngineStartFailed,
-                "proxy engine failed to start",
-            )
-        })?;
+        // 日志泵可能还在写最后一笔，`remove_dir_all` 会因此报 `DirectoryNotEmpty`。
+        // 残留一个临时目录不是停止失败，重试几次后放弃删除。
+        for _ in 0..8 {
+            match std::fs::remove_dir_all(&self.dir) {
+                Ok(()) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
         Ok(())
     }
     pub async fn force_kill(&mut self) -> Result<(), CoreError> {
