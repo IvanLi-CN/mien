@@ -16,6 +16,22 @@ use crate::error::{CoreError, ErrorCode};
 use super::matrix::BrandMatrix;
 use super::spec::{Platform, Window};
 
+// 钉住的内核清单必须与被构建的目标平台一致：服务端用它的 `sandbox_kind`、
+// 网络控制与标志表做准入，拿 macOS 清单去跑 Linux 容器会让沙箱判定直接错位。
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const PINNED_MANIFEST: &str = include_str!(
+    "../../../../docs/contracts/manifests/fingerprint-chromium-148.0.7778.215-linux-x86_64.json"
+);
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const PINNED_MANIFEST: &str = include_str!(
+    "../../../../docs/contracts/manifests/fingerprint-chromium-148.0.7778.215-windows-x64.json"
+);
+
+#[cfg(not(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "windows", target_arch = "x86_64")
+)))]
 const PINNED_MANIFEST: &str = include_str!(
     "../../../../docs/contracts/manifests/fingerprint-chromium-148.0.7778.215-macos-arm64.json"
 );
