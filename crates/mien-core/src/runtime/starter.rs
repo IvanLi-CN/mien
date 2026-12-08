@@ -492,13 +492,46 @@ mod tests {
         );
     }
 
-    /// REQ-RUNTIME-014：沙箱结论先于代理资源与子进程。
+    /// REQ-RUNTIME-014 / REQ-FP-019：沙箱结论先于代理资源、准入槽位与子进程。
     ///
-    /// 桌面端无法确认时拒绝：`attach` 不得被调用（没有出站/入站/路由），
-    /// 运行时记录与准入槽位不得创建，脚本内核也不得被执行。
+    /// 门禁是参数，所以断言不依赖宿主能否确认某个机制：桌面端没有无沙箱例外，
+    /// 服务端未开 `ALLOW_UNSANDBOXED` 时同样失败关闭。`attach` 不得被调用
+    /// （没有出站/入站/路由），运行时记录与准入槽位不得创建，脚本内核也不得
+    /// 被执行。
     #[cfg(unix)]
     #[test]
     fn a_sandbox_refusal_creates_no_proxy_resource_and_no_child() {
+        // 清单声明构件没有内核级沙箱：任何宿主都无法确认它。
+        assert_sandbox_refusal_creates_nothing(
+            "none",
+            SandboxGate::desktop(),
+            "rt-refused-desktop",
+        );
+        assert_sandbox_refusal_creates_nothing(
+            "none",
+            SandboxGate::server(false, None),
+            "rt-refused-server",
+        );
+        // Linux 只承认 `namespace`，跨平台的 `seatbelt` 声明因此不可确认。
+        // macOS 能确认 seatbelt，行为确实不同，显式打印跳过原因。
+        if cfg!(target_os = "macos") {
+            eprintln!("skipped: macOS confirms the seatbelt declaration");
+        } else {
+            assert_sandbox_refusal_creates_nothing(
+                "seatbelt",
+                SandboxGate::server(false, None),
+                "rt-refused-seatbelt",
+            );
+        }
+    }
+
+    /// 一次被拒绝的启动：零代理资源、零运行时记录、零准入槽位、无子进程。
+    #[cfg(unix)]
+    fn assert_sandbox_refusal_creates_nothing(
+        sandbox_kind: &str,
+        sandbox: SandboxGate,
+        runtime_id: &str,
+    ) {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -528,9 +561,8 @@ mod tests {
             binary_sha256: digest,
             manifest: &manifest,
             data_root: dir.path().to_path_buf(),
-            // 清单声明构件没有内核级沙箱；桌面端没有无沙箱例外。
-            sandbox_kind: "none".into(),
-            sandbox: SandboxGate::desktop(),
+            sandbox_kind: sandbox_kind.to_owned(),
+            sandbox,
             proxy: Some(&proxy),
             stop_timeout: Duration::from_secs(1),
             restart: RestartPolicy::none(),
@@ -539,16 +571,20 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let supervisor = RuntimeSupervisor::new(dir.path());
         let error = runtime
-            .block_on(request.start(&supervisor, "rt-refused"))
+            .block_on(request.start(&supervisor, runtime_id))
             .expect_err("an unconfirmed sandbox must refuse");
 
-        assert_eq!(error.code(), ErrorCode::SandboxUnavailable);
+        assert_eq!(
+            error.code(),
+            ErrorCode::SandboxUnavailable,
+            "`{sandbox_kind}` must fail closed"
+        );
         assert!(
             proxy.attached.lock().expect("lock").is_empty(),
             "a sandbox refusal must not create an outbound, inbound or route"
         );
         assert!(
-            supervisor.state("rt-refused").is_none(),
+            supervisor.state(runtime_id).is_none(),
             "a sandbox refusal must not create a runtime record"
         );
         assert_eq!(
