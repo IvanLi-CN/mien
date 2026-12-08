@@ -1318,13 +1318,6 @@ fn local_lan_ip() -> Option<std::net::Ipv4Addr> {
 }
 
 /// 测试用服务端门禁：显式 `ALLOW_UNSANDBOXED=1` 且包含性探针通过。
-fn unsandboxed_server_gate() -> mien_core::runtime::SandboxGate {
-    fn pass(_: &str) -> Result<(), mien_core::CoreError> {
-        Ok(())
-    }
-    mien_core::runtime::SandboxGate::server(true, Some(std::sync::Arc::new(pass)))
-}
-
 fn proxied_profile() -> Profile {
     Profile {
         id: ProfileId::new(),
