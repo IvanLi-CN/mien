@@ -476,6 +476,7 @@ async fn stop(
     };
     let path = format!("/api/v1/profiles/{profile_id}/stop");
     let fingerprint = RequestFingerprint::new("POST", &path, &body);
+    let audit_request_id = request_id.clone();
     execute_idempotent(
         &state,
         &principal,
@@ -483,7 +484,7 @@ async fn stop(
         fingerprint,
         &request_id,
         |state| async move {
-            super::stop(&state, &profile_id)
+            super::stop(&state, &profile_id, audit_request_id.as_str())
                 .await
                 .map(|runtime| accepted(&runtime))
         },

@@ -103,7 +103,10 @@ impl<A: XrayApi + 'static> ProxyAttach for GatewayAttach<A> {
         self.controller.acquire(binding, &self.spec)?;
         Ok(ProxyAttachment {
             port,
-            outbound_key: runtime_id.to_owned(),
+            // The durable `proxy_outbounds` key is the shared outbound's key,
+            // not the runtime id: two profiles with the same node/credentials
+            // must land on one row.
+            outbound_key: self.spec.key.to_string(),
         })
     }
 

@@ -325,6 +325,14 @@ pub struct RuntimeSnapshot {
     pub missing_network_controls: Vec<String>,
 }
 
+/// How a supervised process group came to rest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StopOutcome {
+    /// `SIGKILL` was sent to the whole group after the graceful deadline.
+    /// Callers must record this; a silent forced kill hides why the kernel died.
+    pub forced: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RuntimeMetadata {
     runtime_id: String,
@@ -668,8 +676,9 @@ impl RuntimeRecord {
         self.start_inner().await
     }
 
-    pub(crate) async fn stop_process(&self, timeout: Duration) -> Result<(), CoreError> {
+    pub(crate) async fn stop_process(&self, timeout: Duration) -> Result<StopOutcome, CoreError> {
         let pgid = self.state.lock().expect("runtime state lock").pgid;
+        let mut forced = false;
         if let Some(pgid) = pgid {
             signal_process_group(pgid, false);
         }
@@ -693,6 +702,7 @@ impl RuntimeRecord {
                 break;
             }
             if tokio::time::Instant::now() >= deadline {
+                forced = true;
                 if let Some(pgid) = pgid {
                     signal_process_group(pgid, true);
                 }
@@ -719,7 +729,7 @@ impl RuntimeRecord {
         }
         self.child.lock().expect("child lock").take();
         self.clear_process();
-        Ok(())
+        Ok(StopOutcome { forced })
     }
 
     async fn start_inner(&self) -> Result<(), CoreError> {
@@ -981,6 +991,23 @@ impl RuntimeSupervisor {
     }
 
     pub async fn stop(&self, runtime_id: &str) -> Result<RuntimeSnapshot, CoreError> {
+        self.stop_with_outcome(runtime_id)
+            .await
+            .map(|(snapshot, _)| snapshot)
+    }
+
+    /// [`Self::stop`] plus how the process group came to rest.
+    ///
+    /// The caller needs `forced` for the audit trail: a timeout that ended in
+    /// `SIGKILL` must not look like a cooperative exit.
+    ///
+    /// # Errors
+    /// Unknown runtime, an illegal transition, or a group that is still alive
+    /// after the bounded kill grace.
+    pub async fn stop_with_outcome(
+        &self,
+        runtime_id: &str,
+    ) -> Result<(RuntimeSnapshot, StopOutcome), CoreError> {
         let record = self
             .records
             .lock()
@@ -990,7 +1017,7 @@ impl RuntimeSupervisor {
             .ok_or(CoreError::NotFound)?;
         let state = record.persistable_state();
         if state == RuntimeState::Stopped {
-            return Ok(record.snapshot());
+            return Ok((record.snapshot(), StopOutcome::default()));
         }
         // Recorded before the transition so the monitor observes a user stop.
         record.mark_stop_requested();
@@ -1000,10 +1027,10 @@ impl RuntimeSupervisor {
             _ => RuntimeState::Stopping,
         };
         record.transition(target, None, None)?;
-        record.stop_process(record.options.stop_timeout).await?;
+        let outcome = record.stop_process(record.options.stop_timeout).await?;
         record.transition(RuntimeState::Stopped, None, None)?;
         record.release_permit();
-        Ok(record.snapshot())
+        Ok((record.snapshot(), outcome))
     }
 
     /// 测试和故障处理使用：不标记用户停止，因此监督器发出 crashed。

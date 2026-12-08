@@ -907,6 +907,66 @@ mod tests {
         assert!(c.release("a").unwrap());
         assert!(!c.release("a").unwrap())
     }
+
+    // VER-RUNTIME-011
+    /// 释放一个运行时只按它自己的 `ruleTag`/入站 tag 删除资源；共享引擎与
+    /// 另一个档案的绑定保持不变。整表清空会让同引擎的其他档案断网。
+    #[test]
+    fn releasing_one_runtime_keeps_the_shared_engine_and_the_other_binding() {
+        let (a, c, s) = setup();
+        c.acquire(b("a", s.key.clone()), &s).unwrap();
+        c.acquire(b("b", s.key.clone()), &s).unwrap();
+
+        assert!(
+            !c.release("a").unwrap(),
+            "the outbound is still referenced by b"
+        );
+
+        assert_eq!(
+            c.state(),
+            EngineState::Running,
+            "a single teardown must not stop the shared engine"
+        );
+        assert_eq!(c.ref_count(&s.key), 1);
+        assert!(c.binding("a").is_none());
+        assert!(c.binding("b").is_some());
+        let rules = a.rules.lock().unwrap();
+        assert!(rules.iter().all(|rule| rule.tag != "rt:a:rule"));
+        assert!(rules.iter().any(|rule| rule.tag == "rt:b:rule"));
+        let inbounds = a.ins.lock().unwrap();
+        assert!(inbounds.iter().all(|inbound| inbound.tag != "rt:a:in"));
+        assert!(inbounds.iter().any(|inbound| inbound.tag == "rt:b:in"));
+        assert_eq!(
+            a.outs.lock().unwrap().len(),
+            1,
+            "the shared outbound stays while another runtime holds it"
+        );
+    }
+
+    // VER-RUNTIME-011 / REQ-PROXY-024
+    /// 删除必须用绑定里快照下来的 tag，而不是按运行时 id 重算或清空整张表。
+    #[test]
+    fn release_removes_the_snapshot_tags_only() {
+        let (a, c, s) = setup();
+        let mut first = b("a", s.key.clone());
+        first.inbound_tag = "rt:a:custom-in".into();
+        first.rule_tag = "rt:a:custom-rule".into();
+        c.acquire(first, &s).unwrap();
+        c.acquire(b("b", s.key.clone()), &s).unwrap();
+
+        assert!(!c.release("a").unwrap());
+
+        let rules = a.rules.lock().unwrap();
+        assert!(rules.iter().all(|rule| rule.tag != "rt:a:custom-rule"));
+        assert!(rules.iter().any(|rule| rule.tag == "rt:b:rule"));
+        let inbounds = a.ins.lock().unwrap();
+        assert!(
+            inbounds
+                .iter()
+                .all(|inbound| inbound.tag != "rt:a:custom-in")
+        );
+        assert!(inbounds.iter().any(|inbound| inbound.tag == "rt:b:in"));
+    }
     // PRD-FR-062
     /// `ENGINE-006`：凭据只在配置文件里，argv 只有 `run` 和配置路径。
     ///
