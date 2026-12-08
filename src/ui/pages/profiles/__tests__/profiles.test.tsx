@@ -238,6 +238,31 @@ describe("ProfileForm safeguards", () => {
     await waitFor(() => expect(callsTo(mock, "profiles_create")).toBe(1));
     expect(screen.getByRole("button", { name: "保存中…" })).toBeDisabled();
   });
+  it("sends the contract's snake_case ProfileInput body on create", async () => {
+    const { command, mock } = createCommandMock();
+    renderForm(command);
+    fireEvent.change(screen.getByRole("textbox", { name: "名称" }), {
+      target: { value: "Strict" },
+    });
+    fireEvent.submit(
+      screen.getByRole("button", { name: "创建档案" }).closest("form") as HTMLFormElement,
+    );
+    await waitFor(() => expect(callsTo(mock, "profiles_create")).toBe(1));
+    const call = mock.mock.calls.find(([name]) => name === "profiles_create");
+    const args = call?.[1];
+    if (typeof args !== "object" || args === null || !("input" in args)) {
+      throw new Error("profiles_create must carry an input object");
+    }
+    const { input } = args;
+    // 两个宿主都按契约的 snake_case `ProfileInput` 解析，驼峰键会被拒。
+    expect(input).not.toHaveProperty("startUrl");
+    expect(input).not.toHaveProperty("automationApi");
+    expect(input).toHaveProperty("start_url", undefined);
+    expect(input).toHaveProperty("automation_api", false);
+    // 窗口只存在于指纹里，顶层没有 `window`。
+    expect(input).not.toHaveProperty("window");
+    expect(input).toMatchObject({ fingerprint: { window: { width: 1440, height: 900 } } });
+  });
 });
 
 /** 桌面宿主内嵌的清单形状；断言只依赖字段名，不重复内核事实。 */

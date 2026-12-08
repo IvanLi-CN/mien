@@ -187,7 +187,11 @@ const fn default_schema_version() -> u32 {
 }
 
 /// 创建档案输入；`fingerprint` 缺省时使用 `FingerprintSpec::fresh(Platform::Macos)`。
+///
+/// 与 HTTP 的 `ProfileInput` 同样拒绝未声明字段：顶层 `window` 必须被拒，
+/// 窗口只经 `fingerprint.window` 进入（`VER-PROFILE-014`）。
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateProfileInput {
     pub name: String,
     #[serde(default)]
@@ -218,6 +222,7 @@ pub struct CreateProfileInput {
 
 /// 更新档案输入；只遍历给出的字段，seed 不可改。
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateProfileInput {
     #[serde(default)]
     pub name: Option<String>,

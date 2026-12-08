@@ -160,6 +160,89 @@ fn command_errors_carry_the_stable_code() {
     );
 }
 
+/// 命令失败时返回 Tauri 的 IPC 错误文本；入参反序列化失败也走这里。
+fn invoke_error(
+    webview: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+    command: &str,
+    body: serde_json::Value,
+) -> String {
+    let error = tauri::test::get_ipc_response(
+        webview,
+        InvokeRequest {
+            cmd: command.into(),
+            callback: tauri::ipc::CallbackFn(0),
+            error: tauri::ipc::CallbackFn(1),
+            url: "tauri://localhost".parse().expect("invoke url"),
+            body: tauri::ipc::InvokeBody::Json(body),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.to_string(),
+        },
+    )
+    .expect_err("command must reject the payload");
+    format!("{error:?}")
+}
+
+/// `VER-PROFILE-014`：桌面 IPC 与 HTTP 用同一套严格入参——顶层 `window` 与任意
+/// 未知字段被拒，窗口只经 `fingerprint.window`；表单实际发送的载荷被接受。
+#[test]
+fn profile_inputs_reject_unknown_top_level_fields() {
+    let directory = tempdir().expect("temporary directory");
+    let app = app(&directory);
+    let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .expect("webview");
+
+    let top_level_window = invoke_error(
+        &webview,
+        "profiles_create",
+        json!({ "input": {
+            "name": "strict",
+            "mode": "headful",
+            "window": { "width": 800, "height": 600 },
+        } }),
+    );
+    assert!(
+        top_level_window.contains("unknown field `window`"),
+        "a top-level window must be rejected: {top_level_window}"
+    );
+
+    let unknown = invoke_error(
+        &webview,
+        "profiles_create",
+        json!({ "input": { "name": "strict", "mode": "headful", "display": "headful" } }),
+    );
+    assert!(
+        unknown.contains("unknown field `display`"),
+        "any unknown top-level field must be rejected: {unknown}"
+    );
+
+    // 表单实际发送的载荷：顶层只有契约字段，窗口在 `fingerprint.window`。
+    let created = invoke(
+        &webview,
+        "profiles_create",
+        json!({ "input": {
+            "name": "form-payload",
+            "mode": "headful",
+            "tags": [],
+            "automation_api": true,
+            "start_url": "https://example.test/start",
+        } }),
+    );
+    let id = created["id"].as_str().expect("profile id").to_owned();
+    assert_eq!(created["start_url"], "https://example.test/start");
+    assert_eq!(created["automation_api"], true);
+
+    let patch_window = invoke_error(
+        &webview,
+        "profiles_update",
+        json!({ "id": id, "patch": { "window": { "width": 800, "height": 600 } } }),
+    );
+    assert!(
+        patch_window.contains("unknown field `window`"),
+        "a top-level window must be rejected on update: {patch_window}"
+    );
+}
+
 /// `cargo run` 的 dev 外壳来自 `devUrl`，Tauri 同样视为 local；授权必须覆盖它，
 /// 否则本机验收会只有空态。
 #[test]
