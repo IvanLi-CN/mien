@@ -828,12 +828,21 @@ async fn proxied_traffic_traverses_shared_engine(name: &str) {
             .any(|outbound| outbound.tag == spec.tag),
         "{name}: shared outbound survived detach"
     );
-    assert!(
-        TcpStream::connect(("127.0.0.1", binding.proxy_port))
+    // Xray 关闭入站监听是异步的：`RemoveInbound` 返回不代表端口已释放。
+    let closed_by = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if TcpStream::connect(("127.0.0.1", binding.proxy_port))
             .await
-            .is_err(),
-        "{name}: runtime inbound port still open after detach"
-    );
+            .is_err()
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < closed_by,
+            "{name}: runtime inbound port still open after detach"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     engine.stop(Duration::from_secs(2)).await.unwrap();
     server.kill();
 }
@@ -1023,7 +1032,8 @@ async fn dead_node_never_reaches_origin() {
     );
     let _ = attach;
     if engine.api().probe().await.is_ok() {
-        engine.stop(Duration::from_secs(1)).await.unwrap();
+        // 节点已被杀掉，引擎可能已经不健康；清理失败不改变本用例的结论。
+        let _ = engine.stop(Duration::from_secs(1)).await;
     }
 }
 

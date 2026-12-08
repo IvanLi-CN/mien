@@ -36,6 +36,15 @@ fn options(binary: &Path, root: &Path, runtime_id: &str) -> RuntimeOptions {
         KERNEL_SHA256,
         root.join(runtime_id),
     );
+    // 真实内核在 CI 的 Linux 容器里无法确认命名空间沙箱；显式走服务端无沙箱
+    // 例外（包含性探针恒通过），结论是 `isolation=unsandboxed`。
+    options.manifest_sandbox_kind = "none".into();
+    options.sandbox = mien_core::runtime::SandboxGate::server(
+        true,
+        Some(std::sync::Arc::new(|_: &str| {
+            Ok::<(), mien_core::CoreError>(())
+        })),
+    );
     options.direct = true;
     options.automation_api = true;
     options.restart = RestartPolicy::bounded();

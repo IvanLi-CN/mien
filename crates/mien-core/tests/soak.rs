@@ -58,6 +58,15 @@ fn options(binary: &Path, root: &Path, runtime_id: &str, sha: &str) -> RuntimeOp
         sha.to_owned(),
         root.join(runtime_id),
     );
+    // 真实内核在 CI 的 Linux 容器里无法确认命名空间沙箱；显式走服务端无沙箱
+    // 例外（包含性探针恒通过），结论是 `isolation=unsandboxed`。
+    options.manifest_sandbox_kind = "none".into();
+    options.sandbox = mien_core::runtime::SandboxGate::server(
+        true,
+        Some(std::sync::Arc::new(|_: &str| {
+            Ok::<(), mien_core::CoreError>(())
+        })),
+    );
     // 需要 CDP 才能「浏览」；没有它就只能测启动。
     options.automation_api = true;
     options.launch_args = vec![
