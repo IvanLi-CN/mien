@@ -221,7 +221,7 @@ async fn reconcile_kills_only_attributable_leftovers() {
 }
 
 // PRD-FR-026
-/// 内核以非零退出后按 1s/2s/4s/8s 重启；窗口耗尽写 `failed`。
+/// 内核以非零退出后按 1s/2s/4s 重启；第四次崩溃不再重启，窗口耗尽写 `failed`。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bounded_restart_escalates_then_fails() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -266,29 +266,115 @@ async fn bounded_restart_escalates_then_fails() {
         .filter(|event| event.kind == "runtime.crashed")
         .map(|event| event.payload.detail.unwrap_or_default())
         .collect();
-    for ladder in [
-        "restarting in 1s",
-        "restarting in 2s",
-        "restarting in 4s",
-        "restarting in 8s",
-    ] {
+    for ladder in ["restarting in 1s", "restarting in 2s", "restarting in 4s"] {
         assert!(
             crashes.iter().any(|d| d.contains(ladder)),
             "missing {ladder}: {crashes:?}"
         );
     }
     assert!(
-        elapsed >= Duration::from_secs(15),
-        "the ladder sums to 15s, took {elapsed:?}"
+        elapsed >= Duration::from_secs(7),
+        "the ladder sums to 7s, took {elapsed:?}"
     );
-    // One initial run plus one per consumed ladder step: exactly five spawns,
-    // and no sixth after the window closed.
+    // One initial run plus one per consumed ladder step: exactly four spawns.
+    // The fourth crash consumes nothing and must not start a fifth process.
     let running = supervisor
         .events()
         .into_iter()
         .filter(|event| event.kind == "runtime.running")
         .count();
-    assert_eq!(running, 1 + 4, "restart count must stay bounded");
+    assert_eq!(running, 1 + 3, "restart count must stay bounded");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let after = supervisor
+        .state("rt-crash")
+        .expect("row after the window closed");
+    assert_eq!(after.state, RuntimeState::Failed, "failed is terminal");
+    let running_after = supervisor
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == "runtime.running")
+        .count();
+    assert_eq!(
+        running_after, running,
+        "a fourth consecutive crash must not restart"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 稳定运行超过 `stable_after` 后计数重置（VER-RUNTIME-010）：阶梯不会被提前耗尽。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stable_run_resets_the_restart_ladder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+    let supervisor = RuntimeSupervisor::new(&root);
+    let script = root.join("flaky.sh");
+    // 第一次立刻崩溃消耗一格阶梯；第二次先稳定运行再崩溃，重置计数；
+    // 之后每次立刻崩溃。没有重置时第三次崩溃就会耗尽两格阶梯。
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n\
+         n=$(cat \"$0.count\" 2>/dev/null || echo 0)\n\
+         n=$((n + 1))\n\
+         echo \"$n\" > \"$0.count\"\n\
+         if [ \"$n\" -eq 2 ]; then sleep 1; fi\n\
+         exit 3\n",
+    )
+    .expect("script");
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("chmod");
+    let mut options = options(
+        &script,
+        &digest(&script),
+        &root.join("rt-stable"),
+        "rt-stable",
+    );
+    options.restart = RestartPolicy::with_delays(
+        &[Duration::from_millis(100), Duration::from_millis(200)],
+        Duration::from_millis(500),
+    );
+    options.direct = true;
+
+    let started = supervisor.start(options).await.expect("first spawn");
+    assert_eq!(started.state, RuntimeState::Running);
+
+    wait_for(|| {
+        supervisor
+            .state("rt-stable")
+            .is_some_and(|row| row.state == RuntimeState::Failed)
+    })
+    .await;
+    assert_eq!(
+        supervisor.state("rt-stable").map(|row| row.state),
+        Some(RuntimeState::Failed),
+        "the window must still close after the reset"
+    );
+
+    let crashes: Vec<_> = supervisor
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == "runtime.crashed")
+        .map(|event| event.payload.detail.unwrap_or_default())
+        .collect();
+    assert_eq!(
+        crashes,
+        [
+            "restarting in 100ms",
+            "restarting in 100ms",
+            "restarting in 200ms"
+        ],
+        "the stable run must reset the ladder to its first step"
+    );
+    let running = supervisor
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == "runtime.running")
+        .count();
+    assert_eq!(
+        running,
+        1 + 3,
+        "without the reset the window would close one crash earlier"
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 

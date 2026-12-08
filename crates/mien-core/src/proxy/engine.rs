@@ -459,7 +459,7 @@ impl<A: api::XrayApi> EngineController<A> {
         }
     }
     /// Replaces the rebuild ladder; tests use short delays, production keeps
-    /// `1s, 2s, 4s, 8s`.
+    /// `1s, 2s, 4s`.
     pub fn set_rebuild_delays(&self, delays: &[Duration]) {
         *self.backoff.lock().expect("life lock") = Backoff::with_delays(delays);
     }
@@ -681,10 +681,10 @@ impl<A: api::XrayApi> EngineController<A> {
     }
     /// Bounded rebuild after an engine crash (REQ-PROXY-022).
     ///
-    /// Waits `1s, 2s, 4s` then `8s` between attempts, respawns on the same API
+    /// Waits `1s, 2s, 4s` between attempts, respawns on the same API
     /// port and restores only the bindings still held; live kernels keep running
     /// but their network stays failed closed until this returns `Ok`. The window
-    /// runs out on the fifth attempt: the state stays `Failed` and the caller
+    /// runs out on the fourth attempt: the state stays `Failed` and the caller
     /// tears the affected runtimes down. A caller that already released every
     /// binding gets `Ok` after one probe attempt and no respawn.
     ///
@@ -693,7 +693,7 @@ impl<A: api::XrayApi> EngineController<A> {
     /// `PROXY_OUTBOUND_REFCOUNT_MISMATCH` when a replay cannot be reconciled.
     pub async fn rebuild(&self) -> Result<(), CoreError> {
         // One ladder step per attempt; the window never resets here, so the
-        // fifth attempt is refused instead of restarting forever.
+        // fourth attempt is refused instead of restarting forever.
         let delay = self.backoff.lock().expect("life lock").next_delay();
         let Some(delay) = delay else {
             return Err(err(
