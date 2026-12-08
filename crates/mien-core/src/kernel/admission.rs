@@ -787,8 +787,13 @@ mod tests {
     #[test]
     fn a_platform_swap_is_refused() {
         let current = CapabilityProfile::from_kernel(&pinned());
-        let swapped =
-            candidate(|manifest| manifest["platform"] = serde_json::json!("linux-x86_64"));
+        // 换到一个与宿主清单不同的平台：宿主本身就是 Linux 时不能再换 Linux。
+        let other = if current.platform == "linux-x86_64" {
+            "windows-x64"
+        } else {
+            "linux-x86_64"
+        };
+        let swapped = candidate(|manifest| manifest["platform"] = serde_json::json!(other));
         let qualification = qualify(&current, &CapabilityProfile::from_kernel(&swapped));
         assert!(matches!(
             qualification.verdict,
@@ -797,8 +802,8 @@ mod tests {
         assert_eq!(
             qualification.diff.platform,
             Some(PlatformChange {
-                from: "macos-arm64".into(),
-                to: "linux-x86_64".into(),
+                from: current.platform.clone(),
+                to: other.into(),
             })
         );
     }

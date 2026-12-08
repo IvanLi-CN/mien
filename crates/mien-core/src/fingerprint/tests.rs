@@ -32,7 +32,12 @@ fn valid_spec() -> FingerprintSpec {
     }
 }
 fn manifest() -> CapabilityManifest {
-    CapabilityManifest::pinned().expect("pinned manifest")
+    // 这些 fixture 是按 macOS 清单的能力写的；`pinned()` 在 Linux 上会给出
+    // 另一份能力表，让负例验证到别的东西。
+    CapabilityManifest::from_json_str(include_str!(
+        "../../../../docs/contracts/manifests/fingerprint-chromium-148.0.7778.215-macos-arm64.json"
+    ))
+    .expect("macos manifest")
 }
 
 // PRD-FR-007
