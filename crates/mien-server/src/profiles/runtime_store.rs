@@ -233,6 +233,7 @@ fn mismatch() -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mien_core::runtime::{Isolation, RuntimeSnapshot, RuntimeState};
     use sqlx::SqlitePool;
     use tempfile::TempDir;
 
@@ -278,6 +279,29 @@ mod tests {
         .expect("runtime row");
     }
 
+    /// The start-side row write, executed inside the caller's transaction so the
+    /// row and the outbound reference commit together (`persist_started`).
+    async fn seed_runtime_in(
+        transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        profile_id: &str,
+        state: &str,
+        key: &str,
+    ) {
+        sqlx::query(
+            "INSERT INTO runtimes (id,profile_id,state,mode,isolation,last_known_isolation,pid,pgid,proxy_port,proxy_inbound_tag,proxy_outbound_key,proxy_rule_tag,updated_at) \
+             VALUES (?1,?2,?3,'headful','enforced','enforced',1,1,34567,?4,?5,?6,'2026-01-01T00:00:00.000Z')",
+        )
+        .bind(format!("rt-{profile_id}"))
+        .bind(profile_id)
+        .bind(state)
+        .bind(format!("rt:{profile_id}:in"))
+        .bind(key)
+        .bind(format!("rt:{profile_id}:rule"))
+        .execute(&mut **transaction)
+        .await
+        .expect("runtime row");
+    }
+
     async fn seed_outbound(pool: &SqlitePool, key: &str, ref_count: i64) {
         sqlx::query(
             "INSERT INTO proxy_outbounds (outbound_key,route_key_json,ref_count,created_at,updated_at) \
@@ -311,6 +335,9 @@ mod tests {
                 .expect("first release");
             assert!(first.decremented);
             assert_eq!(first.bindings.outbound_key.as_deref(), Some("out:shared"));
+            assert_eq!(first.bindings.port, Some(34567));
+            assert_eq!(first.bindings.inbound_tag.as_deref(), Some("rt:p1:in"));
+            assert_eq!(first.bindings.rule_tag.as_deref(), Some("rt:p1:rule"));
             assert_eq!(
                 outbound_ref_count(&pool, "out:shared").await.unwrap(),
                 Some(1)
@@ -324,6 +351,163 @@ mod tests {
                 Some(1),
                 "the other non-terminal runtime still holds the reference"
             );
+        });
+    }
+
+    // VER-PROXY-021
+    /// 归零删除与同 key 启动交错时，写锁（单连接池 + SQLite 单写者）让删除
+    /// 等待启动事务提交；`ref_count=0` 的条件删除因此不会删掉新运行时刚获取
+    /// 的引用，也不会清空它的四个绑定。
+    #[test]
+    fn a_zero_ref_sweep_cannot_delete_an_outbound_a_start_is_acquiring() {
+        let rt = runtime();
+        let (_dir, pool) = pool();
+        rt.block_on(async {
+            seed_profile(&pool, "old").await;
+            seed_runtime(&pool, "old", "running", Some("out:shared")).await;
+            seed_outbound(&pool, "out:shared", 1).await;
+            let released = release_proxy_bindings(&pool, "old").await.expect("release");
+            assert!(released.decremented);
+            assert_eq!(
+                zero_ref_outbound_keys(&pool).await.unwrap(),
+                vec!["out:shared"],
+                "the released key is a zero-reference orphan"
+            );
+
+            seed_profile(&pool, "new").await;
+            // The start-side row and the reference commit together, exactly as
+            // `persist_started` does, while the sweep below is issued.
+            let mut start = pool.begin().await.expect("start transaction");
+            seed_runtime_in(&mut start, "new", "running", "out:shared").await;
+            acquire_proxy_outbound_in(&mut start, "out:shared")
+                .await
+                .expect("acquire");
+            let sweep_pool = pool.clone();
+            let sweep =
+                tokio::spawn(
+                    async move { delete_zero_ref_outbound(&sweep_pool, "out:shared").await },
+                );
+            // The sweep blocks on the only pooled connection until the start
+            // transaction commits; the conditional delete then sees ref_count 1.
+            tokio::task::yield_now().await;
+            start.commit().await.expect("commit start");
+            assert!(
+                !sweep.await.expect("sweep task").expect("sweep result"),
+                "the sweep must not delete a row the new start acquired"
+            );
+            assert_eq!(
+                outbound_ref_count(&pool, "out:shared").await.unwrap(),
+                Some(1),
+                "the new start's reference survives the sweep"
+            );
+            let bindings = row_bindings(&pool, "new").await;
+            assert_eq!(bindings.port, Some(34567), "the port binding survives");
+            assert_eq!(
+                bindings.inbound_tag.as_deref(),
+                Some("rt:new:in"),
+                "the inbound binding survives"
+            );
+            assert_eq!(bindings.outbound_key.as_deref(), Some("out:shared"));
+            assert_eq!(bindings.rule_tag.as_deref(), Some("rt:new:rule"));
+        });
+    }
+
+    // VER-PROXY-021
+    /// 旧出站行删完之后再启动同 key 档案，必须重新创建完整的引用与绑定，
+    /// 而不是复用已被删除的行或留下空绑定。
+    #[test]
+    fn a_start_after_the_zero_ref_row_was_swept_recreates_the_reference() {
+        let rt = runtime();
+        let (_dir, pool) = pool();
+        rt.block_on(async {
+            seed_profile(&pool, "old").await;
+            seed_runtime(&pool, "old", "running", Some("out:shared")).await;
+            seed_outbound(&pool, "out:shared", 1).await;
+            release_proxy_bindings(&pool, "old").await.expect("release");
+            assert!(
+                delete_zero_ref_outbound(&pool, "out:shared")
+                    .await
+                    .expect("sweep")
+            );
+            assert_eq!(
+                outbound_ref_count(&pool, "out:shared").await.unwrap(),
+                None,
+                "the zero-reference row is gone before the start"
+            );
+
+            seed_profile(&pool, "new").await;
+            let mut start = pool.begin().await.expect("start transaction");
+            seed_runtime_in(&mut start, "new", "running", "out:shared").await;
+            acquire_proxy_outbound_in(&mut start, "out:shared")
+                .await
+                .expect("acquire");
+            start.commit().await.expect("commit start");
+
+            assert_eq!(
+                outbound_ref_count(&pool, "out:shared").await.unwrap(),
+                Some(1),
+                "the start recreates the outbound row"
+            );
+            let bindings = row_bindings(&pool, "new").await;
+            assert_eq!(bindings.port, Some(34567));
+            assert_eq!(bindings.inbound_tag.as_deref(), Some("rt:new:in"));
+            assert_eq!(bindings.outbound_key.as_deref(), Some("out:shared"));
+            assert_eq!(bindings.rule_tag.as_deref(), Some("rt:new:rule"));
+            assert_eq!(
+                zero_ref_outbound_keys(&pool).await.unwrap(),
+                Vec::<String>::new(),
+                "no zero-reference orphan is left behind"
+            );
+        });
+    }
+
+    // VER-PROXY-022
+    /// 清理未完成（`stopping`）时只写观测状态：不递减、不清空四个绑定，
+    /// 端口租约与引用留给下一次重试。
+    #[test]
+    fn a_non_terminal_stop_keeps_the_bindings_and_the_reference() {
+        let rt = runtime();
+        let (_dir, pool) = pool();
+        rt.block_on(async {
+            seed_profile(&pool, "p1").await;
+            seed_runtime(&pool, "p1", "running", Some("out:shared")).await;
+            seed_outbound(&pool, "out:shared", 1).await;
+            let snapshot = RuntimeSnapshot {
+                runtime_id: "rt-p1".into(),
+                profile_id: "p1".into(),
+                state: RuntimeState::Stopping,
+                mode: mien_core::domain::profile::ProfileMode::Headful,
+                isolation: Isolation::Unknown,
+                direct: false,
+                reduced_assurance: true,
+                ua_scope: None,
+                pid: Some(1),
+                pgid: Some(1),
+                cdp_port: None,
+                proxy_port: Some(34567),
+                exit_code: None,
+                error_code: None,
+            };
+            crate::profiles::persist_stopped(&pool, "p1", &snapshot)
+                .await
+                .expect("persist stopping");
+
+            let state: String =
+                sqlx::query_scalar("SELECT state FROM runtimes WHERE profile_id='p1'")
+                    .fetch_one(&pool)
+                    .await
+                    .expect("state");
+            assert_eq!(state, "stopping");
+            assert_eq!(
+                outbound_ref_count(&pool, "out:shared").await.unwrap(),
+                Some(1),
+                "an unfinished cleanup must not decrement"
+            );
+            let bindings = row_bindings(&pool, "p1").await;
+            assert_eq!(bindings.port, Some(34567), "the port lease is kept");
+            assert_eq!(bindings.inbound_tag.as_deref(), Some("rt:p1:in"));
+            assert_eq!(bindings.outbound_key.as_deref(), Some("out:shared"));
+            assert_eq!(bindings.rule_tag.as_deref(), Some("rt:p1:rule"));
         });
     }
 

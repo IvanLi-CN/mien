@@ -354,6 +354,9 @@ pub(crate) struct RuntimeRecord {
     state: Mutex<RecordState>,
     child: Mutex<Option<Child>>,
     stop_requested: Mutex<bool>,
+    /// Set by the engine-failure teardown: the process exit that follows is not a
+    /// user stop, so the monitor must settle `failed`, never `stopped`.
+    engine_failure: Mutex<bool>,
     /// Bounded crash ladder; empty means no auto restart.
     backoff: Mutex<Backoff>,
     /// Concurrency slot, held from admission until a terminal state.
@@ -408,6 +411,7 @@ impl RuntimeRecord {
             }),
             child: Mutex::new(None),
             stop_requested: Mutex::new(false),
+            engine_failure: Mutex::new(false),
             backoff: Mutex::new(backoff),
             permit: Mutex::new(None),
             mode_args,
@@ -594,6 +598,40 @@ impl RuntimeRecord {
 
     fn stop_requested(&self) -> bool {
         *self.stop_requested.lock().expect("stop lock")
+    }
+
+    /// Marks that the shared engine rebuild window is exhausted. The monitor
+    /// settles the kernel `failed` even though the kill looks like a user stop.
+    pub(crate) fn mark_engine_failure(&self) {
+        *self.engine_failure.lock().expect("engine failure lock") = true;
+    }
+
+    fn engine_failure_requested(&self) -> bool {
+        *self.engine_failure.lock().expect("engine failure lock")
+    }
+
+    /// Settles an engine-failure teardown as `failed`; `false` when no engine
+    /// failure was requested and the caller keeps its normal settlement.
+    fn settle_engine_failure(&self) -> bool {
+        if !self.engine_failure_requested() {
+            return false;
+        }
+        // An exit observed before the teardown reached `stopping` must still
+        // settle through it: `running -> failed` is not a valid transition and
+        // silently dropping it would leave a phantom `running` row.
+        if matches!(
+            self.persistable_state(),
+            RuntimeState::Starting | RuntimeState::Running | RuntimeState::Crashed
+        ) {
+            let _ = self.transition(RuntimeState::Stopping, None, None);
+        }
+        let _ = self.transition(
+            RuntimeState::Failed,
+            Some(ErrorCode::ProxyEngineCrashed.as_str().to_owned()),
+            Some("shared proxy engine rebuild window exhausted".into()),
+        );
+        self.release_permit();
+        true
     }
 
     fn shutting_down(&self) -> bool {
@@ -1295,7 +1333,9 @@ fn spawn_monitor_record(record: Arc<RuntimeRecord>) {
                 // `renderer_count` 要读 `ps`，比 `try_wait` 贵得多，所以按秒级
                 // 节流；刚启动的前几秒渲染进程可能还没起来，用 `seen_renderers`
                 // 保证只在观察到过渲染进程之后才把"0 个"当成关窗。
-                if record.persistable_state() == RuntimeState::Running && record.window_check_due()
+                if record.persistable_state() == RuntimeState::Running
+                    && record.window_check_due()
+                    && !record.engine_failure_requested()
                 {
                     let pgid = record.state.lock().expect("runtime state lock").pgid;
                     if let Some(group) = pgid {
@@ -1321,6 +1361,9 @@ fn spawn_monitor_record(record: Arc<RuntimeRecord>) {
             record.clear_process();
             match record.persistable_state() {
                 RuntimeState::Starting | RuntimeState::Running => {
+                    if record.settle_engine_failure() {
+                        return;
+                    }
                     let _ = record.transition(
                         RuntimeState::Stopping,
                         None,
@@ -1363,6 +1406,9 @@ fn spawn_monitor_record(record: Arc<RuntimeRecord>) {
                     return;
                 }
                 RuntimeState::Stopping => {
+                    if record.settle_engine_failure() {
+                        return;
+                    }
                     let target = if record.stop_requested() || record.exited_cleanly() {
                         RuntimeState::Stopped
                     } else {
@@ -1709,6 +1755,36 @@ mod tests {
             kinds,
             ["runtime.stopping"],
             "no terminal state may be written"
+        );
+    }
+
+    // VER-PROXY-022
+    /// 引擎失败后监视器先把进程退出结算为 `stopping`，再写 `failed`；
+    /// `running -> failed` 不是合法转移，不能因此留下幻影 `running`。
+    #[test]
+    fn an_engine_failure_settles_through_stopping_to_failed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let record = record_with_retained_process(dir.path(), events.clone());
+        record.mark_engine_failure();
+
+        assert!(record.settle_engine_failure());
+        let snapshot = record.snapshot();
+        assert_eq!(snapshot.state, RuntimeState::Failed);
+        assert_eq!(
+            snapshot.error_code.as_deref(),
+            Some(ErrorCode::ProxyEngineCrashed.as_str())
+        );
+        let kinds: Vec<_> = events
+            .lock()
+            .expect("event lock")
+            .iter()
+            .map(|event| event.kind.clone())
+            .collect();
+        assert_eq!(
+            kinds,
+            ["runtime.stopping", "runtime.failed"],
+            "failure must pass through stopping"
         );
     }
 

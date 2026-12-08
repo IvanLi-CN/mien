@@ -840,6 +840,8 @@ mod tests {
         ins: Mutex<Vec<api::Inbound>>,
         outs: Mutex<Vec<api::Outbound>>,
         rules: Mutex<Vec<api::Rule>>,
+        /// `AddRule::should_append` of every call; a `false` replaces the list like Xray does.
+        rule_appends: Mutex<Vec<bool>>,
     }
     impl api::XrayApi for Fake {
         fn list_inbounds(&self) -> Result<Vec<api::Inbound>, api::ApiError> {
@@ -867,8 +869,13 @@ mod tests {
             self.outs.lock().unwrap().retain(|x| x.tag != t);
             Ok(())
         }
-        fn add_rule(&self, x: api::Rule, _: bool) -> Result<(), api::ApiError> {
-            self.rules.lock().unwrap().push(x);
+        fn add_rule(&self, x: api::Rule, append: bool) -> Result<(), api::ApiError> {
+            self.rule_appends.lock().unwrap().push(append);
+            let mut rules = self.rules.lock().unwrap();
+            if !append {
+                rules.clear();
+            }
+            rules.push(x);
             Ok(())
         }
         fn remove_rule(&self, t: &str) -> Result<(), api::ApiError> {
@@ -950,6 +957,207 @@ mod tests {
         assert_eq!(controller.ref_count(&spec.key), 1);
         controller.release("b").unwrap();
         assert_eq!(controller.ref_count(&spec.key), 0);
+    }
+
+    /// A different credential set on the same node is a different stable key and
+    /// therefore a different Xray outbound (VER-PROXY-021).
+    #[test]
+    fn a_different_credential_set_never_shares_an_outbound() {
+        let a = Arc::new(Fake::default());
+        let c = EngineController::new(a.clone());
+        c.set_state(EngineState::Running);
+        let first = spec_for("credential-one");
+        let second = spec_for("credential-two");
+        assert_ne!(first.key, second.key, "credentials must change the key");
+
+        c.acquire(b("a", first.key.clone()), &first).unwrap();
+        c.acquire(b("b", first.key.clone()), &first).unwrap();
+        c.acquire(b("c", second.key.clone()), &second).unwrap();
+        assert_eq!(
+            c.ref_count(&first.key),
+            2,
+            "the shared key is counted twice"
+        );
+        assert_eq!(c.ref_count(&second.key), 1);
+        {
+            let outs = a.outs.lock().unwrap();
+            assert_eq!(outs.len(), 2, "one outbound per key: {outs:?}");
+            assert!(outs.iter().any(|outbound| outbound.tag == first.tag));
+            assert!(outs.iter().any(|outbound| outbound.tag == second.tag));
+        }
+
+        assert!(!c.release("a").unwrap(), "the shared outbound survives");
+        assert!(c.release("b").unwrap(), "the last holder removes it");
+        {
+            let outs = a.outs.lock().unwrap();
+            assert!(!outs.iter().any(|outbound| outbound.tag == first.tag));
+            assert!(
+                outs.iter().any(|outbound| outbound.tag == second.tag),
+                "the other credential's outbound must survive"
+            );
+        }
+        assert!(c.release("c").unwrap());
+        assert!(a.outs.lock().unwrap().is_empty());
+    }
+
+    /// The engine write lock covers the whole acquire/release sequence, not a
+    /// single API call: a last release racing a same-key start leaves either the
+    /// untouched shared outbound or a freshly created one, never a binding with
+    /// its outbound already deleted (VER-PROXY-021).
+    #[test]
+    fn a_last_release_racing_a_same_key_start_keeps_routing_on_a_live_outbound() {
+        use std::sync::Barrier;
+        for round in 0..64 {
+            let (a, c, s) = setup();
+            let c = Arc::new(c);
+            c.acquire(b("old", s.key.clone()), &s).unwrap();
+
+            let barrier = Arc::new(Barrier::new(2));
+            let (release_controller, release_barrier) = (c.clone(), barrier.clone());
+            let release = std::thread::spawn(move || {
+                release_barrier.wait();
+                release_controller.release("old").expect("release")
+            });
+            let (start_controller, start_spec, start_barrier) = (c.clone(), s.clone(), barrier);
+            let start = std::thread::spawn(move || {
+                start_barrier.wait();
+                start_controller
+                    .acquire(b("new", start_spec.key.clone()), &start_spec)
+                    .expect("start")
+            });
+            release.join().expect("release thread");
+            start.join().expect("start thread");
+
+            let binding = c
+                .binding("new")
+                .unwrap_or_else(|| panic!("round {round}: the new binding was cleared"));
+            assert_eq!(c.ref_count(&s.key), 1, "round {round}: one live holder");
+            assert!(c.binding("old").is_none());
+            let outs = a.outs.lock().unwrap();
+            assert!(
+                outs.iter().any(|outbound| outbound.tag == s.tag),
+                "round {round}: the new binding's outbound is missing"
+            );
+            assert_eq!(outs.len(), 1, "round {round}: duplicate outbounds");
+            let rules = a.rules.lock().unwrap();
+            let new_rule = rules
+                .iter()
+                .find(|rule| rule.tag == binding.rule_tag)
+                .unwrap_or_else(|| panic!("round {round}: the new rule is missing"));
+            assert_eq!(new_rule.outbound_tag, s.tag);
+            assert!(
+                outs.iter()
+                    .any(|outbound| outbound.tag == new_rule.outbound_tag),
+                "round {round}: a route points at a missing outbound"
+            );
+            assert!(
+                rules.iter().all(|rule| rule.tag != "rt:old:rule"),
+                "round {round}: the old route survived its owner"
+            );
+            let ins = a.ins.lock().unwrap();
+            assert!(
+                ins.iter().any(|inbound| inbound.tag == binding.inbound_tag),
+                "round {round}: the new inbound is missing"
+            );
+        }
+    }
+
+    // VER-PROXY-022
+    /// 引擎失败关闭后不再接受新绑定，但已持有的绑定必须留给重建重放。
+    #[test]
+    fn a_failed_engine_refuses_new_bindings_and_keeps_the_live_ones() {
+        let (_, c, s) = setup();
+        c.acquire(b("live", s.key.clone()), &s).unwrap();
+        c.fail_closed();
+        let other = spec_for("credential-two");
+        let error = c
+            .acquire(b("new", other.key.clone()), &other)
+            .expect_err("a failed engine must fail closed");
+        assert_eq!(error.code(), ErrorCode::ProxyEngineNotReady);
+        assert_eq!(c.state(), EngineState::Failed);
+        assert_eq!(c.ref_count(&s.key), 1, "live holders keep their reference");
+        assert!(c.binding("live").is_some());
+        assert!(c.binding("new").is_none());
+    }
+
+    // VER-PROXY-024
+    /// 规则只追加、不重排；删除只按目标 `ruleTag` 命中且可重复调用。
+    #[test]
+    fn rules_are_appended_without_reordering_and_only_the_target_tag_is_removed() {
+        let (a, c, s) = setup();
+        c.acquire(b("a", s.key.clone()), &s).unwrap();
+        c.acquire(b("b", s.key.clone()), &s).unwrap();
+        {
+            let appends = a.rule_appends.lock().unwrap();
+            assert_eq!(appends.len(), 2);
+            assert!(
+                appends.iter().all(|append| *append),
+                "every AddRule must use shouldAppend=true: {appends:?}"
+            );
+        }
+        {
+            let rules = a.rules.lock().unwrap();
+            let tags: Vec<&str> = rules.iter().map(|rule| rule.tag.as_str()).collect();
+            assert_eq!(
+                tags,
+                ["rt:a:rule", "rt:b:rule"],
+                "adding b must not clear or reorder a"
+            );
+            assert_eq!(c.binding("a").unwrap().rule_tag, rules[0].tag);
+            assert_eq!(rules[0].outbound_tag, s.tag);
+        }
+
+        c.release("a").unwrap();
+        {
+            let rules = a.rules.lock().unwrap();
+            assert_eq!(
+                rules
+                    .iter()
+                    .map(|rule| rule.tag.as_str())
+                    .collect::<Vec<_>>(),
+                ["rt:b:rule"],
+                "removing a must leave b's rule untouched"
+            );
+        }
+        assert!(!c.release("a").unwrap(), "a second remove is a no-op");
+        assert!(
+            a.rules
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|rule| rule.tag == "rt:b:rule"),
+            "an idempotent remove must not touch another tag"
+        );
+        c.release("b").unwrap();
+        assert!(a.rules.lock().unwrap().is_empty());
+        assert_eq!(
+            a.rule_appends.lock().unwrap().len(),
+            2,
+            "release must never re-add a rule"
+        );
+    }
+
+    /// One `OutboundSpec` per credential set, same node and transport.
+    fn spec_for(credential: &str) -> OutboundSpec {
+        use crate::proxy::keys::{
+            Credentials, MuxSettings, ProxyConfig, ProxyProtocol, TlsSettings, Transport,
+            build_outbound,
+        };
+        let config = ProxyConfig {
+            protocol: ProxyProtocol::Vless,
+            server: "node.example".into(),
+            port: 443,
+            transport: Transport::Tcp,
+            tls: TlsSettings::default(),
+            mux: MuxSettings::default(),
+            options: std::collections::BTreeMap::new(),
+            credentials: Credentials {
+                values: [("id".to_owned(), credential.to_owned())]
+                    .into_iter()
+                    .collect(),
+            },
+        };
+        build_outbound(&config, b"engine-test-master").expect("spec")
     }
 
     fn futures_lite_block_on<F: Future>(future: F) -> F::Output {

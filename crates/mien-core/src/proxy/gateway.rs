@@ -148,6 +148,40 @@ mod tests {
         assert_eq!(proxy_server_arg(9), "http://127.0.0.1:9")
     }
 
+    // VER-PROXY-024
+    /// 运行时规则 tag 只由 runtime id 派生：同一运行时的每次计算都相同，
+    /// 不同运行时之间不混用，且与入站 tag 分开。
+    #[test]
+    fn runtime_rule_tags_are_stable_and_distinct() {
+        assert_eq!(rule_tag("rt-1"), rule_tag("rt-1"));
+        assert_eq!(rule_tag("rt-1"), "rt:rt-1:rule");
+        assert_ne!(rule_tag("rt-1"), rule_tag("rt-2"));
+        assert_ne!(rule_tag("rt-1"), inbound_tag("rt-1"));
+    }
+
+    // VER-PROXY-024
+    /// 生成的引导/管理配置不得携带 `routing.final`（或其它整表覆盖）；
+    /// 即使被注入 `final`，启动断言也必须拒绝它。
+    #[test]
+    fn the_generated_config_never_carries_routing_final() {
+        for config in [
+            bootstrap_config(0).expect("bootstrap"),
+            config_with_api_port(12345).expect("api port"),
+        ] {
+            assert!(verify_bootstrap_config(&config).is_ok());
+            assert!(config["routing"].get("final").is_none(), "{config}");
+            assert!(config["routing"].get("script").is_none(), "{config}");
+            assert!(config["routing"].get("balancers").is_none(), "{config}");
+        }
+
+        let mut injected = bootstrap_config(0).expect("bootstrap");
+        injected["routing"]["final"] = json!("block");
+        assert!(
+            verify_bootstrap_config(&injected).is_err(),
+            "routing.final must be refused at startup"
+        );
+    }
+
     // VER-PROXY-004
     /// 缺失的引擎二进制必须报「找不到」，而不是「摘要不符」。
     ///
