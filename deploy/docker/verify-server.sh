@@ -30,7 +30,7 @@ set -u
 #   MIEN_VERIFY_BASE         default http://127.0.0.1:8787
 #   MIEN_VERIFY_NEW_PASSWORD default below; on a reused volume the stored
 #                            password is already this value.
-#   MIEN_VERIFY_PHASE        full (default) or check
+#   MIEN_VERIFY_PHASE        full (default), check or display
 #   MIEN_VERIFY_REARM        1 makes the `check` phase start the probe again so
 #                            a following restart has a live claim to reconcile
 
@@ -77,6 +77,35 @@ need jq
 need awk
 need ps
 need od
+need xdpyinfo
+
+# ---------------------------------------------------------------------------
+# Shared Xvfb display (`REQ-RUNTIME-007` / `VER-RUNTIME-007`)
+# ---------------------------------------------------------------------------
+# The image starts exactly one Xvfb on `DISPLAY=:99` at the geometry from
+# `MIEN_SCREEN` (`WIDTHxHEIGHTxDEPTH`), then openbox. Asserting this from inside
+# the running container is what proves the values a user would observe; the
+# Dockerfile alone cannot show that the server ever came up at that geometry.
+SCREEN_GEOMETRY=
+run_display_check() {
+  say '== shared display =='
+  expect_equal 'display display_var' "${DISPLAY:-missing}" ':99'
+  # Mirror the entrypoint's precedence so a deployment that uses the
+  # `MIEN_SCREEN_SIZE` spelling is checked at the geometry it configured.
+  screen="${MIEN_SCREEN_SIZE:-${MIEN_SCREEN:-1920x1080x24}}"
+  SCREEN_GEOMETRY=$(printf '%s\n' "$screen" | awk -F 'x' '{ print $1 "x" $2 }')
+  say "display expected_geometry=$SCREEN_GEOMETRY mien_screen=$screen"
+  actual=$(xdpyinfo -display "$DISPLAY" 2>/dev/null \
+    | awk '$1 == "dimensions:" { print $2 }')
+  expect_equal 'display xdpyinfo_geometry' "${actual:-missing}" "$SCREEN_GEOMETRY"
+  openbox_pids=$(ps -eo pid=,comm= | awk '$2 == "openbox" { print $1 }')
+  if [ -n "$openbox_pids" ]; then
+    pass 'display openbox_running'
+    say "display openbox_pids=$openbox_pids"
+  else
+    fail 'display openbox_running (the window manager is not in the process table)'
+  fi
+}
 
 # HTTP status code for a plain GET; `000` when no response arrived.
 status_of() {
@@ -331,15 +360,29 @@ run_restart_check() {
   return 1
 }
 
+if [ "$PHASE" = 'display' ]; then
+  run_display_check
+  if [ "$FAILURES" -eq 0 ]; then
+    say 'RESULT PASS (0 failures)'
+    exit 0
+  fi
+  say "RESULT FAIL ($FAILURES failure(s))"
+  exit 1
+fi
 if [ "$PHASE" = 'check' ]; then
   run_restart_check
   exit $?
 fi
 if [ "$PHASE" != 'full' ]; then
   say "BLOCKED phase_unknown: $PHASE"
-  say 'BLOCKED detail=MIEN_VERIFY_PHASE must be full or check'
+  say 'BLOCKED detail=MIEN_VERIFY_PHASE must be full, check or display'
   exit 3
 fi
+
+# ---------------------------------------------------------------------------
+# 0. Shared display: one Xvfb on :99, openbox, geometry from MIEN_SCREEN
+# ---------------------------------------------------------------------------
+run_display_check
 
 # ---------------------------------------------------------------------------
 # 1. Health: liveness 200, readiness 200 or 503 (both in the contract)
@@ -488,6 +531,31 @@ if start_once 'start1'; then
     exe=$(readlink "/proc/$RUNNING_PID/exe" 2>/dev/null || echo unknown)
     comm=$(tr -d '\0' <"/proc/$RUNNING_PID/comm" 2>/dev/null || echo unknown)
     pass "start1 kernel_process pid=$RUNNING_PID comm=$comm exe=$exe"
+    # The kernel must reach the shared display, and its window is the profile's
+    # `fingerprint.window`, never the screen: `--window-size` is the only
+    # geometry flag and it is built from the profile, not from `MIEN_SCREEN`.
+    kernel_env=$(tr '\0' '\n' <"/proc/$RUNNING_PID/environ" 2>/dev/null || true)
+    if printf '%s\n' "$kernel_env" | grep -qx 'DISPLAY=:99'; then
+      pass 'start1 kernel_display: :99'
+    else
+      fail 'start1 kernel_display (the kernel did not inherit DISPLAY=:99)'
+    fi
+    if printf '%s\n' "$kernel_env" | grep -q '^XAUTHORITY='; then
+      pass 'start1 kernel_xauthority'
+    else
+      fail 'start1 kernel_xauthority (the kernel cannot authenticate to the X server)'
+    fi
+    kernel_argv=$(tr '\0' '\n' <"/proc/$RUNNING_PID/cmdline" 2>/dev/null || true)
+    window_arg=$(printf '%s\n' "$kernel_argv" | grep -E -- '^--window-size=' || true)
+    expected_window=$(printf '%s' "$fingerprint" \
+      | jq -r '"--window-size=" + (.window.width|tostring) + "," + (.window.height|tostring)')
+    expect_equal 'start1 kernel_window_follows_fingerprint' \
+      "${window_arg:-missing}" "$expected_window"
+    if [ -n "$SCREEN_GEOMETRY" ] && [ "${window_arg#--window-size=}" = "$SCREEN_GEOMETRY" ]; then
+      say "start1 window_equals_screen=1 screen=$SCREEN_GEOMETRY (the profile window coincides with the screen; no discrimination)"
+    else
+      say "start1 window_vs_screen window=${window_arg:-missing} screen=${SCREEN_GEOMETRY:-unknown}"
+    fi
     # Sandbox evidence straight from the kernel tree: a descendant with a
     # seccomp filter of 2 that lives in a user namespace of its own.
     init_user=$(readlink /proc/1/ns/user 2>/dev/null || true)
