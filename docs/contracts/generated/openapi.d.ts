@@ -296,74 +296,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/groups": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["groupsList"];
-        put?: never;
-        post: operations["groupsCreate"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/groups/{group_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                group_id: components["parameters"]["GroupId"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete: operations["groupsDelete"];
-        options?: never;
-        head?: never;
-        patch: operations["groupsUpdate"];
-        trace?: never;
-    };
-    "/api/v1/tags": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["tagsList"];
-        put?: never;
-        post: operations["tagsCreate"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/tags/{tag_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                tag_id: components["parameters"]["TagId"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete: operations["tagsDelete"];
-        options?: never;
-        head?: never;
-        patch: operations["tagsUpdate"];
-        trace?: never;
-    };
     "/api/v1/proxies": {
         parameters: {
             query?: never;
@@ -456,38 +388,6 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["kernelsActivate"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/engines": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["enginesList"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/engines/{version}/activate": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["enginesActivate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -781,39 +681,6 @@ export interface components {
             items: components["schemas"]["Profile"][];
             next_cursor?: string | null;
         };
-        Group: {
-            id: string;
-            name: string;
-            sort_order: number;
-            /** Format: date-time */
-            created_at: string;
-            /** Format: date-time */
-            updated_at: string;
-        };
-        GroupInput: {
-            name: string;
-            /** @default 0 */
-            sort_order: number;
-        };
-        GroupPatch: {
-            name?: string;
-            sort_order?: number;
-        };
-        Tag: {
-            id: string;
-            name: string;
-            color?: string | null;
-            /** Format: date-time */
-            created_at: string;
-        };
-        TagInput: {
-            name: string;
-            color?: string | null;
-        };
-        TagPatch: {
-            name?: string;
-            color?: string | null;
-        };
         ProfileExport: components["schemas"]["profile-export.schema"];
         ProfileExportEnvelope: {
             /** @constant */
@@ -976,26 +843,6 @@ export interface components {
                 ipv6_mode: "block" | "unsupported";
             };
         };
-        Engine: {
-            /** @constant */
-            engine: "xray-core";
-            version: string;
-            platform: string;
-            active: boolean;
-            /** @constant */
-            license: "MPL-2.0";
-            /** Format: uri */
-            source_url: string;
-            connection_reuse?: boolean;
-            protocols: {
-                [key: string]: components["schemas"]["ProtocolCapability"];
-            };
-            limitations?: string[];
-            /** @description 公开发行包 digest。 */
-            asset_sha256: string;
-            /** @description 安装后实际执行文件 digest；可执行文件缺失的迁移记录为 null，此时启动返回 PROXY_ENGINE_NOT_FOUND。 */
-            binary_sha256: string | null;
-        };
         /** @enum {string} */
         TokenScope: "profiles.read" | "profiles.write" | "runtime.control" | "proxies.read" | "proxies.write" | "audit.read" | "events.read" | "tokens.manage" | "kernels.manage" | "engines.manage" | "viewer.access";
         Token: {
@@ -1131,17 +978,6 @@ export interface components {
             applied: boolean;
             differences: string[];
             profile?: components["schemas"]["Profile"];
-        };
-        ProtocolCapability: {
-            /** @enum {unknown} */
-            tier: "A" | "B" | "basic";
-            transports: string[];
-            tls_modes: string[];
-            methods?: string[];
-            plugins?: string[];
-            /** @description 引擎为该协议声明支持的混淆方式；空数组表示不支持含混淆参数的配置，必须拒绝。 */
-            obfuscation: string[];
-            notes?: string;
         };
         /** @enum {string} */
         ProxyCheckErrorCode: "PROXY_CONNECTION_REFUSED" | "PROXY_AUTH_FAILED" | "PROXY_TLS_FAILED" | "PROXY_TIMEOUT" | "PROXY_CONNECTION_FAILED" | "PROXY_DNS_FAILED";
@@ -1389,8 +1225,6 @@ export interface components {
         Cursor: string;
         Limit: number;
         ProfileId: string;
-        GroupId: string;
-        TagId: string;
         ProxyId: string;
         IdempotencyKey: string;
         /** @description 服务端 Cookie 会话写操作必需；Bearer Token 请求不需要 */
@@ -2043,261 +1877,6 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
-    groupsList: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 分组列表 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Group"][];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-        };
-    };
-    groupsCreate: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description 服务端 Cookie 会话写操作必需；Bearer Token 请求不需要 */
-                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["GroupInput"];
-            };
-        };
-        responses: {
-            /** @description 已创建 */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Group"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            409: components["responses"]["Conflict"];
-            422: components["responses"]["ValidationError"];
-        };
-    };
-    groupsDelete: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description 服务端 Cookie 会话写操作必需；Bearer Token 请求不需要 */
-                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
-            };
-            path: {
-                group_id: components["parameters"]["GroupId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 已删除；档案 group_id 置空 */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            /** @description 分组不存在（GROUP_NOT_FOUND） */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    groupsUpdate: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description 服务端 Cookie 会话写操作必需；Bearer Token 请求不需要 */
-                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
-            };
-            path: {
-                group_id: components["parameters"]["GroupId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["GroupPatch"];
-            };
-        };
-        responses: {
-            /** @description 已更新 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Group"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            /** @description 分组不存在（GROUP_NOT_FOUND） */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            409: components["responses"]["Conflict"];
-        };
-    };
-    tagsList: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 标签列表 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Tag"][];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-        };
-    };
-    tagsCreate: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description 服务端 Cookie 会话写操作必需；Bearer Token 请求不需要 */
-                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TagInput"];
-            };
-        };
-        responses: {
-            /** @description 已创建 */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Tag"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            409: components["responses"]["Conflict"];
-        };
-    };
-    tagsDelete: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description 服务端 Cookie 会话写操作必需；Bearer Token 请求不需要 */
-                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
-            };
-            path: {
-                tag_id: components["parameters"]["TagId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 已删除；档案标签关联移除 */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            /** @description 标签不存在（TAG_NOT_FOUND） */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    tagsUpdate: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description 服务端 Cookie 会话写操作必需；Bearer Token 请求不需要 */
-                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
-            };
-            path: {
-                tag_id: components["parameters"]["TagId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TagPatch"];
-            };
-        };
-        responses: {
-            /** @description 已更新 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Tag"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            /** @description 标签不存在（TAG_NOT_FOUND） */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            409: components["responses"]["Conflict"];
-        };
-    };
     proxiesList: {
         parameters: {
             query?: {
@@ -2534,63 +2113,6 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             /** @description 内核版本不存在（KERNEL_VERSION_NOT_FOUND） */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            409: components["responses"]["Conflict"];
-        };
-    };
-    enginesList: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 已安装协议引擎 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Engine"][];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-        };
-    };
-    enginesActivate: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description 服务端 Cookie 会话写操作必需；Bearer Token 请求不需要 */
-                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
-            };
-            path: {
-                version: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 已切换默认引擎 */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            /** @description 协议引擎版本不存在（PROXY_ENGINE_VERSION_NOT_FOUND） */
             404: {
                 headers: {
                     [name: string]: unknown;

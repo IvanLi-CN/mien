@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,6 +33,22 @@ const compare = (name, expected, actual) => {
       `${name} differs; missing: ${left.filter((value) => !right.includes(value)).join(", ") || "none"}; unexpected: ${right.filter((value) => !left.includes(value)).join(", ") || "none"}`,
     );
 };
+
+/// 子进程统一入口：`node` 与 `bun` 都能执行，CI 的 `bun run contracts:check`
+/// 与本地 `node scripts/contracts/check.mjs` 走同一条路径。
+function exec(command, args, options = {}) {
+  const result = spawnSync(command, args, {
+    cwd: options.cwd ?? workspaceRoot,
+    input: options.input,
+    encoding: "utf8",
+  });
+  if (result.error) throw result.error;
+  return {
+    exitCode: result.status ?? 1,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+  };
+}
 
 function run(name, fn) {
   try {
@@ -194,26 +211,20 @@ function openapiCheck() {
     if (jsonPointer(document, fragment ? `#${fragment}` : "#") === undefined)
       throw new Error(`${pointer}: unresolved $ref ${value.$ref}`);
   });
-  const result = Bun.spawnSync(
-    [
-      path.join(workspaceRoot, "node_modules/.bin/redocly"),
-      "lint",
-      "--extends",
-      "minimal",
-      "--skip-rule",
-      "tag-description",
-      "--skip-rule",
-      "operation-summary",
-      "--skip-rule",
-      "operation-2xx-response",
-      rel("docs/contracts/openapi.yaml"),
-    ],
-    { cwd: workspaceRoot, stdout: "pipe", stderr: "pipe" },
-  );
+  const result = exec(path.join(workspaceRoot, "node_modules/.bin/redocly"), [
+    "lint",
+    "--extends",
+    "minimal",
+    "--skip-rule",
+    "tag-description",
+    "--skip-rule",
+    "operation-summary",
+    "--skip-rule",
+    "operation-2xx-response",
+    rel("docs/contracts/openapi.yaml"),
+  ]);
   if (result.exitCode !== 0)
-    throw new Error(
-      `Redocly lint failed (${result.exitCode}): ${result.stdout.toString()} ${result.stderr.toString()}`,
-    );
+    throw new Error(`Redocly lint failed (${result.exitCode}): ${result.stdout} ${result.stderr}`);
 }
 
 const markdownFiles = () => [
@@ -447,36 +458,242 @@ function errorCatalogCheck() {
   }
 }
 
+/// 仅 Cookie 会话或一次性票据的操作；它们声明不了 Bearer scope，由显式清单
+/// 覆盖，任何其它「既无 scope 又不公开」的操作都必须失败。
+const SESSION_ONLY_OPERATIONS = new Set([
+  "authSession",
+  "authLogout",
+  "authChangePassword",
+  "eventsWebSocket",
+]);
+
+const HTTP_METHODS = ["get", "post", "put", "patch", "delete", "head", "options", "trace"];
+
+/// Rust 原始字符串的结束位置；不是原始字符串时返回 -1。
+function rustRawStringEnd(source, index) {
+  const match = /^(?:b|c)?r(#*)"/.exec(source.slice(index, index + 12));
+  if (!match) return -1;
+  const terminator = `"${match[1]}`;
+  const end = source.indexOf(terminator, index + match[0].length);
+  return end < 0 ? source.length : end + terminator.length;
+}
+
+/// 去掉 Rust 行注释与块注释；字符串（含原始字符串）原样保留。
+function stripRustComments(source) {
+  let out = "";
+  let index = 0;
+  while (index < source.length) {
+    const rawEnd = rustRawStringEnd(source, index);
+    if (rawEnd > index) {
+      out += source.slice(index, rawEnd);
+      index = rawEnd;
+      continue;
+    }
+    if (source[index] === '"') {
+      let end = index + 1;
+      while (end < source.length) {
+        if (source[end] === "\\") end += 2;
+        else if (source[end] === '"') {
+          end += 1;
+          break;
+        } else end += 1;
+      }
+      out += source.slice(index, end);
+      index = end;
+      continue;
+    }
+    if (source.startsWith("//", index)) {
+      const newline = source.indexOf("\n", index);
+      index = newline < 0 ? source.length : newline;
+      continue;
+    }
+    if (source.startsWith("/*", index)) {
+      const end = source.indexOf("*/", index + 2);
+      index = end < 0 ? source.length : end + 2;
+      out += " ";
+      continue;
+    }
+    out += source[index];
+    index += 1;
+  }
+  return out;
+}
+
+function matchingParen(source, openIndex) {
+  let depth = 0;
+  let inString = false;
+  for (let index = openIndex; index < source.length; index += 1) {
+    const char = source[index];
+    if (inString) {
+      if (char === "\\") index += 1;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === "(") depth += 1;
+    else if (char === ")") {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
+}
+
+function splitTopLevel(source) {
+  const parts = [];
+  let start = 0;
+  let depth = 0;
+  let inString = false;
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index];
+    if (inString) {
+      if (char === "\\") index += 1;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if ("([{".includes(char)) depth += 1;
+    else if (")]}".includes(char)) depth -= 1;
+    else if (char === "," && depth === 0) {
+      parts.push(source.slice(start, index));
+      start = index + 1;
+    }
+  }
+  parts.push(source.slice(start));
+  return parts;
+}
+
+/// 从 axum 的 `.route(path, methods)` 注册里读出路径。
+///
+/// 解析失败必须抛错而不是跳过：新增写法若逃过比对，双向检查就失去了意义。
+function rustRoutes() {
+  const sourceRoot = path.join(workspaceRoot, "crates/mien-server/src");
+  const files = walkFiles(sourceRoot).filter((file) => file.endsWith(".rs"));
+  if (files.length === 0) throw new Error("crates/mien-server/src has no Rust sources");
+  const sources = files.map((file) => [file, stripRustComments(readFileSync(file, "utf8"))]);
+  const constants = new Map();
+  for (const [, text] of sources)
+    for (const match of text.matchAll(
+      /(?:pub\s+)?const\s+([A-Z][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*"([^"]*)"\s*;/g,
+    ))
+      constants.set(match[1], match[2]);
+  const routes = new Set();
+  let parsed = 0;
+  for (const [file, text] of sources) {
+    const label = path.relative(workspaceRoot, file);
+    for (
+      let index = text.indexOf(".route(");
+      index >= 0;
+      index = text.indexOf(".route(", index + 1)
+    ) {
+      const open = index + ".route".length;
+      const close = matchingParen(text, open);
+      if (close < 0) throw new Error(`${label}: unbalanced .route(`);
+      const [rawPath] = splitTopLevel(text.slice(open + 1, close));
+      const literal = rawPath.trim();
+      let routePath;
+      if (/^"[^"]*"$/.test(literal)) routePath = literal.slice(1, -1);
+      else {
+        routePath = constants.get(literal.split("::").at(-1));
+        if (!routePath) throw new Error(`${label}: cannot resolve route path ${literal}`);
+      }
+      routes.add(routePath);
+      parsed += 1;
+    }
+  }
+  const declared = sources.reduce(
+    (count, [, text]) => count + [...text.matchAll(/\.route\(/g)].length,
+    0,
+  );
+  if (parsed !== declared) throw new Error(`parsed ${parsed} of ${declared} .route( calls`);
+  if (routes.size === 0) throw new Error("no axum routes were parsed");
+  return routes;
+}
+
+/// `TokenScope` 的唯一事实来源是 Rust 枚举的 `as_str` 分支。
+function rustTokenScopes() {
+  const source = readFileSync(
+    path.join(workspaceRoot, "crates/mien-server/src/tokens/scope.rs"),
+    "utf8",
+  );
+  const scopes = [...source.matchAll(/Self::[A-Za-z0-9]+\s*=>\s*"([a-z][a-z.]*)"\s*,/g)].map(
+    (match) => match[1],
+  );
+  if (scopes.length === 0) throw new Error("TokenScope::as_str arms were not found");
+  return scopes;
+}
+
+/// 运行时路由与文档的双向一致：路由缺失或文档多写路径都必须失败。
+///
+/// 这里只比对路径面（`REQ-API-002` 的“覆盖全部 REST 端点”）；单个路径下的
+/// 方法差异不在此检查内。
+function routeParityCheck() {
+  const router = rustRoutes();
+  const openapi = parse(read("docs/contracts/openapi.yaml"), { uniqueKeys: true });
+  const documented = new Set(Object.keys(openapi.paths ?? {}));
+  const missing = [...router].filter((route) => !documented.has(route)).sort();
+  const extra = [...documented].filter((route) => !router.has(route)).sort();
+  if (missing.length || extra.length)
+    throw new Error(
+      `router and OpenAPI paths differ; missing from document: ${missing.join(", ") || "none"}; documented but not served: ${extra.join(", ") || "none"}`,
+    );
+}
+
 function scopeCheck() {
-  const openapi = parse(read("docs/contracts/openapi.yaml"));
-  const expectedScopes = new Set([
-    "profiles.read",
-    "profiles.write",
-    "runtime.control",
-    "proxies.read",
-    "proxies.write",
-    "audit.read",
-    "events.read",
-    "tokens.manage",
-    "kernels.manage",
-    "engines.manage",
-    "viewer.access",
-  ]);
-  const declared = new Set(openapi.components.schemas.TokenScope.enum ?? []);
-  compare("TokenScope enum", expectedScopes, declared);
+  const openapi = parse(read("docs/contracts/openapi.yaml"), { uniqueKeys: true });
+  const scopes = rustTokenScopes();
+  const declared = new Set(scopes);
+  if (declared.size !== scopes.length) throw new Error("TokenScope enum contains duplicates");
+  compare("TokenScope enum", declared, openapi.components.schemas.TokenScope.enum ?? []);
+
+  const schemes = openapi.components.securitySchemes ?? {};
+  const cookieAuth = schemes.cookieAuth;
+  if (cookieAuth?.type !== "apiKey" || cookieAuth?.in !== "cookie" || !cookieAuth?.name)
+    throw new Error("cookieAuth must be an apiKey cookie scheme with a name");
+  const bearerAuth = schemes.bearerAuth;
+  if (bearerAuth?.type !== "http" || String(bearerAuth?.scheme).toLowerCase() !== "bearer")
+    throw new Error("bearerAuth must be an http bearer scheme");
+  const ticketAuth = schemes.ticketAuth;
+  if (ticketAuth?.type !== "apiKey" || ticketAuth?.in !== "query" || !ticketAuth?.name)
+    throw new Error("ticketAuth must be an apiKey query scheme with a name");
+
   const operations = Object.entries(openapi.paths).flatMap(([route, methods]) =>
     Object.entries(methods)
-      .filter(([method]) => ["get", "post", "put", "patch", "delete"].includes(method))
+      .filter(([method]) => HTTP_METHODS.includes(method))
       .map(([method, operation]) => ({ route, method, operation })),
   );
+  const allowlisted = new Set();
   for (const { route, method, operation } of operations) {
-    const security = operation.security ?? openapi.security ?? [];
-    const acceptsBearer = security.some((requirement) => Object.hasOwn(requirement, "bearerAuth"));
-    if (!acceptsBearer) continue;
+    const label = `${method.toUpperCase()} ${route} (${operation.operationId ?? "?"})`;
+    const requirements = operation.security ?? openapi.security ?? [];
+    const accepted = new Set(requirements.flatMap((requirement) => Object.keys(requirement)));
+    for (const scheme of accepted)
+      if (!Object.hasOwn(schemes, scheme))
+        throw new Error(`${label}: unknown security scheme ${scheme}`);
+    const isPublic = requirements.length === 0;
+    const acceptsBearer = accepted.has("bearerAuth");
     const scope = operation["x-required-scope"];
-    if (typeof scope !== "string" || !declared.has(scope))
-      throw new Error(`${method.toUpperCase()} ${route}: x-required-scope is not a TokenScope`);
+    if (scope !== undefined) {
+      if (typeof scope !== "string" || !declared.has(scope))
+        throw new Error(`${label}: x-required-scope ${JSON.stringify(scope)} is not a TokenScope`);
+      if (!acceptsBearer) throw new Error(`${label}: declares x-required-scope without bearerAuth`);
+      if (isPublic) throw new Error(`${label}: public operation must not declare x-required-scope`);
+      continue;
+    }
+    if (isPublic) continue;
+    if (!SESSION_ONLY_OPERATIONS.has(operation.operationId))
+      throw new Error(
+        `${label}: neither declares x-required-scope nor is on the session-only allowlist`,
+      );
+    if (acceptsBearer)
+      throw new Error(`${label}: session-only operation must not accept bearerAuth`);
+    if (!accepted.has("cookieAuth") && !accepted.has("ticketAuth"))
+      throw new Error(`${label}: allowlisted operation must be session- or ticket-authenticated`);
+    allowlisted.add(operation.operationId);
   }
+  for (const name of SESSION_ONLY_OPERATIONS)
+    if (!allowlisted.has(name))
+      throw new Error(`${name}: allowlisted operation is missing from the document`);
 }
 
 function uiRouteCheck() {
@@ -582,19 +799,13 @@ function generatedClientCheck() {
   const temporary = mkdtempSync(path.join(tmpdir(), "mien-openapi-typescript-"));
   try {
     const generated = path.join(temporary, "openapi.d.ts");
-    const result = Bun.spawnSync(
-      [
-        path.join(workspaceRoot, "node_modules/.bin/openapi-typescript"),
-        rel("docs/contracts/openapi.yaml"),
-        "-o",
-        generated,
-      ],
-      { cwd: workspaceRoot, stdout: "pipe", stderr: "pipe" },
-    );
+    const result = exec(path.join(workspaceRoot, "node_modules/.bin/openapi-typescript"), [
+      rel("docs/contracts/openapi.yaml"),
+      "-o",
+      generated,
+    ]);
     if (result.exitCode !== 0)
-      throw new Error(
-        `openapi-typescript failed (${result.exitCode}): ${result.stderr.toString()}`,
-      );
+      throw new Error(`openapi-typescript failed (${result.exitCode}): ${result.stderr}`);
     const snapshotPath = rel("docs/contracts/generated/openapi.d.ts");
     if (!statSync(snapshotPath, { throwIfNoEntry: false })?.isFile())
       throw new Error("generated OpenAPI client snapshot is missing");
@@ -610,6 +821,53 @@ function generatedClientCheck() {
     const expectedJson = `${JSON.stringify(parse(read("docs/contracts/openapi.yaml"), { uniqueKeys: true }), null, 2)}\n`;
     if (read("docs/contracts/generated/openapi.json") !== expectedJson)
       throw new Error("generated OpenAPI JSON snapshot differs; run bun run contracts:generate");
+
+    // 「生成客户端可编译」：`openapi.d.ts` 是 openapi-fetch 的类型面。把本次
+    // 重新生成的类型与一份最小调用交给 tsc；文档或生成器坏了都会失败。
+    const clientDir = mkdtempSync(path.join(workspaceRoot, ".contracts-client-"));
+    try {
+      writeFileSync(path.join(clientDir, "openapi.d.ts"), actual);
+      writeFileSync(
+        path.join(clientDir, "client.ts"),
+        [
+          'import createClient from "openapi-fetch";',
+          'import type { paths } from "./openapi";',
+          "",
+          'const client = createClient<paths>({ baseUrl: "http://127.0.0.1:4321" });',
+          "",
+          "export async function readProfiles() {",
+          '  const { data, error } = await client.GET("/api/v1/profiles");',
+          "  return data ?? error;",
+          "}",
+          "",
+          "export async function activateKernel() {",
+          '  const { response } = await client.POST("/api/v1/kernels/{version}/activate", {',
+          '    params: { path: { version: "1.2.3.4" } },',
+          "  });",
+          "  return response.status;",
+          "}",
+          "",
+        ].join("\n"),
+      );
+      const compile = exec(path.join(workspaceRoot, "node_modules/.bin/tsc"), [
+        "--noEmit",
+        "--strict",
+        "--skipLibCheck",
+        "--target",
+        "es2022",
+        "--module",
+        "esnext",
+        "--moduleResolution",
+        "bundler",
+        path.join(clientDir, "client.ts"),
+      ]);
+      if (compile.exitCode !== 0)
+        throw new Error(
+          `generated OpenAPI client does not compile (${compile.exitCode}): ${compile.stdout} ${compile.stderr}`,
+        );
+    } finally {
+      rmSync(clientDir, { recursive: true, force: true });
+    }
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }
@@ -661,19 +919,17 @@ function databaseCheck() {
   try {
     const ddlPath = path.join(temporary, "schema.sql");
     writeFileSync(ddlPath, `${migrationSql}\nPRAGMA foreign_key_check;\nPRAGMA integrity_check;\n`);
-    const db = Bun.spawnSync(["sqlite3", "-batch", "-noheader", ":memory:"], {
-      stdin: Bun.file(ddlPath),
-      stdout: "pipe",
-      stderr: "pipe",
+    const db = exec("sqlite3", ["-batch", "-noheader", ":memory:"], {
+      input: readFileSync(ddlPath, "utf8"),
     });
-    const output = db.stdout.toString().trim().split(/\r?\n/).filter(Boolean);
+    const output = db.stdout.trim().split(/\r?\n/).filter(Boolean);
     if (
       db.exitCode !== 0 ||
       output.at(-1) !== "ok" ||
       output.some((line) => line !== "memory" && line !== "ok")
     )
       throw new Error(
-        `SQLite DDL check failed (${db.exitCode}): ${db.stderr.toString()} ${output.join("; ")}`,
+        `SQLite DDL check failed (${db.exitCode}): ${db.stderr} ${output.join("; ")}`,
       );
   } finally {
     rmSync(temporary, { recursive: true, force: true });
@@ -811,6 +1067,7 @@ runCheck("JSON Schema compilation and fixtures", schemaCheck);
 runCheck("OpenAPI parse, local refs, and lint", openapiCheck);
 runCheck("Markdown relative links and anchors", markdownCheck);
 runCheck("ErrorCode catalog ↔ OpenAPI ↔ events", errorCatalogCheck);
+runCheck("OpenAPI ↔ axum routes", routeParityCheck);
 runCheck("OpenAPI x-required-scope ↔ TokenScope", scopeCheck);
 runCheck("UI surfaces ↔ frontend routes ↔ OpenAPI", uiRouteCheck);
 runCheck("OpenAPI generated client snapshot", generatedClientCheck);

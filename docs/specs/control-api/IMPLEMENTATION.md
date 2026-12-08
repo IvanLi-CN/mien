@@ -21,7 +21,7 @@
 
 ## Remaining Gaps
 
-- **`VER-API-002` 的剩余部分**：运行时端点已建立（`GET /api/v1/openapi.json` 内嵌生成快照），`.d.ts` 与 `.json` 两份快照都有漂移检查。仍缺：**运行时路由与文档的双向比对**——当前文档多写了 `/api/v1/groups`、`/api/v1/tags`、`/api/v1/engines*` 六条没有路由的路径（三者都不在 PRD/SPEC 需求里，UI 也不调用），以及「生成客户端可编译」的显式作业。
+- None
 
 ## Verification Status
 
@@ -30,7 +30,7 @@ Verification Status 使用 `pending|pass|fail|blocked`。本表的 `pass` 表示
 | VER | 状态 | 命令与 fixture |
 | --- | --- | --- |
 | `VER-API-001` | `pass` | `cargo test -p mien-server --test http`：`discovery_reports_version_and_deprecation_window`（`GET /api/v1` 报版本与弃用窗口）、`unknown_api_version_is_404_with_the_error_envelope`（未知版本走统一错误信封）。fixture 根 `fixtures/api/` |
-| `VER-API-002` | `pending` | 运行时端点：`GET /api/v1/openapi.json` 内嵌 `docs/contracts/generated/openapi.json`（`cargo test -p mien-server --test http` 的 `the_openapi_document_is_served_without_authentication`）；该快照由 `bun run contracts:generate` 从 `openapi.yaml` 产出，`bun scripts/contracts/check.mjs` 对 `.d.ts` 与 `.json` 两份快照都拒绝漂移。仍缺：运行时路由与文档的双向比对（文档目前多写六条无路由的路径），以及「生成客户端可编译」的显式作业。fixture 根 `fixtures/api/` |
+| `VER-API-002` | `pass` | 运行时端点：`GET /api/v1/openapi.json` 内嵌 `docs/contracts/generated/openapi.json`（`cargo test -p mien-server --test http` 的 `the_openapi_document_is_served_without_authentication`）；该快照由 `bun run contracts:generate` 从 `openapi.yaml` 产出，`bun scripts/contracts/check.mjs` 对 `.d.ts` 与 `.json` 两份快照都拒绝漂移，并在「OpenAPI ↔ axum routes」中双向比对 `crates/mien-server/src` 的 `.route(...)` 与文档路径、在「OpenAPI x-required-scope ↔ TokenScope」中对照 Rust `TokenScope::as_str`、三种 auth scheme 与 session-only allowlist，最后用 tsc 编译由文档生成的 openapi-fetch 客户端。fixture 根 `fixtures/api/` |
 | `VER-API-003` | `pass` | `cargo test -p mien-server --test profiles_api`（`authentication_precedes_existence_and_authorization`、`a_scope_limited_token_cannot_write`、`starting_a_soft_deleted_profile_is_409_profile_deleted`）、`--test proxies_api` 的 `scope_and_existence_precedence_is_401_then_403_then_404`、`--test auth` 的 `authentication_precedes_authorization_and_existence`。401 先于 403，403 先于 404；软删除启动 409 `PROFILE_DELETED`。fixture 根 `fixtures/api/` |
 | `VER-API-004` | `pass` | `cargo test -p mien-server --test http`（`non_loopback_bind_without_a_public_url_fails_startup_validation`、`loopback_bind_needs_no_public_url`）、`--test tokens` 的 `create_use_revoke_and_fail_closed`（撤销后请求失败）、`--test settings_api` 的 `a_host_without_a_listener_reports_desktop_and_no_port`。fixture 根 `fixtures/api/` |
 | `VER-API-005` | `pass` | `cargo test -p mien-server --test tokens`：`create_use_revoke_and_fail_closed`、`the_database_files_never_contain_the_plaintext_token`（只存前缀与 HMAC）、`one_time_secrets_are_rejected_as_request_fields`、`route_scopes_match_the_openapi_contract` 与 `token_scope_enum_matches_the_contract`（`x-required-scope` 属于 `TokenScope`，CI 校验）、`forged_tokens_of_any_shape_are_401_without_panicking`。fixture 根 `fixtures/api/` |
