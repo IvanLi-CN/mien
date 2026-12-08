@@ -98,7 +98,16 @@ run_display_check() {
   actual=$(xdpyinfo -display "$DISPLAY" 2>/dev/null \
     | awk '$1 == "dimensions:" { print $2 }')
   expect_equal 'display xdpyinfo_geometry' "${actual:-missing}" "$SCREEN_GEOMETRY"
-  openbox_pids=$(ps -eo pid=,comm= | awk '$2 == "openbox" { print $1 }')
+  # openbox 由 entrypoint 在 Xvfb 就绪之后启动，与「容器可连」的就绪信号之间存在
+  # 竞态：只等 xdpyinfo 会把「openbox 还没 exec」误报成没运行。
+  attempts=0
+  openbox_pids=''
+  while [ "$attempts" -lt 40 ]; do
+    openbox_pids=$(ps -eo pid=,comm= | awk '$2 == "openbox" { print $1 }')
+    [ -n "$openbox_pids" ] && break
+    attempts=$((attempts + 1))
+    sleep 0.25
+  done
   if [ -n "$openbox_pids" ]; then
     pass 'display openbox_running'
     say "display openbox_pids=$openbox_pids"

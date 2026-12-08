@@ -296,7 +296,8 @@ jobs:
             -e MIEN_SCREEN=1280x1024x24 \
             --stop-timeout 20 mien-server:local sleep infinity
           for i in $(seq 1 60); do
-            if docker exec mien-screen-custom xdpyinfo -display :99 >/dev/null 2>&1; then
+            if docker exec mien-screen-custom xdpyinfo -display :99 >/dev/null 2>&1 &&
+               docker exec mien-screen-custom pgrep -x openbox >/dev/null 2>&1; then
               echo "custom screen ready after ${i}s"; break
             fi
             [ "$i" = 60 ] && { echo 'custom-screen container never started its display' >&2; docker logs mien-screen-custom; exit 1; }
