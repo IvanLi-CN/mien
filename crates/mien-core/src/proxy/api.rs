@@ -745,7 +745,7 @@ pub fn remove_rule(a: &dyn XrayApi, t: &str) -> Result<(), CoreError> {
         Err(e) => Err(api_error(e)),
     }
 }
-fn api_error(e: ApiError) -> CoreError {
+pub(crate) fn api_error(e: ApiError) -> CoreError {
     // Every branch must use a catalogued code; `docs/ERROR-CODES.md` has no
     // dedicated reconcile code, so unexpected API state is reported as an
     // unavailable API (retryable) rather than inventing a new code.

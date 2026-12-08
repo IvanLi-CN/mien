@@ -122,6 +122,8 @@ fn seed(root: &Path, runtime_id: &str, binary: &Path, pid: u32, state: &str) {
         "pid": pid,
         "pgid": pid,
         "cdp_port": null,
+        // 端口租约是归属与复用证据的一部分；具体值只用于断言不串用。
+        "proxy_port": 41400,
         "state": state,
     });
     std::fs::write(
@@ -1030,4 +1032,238 @@ fn the_state_machine_rejects_every_undeclared_transition() {
             "{state:?} -> itself is not a transition"
         );
     }
+}
+
+const XRAY_SKIP: &str = "skipped: MIEN_XRAY_BIN not set";
+
+fn xray() -> Option<PathBuf> {
+    match std::env::var_os("MIEN_XRAY_BIN") {
+        Some(value) => {
+            let path = PathBuf::from(value);
+            assert!(path.is_file(), "MIEN_XRAY_BIN is not a file: {path:?}");
+            Some(path)
+        }
+        None => {
+            eprintln!("{XRAY_SKIP}");
+            None
+        }
+    }
+}
+
+// VER-PROXY-023
+/// 死内核/活引擎：内核已退出时行必须结算，引擎存活不改变分类；不留下幻影
+/// `running`，也不产生第二颗内核。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dead_kernel_settles_while_the_engine_stays_live() {
+    let Some(bin) = xray() else { return };
+    let engine = mien_core::proxy::engine::EngineProcess::start(&bin, &digest(&bin))
+        .await
+        .expect("start the engine");
+    let api_port = engine.api_port();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+
+    // 记录声称 `running`，PID 与进程组都已不存在；引擎仍然活着。
+    let dead_pid = 4_000_000_u32;
+    let binary = Path::new("/nonexistent/mien-kernel");
+    seed(&root, "rt-dead", binary, dead_pid, "running");
+    let supervisor = RuntimeSupervisor::new(&root);
+    let outcomes = supervisor.reconcile().await.expect("reconcile");
+
+    let row = outcomes
+        .iter()
+        .find(|row| row.runtime_id == "rt-dead")
+        .expect("reconciled row");
+    assert_eq!(
+        row.state,
+        RuntimeState::Crashed,
+        "a dead kernel must settle"
+    );
+    assert_eq!(row.pid, None);
+    assert_eq!(row.pgid, None);
+    assert_eq!(
+        row.proxy_port,
+        Some(41400),
+        "the snapshot keeps the lease for the caller to clear"
+    );
+    assert!(
+        !root.join("rt-dead").join("runtime.json").exists(),
+        "settled metadata must be removed"
+    );
+    assert!(
+        !process_alive(dead_pid),
+        "a dead kernel must not be recreated"
+    );
+    assert!(
+        engine.api().probe().await.is_ok(),
+        "the live engine must be unaffected by runtime reconciliation"
+    );
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", api_port))
+            .await
+            .is_ok(),
+        "the engine management API must stay live"
+    );
+}
+
+// VER-PROXY-023
+/// PID 复用：记录里的 PID 已属于别的进程，既不能认作当前运行时，也不能误杀；
+/// 无法确认退出时保留 `stopping`、端口与绑定，不产生第二颗内核。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reused_pid_is_neither_claimed_nor_killed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+    let mut foreign = foreign_process(&root);
+    let reused_pid = foreign.id();
+    // 记录的内核路径与本应用无关：同一个 PID 现在是外来进程。
+    seed(
+        &root,
+        "rt-reused",
+        Path::new("/nonexistent/mien-kernel"),
+        reused_pid,
+        "running",
+    );
+
+    let supervisor = RuntimeSupervisor::new(&root);
+    let outcomes = supervisor.reconcile().await.expect("reconcile");
+    let row = outcomes
+        .iter()
+        .find(|row| row.runtime_id == "rt-reused")
+        .expect("reconciled row");
+    assert_eq!(
+        row.state,
+        RuntimeState::Stopping,
+        "an unconfirmed owner must keep the row stopping"
+    );
+    assert_eq!(row.pid, Some(reused_pid), "the lease keeps its evidence");
+    assert_eq!(row.proxy_port, Some(41400), "the port lease is kept");
+    assert!(
+        process_alive(reused_pid),
+        "a process this app cannot claim must survive"
+    );
+    assert!(
+        !mien_core::runtime::probe::process_belongs_to(
+            reused_pid,
+            Path::new("/nonexistent/mien-kernel"),
+            "rt-reused"
+        ),
+        "a reused PID must never be attributed to the runtime"
+    );
+    assert!(
+        root.join("rt-reused").join("runtime.json").exists(),
+        "an unconfirmed owner keeps its metadata for the next reconcile"
+    );
+    // 没有第二颗内核：没有任何进程带这个运行时的命令行。
+    let duplicate = std::process::Command::new("pgrep")
+        .args(["-f", "rt-reused"])
+        .output()
+        .expect("pgrep");
+    assert!(
+        String::from_utf8_lossy(&duplicate.stdout).trim().is_empty(),
+        "PID reuse must not create a duplicate kernel"
+    );
+
+    let _ = foreign.kill();
+    let _ = foreign.wait();
+    let settled = supervisor.reconcile().await.expect("second reconcile");
+    assert_eq!(
+        settled
+            .iter()
+            .find(|row| row.runtime_id == "rt-reused")
+            .map(|row| row.state),
+        Some(RuntimeState::Crashed),
+        "once the reused PID is gone the row settles"
+    );
+}
+
+// VER-PROXY-023
+/// 归属未知：记录 PID 已消失但进程组仍有活成员，无法确认旧内核退出；保留
+/// `stopping`、端口与绑定，确认退出后才结算。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unconfirmed_group_keeps_stopping_and_its_port() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+    let script = root.join("group.sh");
+    let child_file = root.join("group.child");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nsleep 30 &\necho $! > {}\nexit 0\n",
+            child_file.display()
+        ),
+    )
+    .expect("group script");
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("chmod");
+    let mut leader = std::process::Command::new(&script)
+        .process_group(0)
+        .spawn()
+        .expect("group leader");
+    let pgid = leader.id();
+    let _ = leader.wait();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !child_file.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let child_pid: u32 = std::fs::read_to_string(&child_file)
+        .expect("child pid")
+        .trim()
+        .parse()
+        .expect("numeric child pid");
+    assert!(
+        !process_alive(pgid),
+        "the recorded PID must be gone; only its group survives"
+    );
+    assert!(
+        process_group_alive(pgid as i32)
+            && mien_core::runtime::probe::process_group_has_live(pgid as i32),
+        "the orphaned group must still have a live member"
+    );
+    seed(
+        &root,
+        "rt-unknown",
+        Path::new("/nonexistent/mien-kernel"),
+        pgid,
+        "running",
+    );
+
+    let supervisor = RuntimeSupervisor::new(&root);
+    let outcomes = supervisor.reconcile().await.expect("reconcile");
+    let row = outcomes
+        .iter()
+        .find(|row| row.runtime_id == "rt-unknown")
+        .expect("reconciled row");
+    assert_eq!(
+        row.state,
+        RuntimeState::Stopping,
+        "an unconfirmed exit must keep the row stopping"
+    );
+    assert_eq!(row.proxy_port, Some(41400), "the port lease is kept");
+    assert_eq!(row.pid, Some(pgid), "the evidence is kept for a retry");
+    assert!(
+        root.join("rt-unknown").join("runtime.json").exists(),
+        "metadata is kept until the exit is confirmed"
+    );
+    assert!(process_alive(child_pid), "the group member must survive");
+
+    // 确认退出后才结算：端口不再被该行占用。
+    unsafe { libc::kill(-(pgid as i32), libc::SIGKILL) };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while mien_core::runtime::probe::process_group_has_live(pgid as i32)
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let settled = supervisor.reconcile().await.expect("second reconcile");
+    assert_eq!(
+        settled
+            .iter()
+            .find(|row| row.runtime_id == "rt-unknown")
+            .map(|row| row.state),
+        Some(RuntimeState::Crashed),
+        "a confirmed exit settles the row"
+    );
 }

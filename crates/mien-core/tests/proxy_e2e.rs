@@ -1079,6 +1079,225 @@ async fn engine_api_is_not_reachable_from_a_lan_address() {
     drop(engine);
 }
 
+// VER-PROXY-017
+/// 运行档案入站只绑定回环：非回环地址连不上；运行时结算后端口关闭。
+///
+/// 管理 API 的回环绑定由 `engine_api_is_not_reachable_from_a_lan_address` 钉住；
+/// 这里钉住同一引擎创建的运行档案入站，避免只测控制面端口而放过数据面。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_runtime_inbound_is_loopback_only_and_closes_after_release() {
+    let Some(bin) = binary() else { return };
+    let Some(lan) = local_lan_ip() else {
+        eprintln!("skipped: this host has no non-loopback IPv4 address");
+        return;
+    };
+    let engine = EngineProcess::start(&bin, &digest(&bin))
+        .await
+        .expect("start the engine");
+    let controller = Arc::new(EngineController::new(engine.api()));
+    controller.set_state(EngineState::Running);
+    let spec = build_outbound(
+        &ProxyConfig {
+            protocol: ProxyProtocol::Vless,
+            server: "127.0.0.1".into(),
+            port: 1,
+            transport: Transport::Tcp,
+            tls: TlsSettings::default(),
+            mux: MuxSettings::default(),
+            options: BTreeMap::new(),
+            credentials: Credentials {
+                values: [("id".into(), "00000000-0000-4000-8000-000000000017".into())]
+                    .into_iter()
+                    .collect(),
+            },
+        },
+        b"loopback-inbound",
+    )
+    .expect("spec");
+    let attach = GatewayAttach::new(controller, spec);
+    let runtime = "t20-loopback-inbound";
+    let attachment = attach.attach(runtime).expect("attach");
+    let port = attachment.port;
+
+    assert!(
+        TcpStream::connect(("127.0.0.1", port)).await.is_ok(),
+        "the runtime inbound must serve loopback"
+    );
+    let blocked = std::net::TcpStream::connect_timeout(
+        &(lan, port).into(),
+        std::time::Duration::from_secs(2),
+    );
+    assert!(
+        blocked.is_err(),
+        "the runtime inbound answered on {lan}:{port}; it must bind loopback only"
+    );
+
+    attach.detach(runtime).expect("detach");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while TcpStream::connect(("127.0.0.1", port)).await.is_ok()
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        TcpStream::connect(("127.0.0.1", port)).await.is_err(),
+        "the inbound port must close once the runtime settles"
+    );
+    let api = engine.api();
+    assert!(
+        api.list_inbounds()
+            .expect("inbounds")
+            .iter()
+            .all(|inbound| inbound.tag != format!("rt:{runtime}:in")),
+        "the runtime inbound survived its teardown"
+    );
+    assert!(
+        api.list_rules()
+            .expect("rules")
+            .iter()
+            .all(|rule| rule.tag != format!("rt:{runtime}:rule")),
+        "the runtime rule survived its teardown"
+    );
+    drop(engine);
+}
+
+// VER-PROXY-023
+/// 控制面崩溃注入：引擎继续运行，遗留的 `chk:*` 入站/规则/出站由接管清除，
+/// 有效 `rt:*` 资源保留。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn takeover_clears_check_resources_and_keeps_runtime_resources() {
+    let Some(bin) = binary() else { return };
+    let engine = EngineProcess::start(&bin, &digest(&bin))
+        .await
+        .expect("start the engine");
+    let api = engine.api();
+
+    // 上一个控制面留下的运行档案资源。
+    let runtime = "t20-takeover";
+    let runtime_port = free_port();
+    api::ensure_inbound(
+        &*api,
+        api::Inbound {
+            tag: format!("rt:{runtime}:in"),
+            listen: "127.0.0.1".into(),
+            port: runtime_port,
+            protocol: "http".into(),
+            settings: json!({}),
+        },
+    )
+    .expect("runtime inbound");
+    api::ensure_rule(
+        &*api,
+        api::Rule {
+            tag: format!("rt:{runtime}:rule"),
+            inbound_tag: format!("rt:{runtime}:in"),
+            outbound_tag: "block".into(),
+        },
+    )
+    .expect("runtime rule");
+
+    // 检查中途崩溃留下的三项 `chk:*` 资源。
+    let check = "crashed-check";
+    api::ensure_inbound(
+        &*api,
+        api::Inbound {
+            tag: format!("chk:{check}:in"),
+            listen: "127.0.0.1".into(),
+            port: free_port(),
+            protocol: "http".into(),
+            settings: json!({}),
+        },
+    )
+    .expect("check inbound");
+    let check_spec = build_outbound(
+        &ProxyConfig {
+            protocol: ProxyProtocol::Vless,
+            server: "127.0.0.1".into(),
+            port: 1,
+            transport: Transport::Tcp,
+            tls: TlsSettings::default(),
+            mux: MuxSettings::default(),
+            options: BTreeMap::new(),
+            credentials: Credentials {
+                values: [("id".into(), "00000000-0000-4000-8000-000000000023".into())]
+                    .into_iter()
+                    .collect(),
+            },
+        },
+        b"takeover-check",
+    )
+    .expect("check spec");
+    api::ensure_outbound(
+        &*api,
+        api::Outbound {
+            tag: format!("chk:{check}:out"),
+            protocol: check_spec.protocol.clone(),
+            mux: check_spec.mux,
+            transport: Transport::Tcp,
+            settings: check_spec.settings.clone(),
+            stream_settings: check_spec.stream_settings.clone(),
+        },
+    )
+    .expect("check outbound");
+    api::ensure_rule(
+        &*api,
+        api::Rule {
+            tag: format!("chk:{check}:rule"),
+            inbound_tag: format!("chk:{check}:in"),
+            outbound_tag: format!("chk:{check}:out"),
+        },
+    )
+    .expect("check rule");
+
+    // 控制面崩溃：进程内绑定消失，引擎与它的资源仍在。
+    let previous = Arc::new(EngineController::new(api.clone()));
+    previous.set_state(EngineState::Running);
+    drop(previous);
+
+    // 接管的新控制面没有检查 lease，也没有旧绑定。
+    let next = EngineController::new(api.clone());
+    next.set_state(EngineState::Running);
+    let report = next.take_over().expect("takeover");
+    assert_eq!(report.checks_removed, 3, "three leftover check resources");
+    assert_eq!(
+        report.bindings_repaired, 0,
+        "no in-process binding survives"
+    );
+
+    let inbounds = api.list_inbounds().expect("inbounds");
+    assert!(
+        inbounds
+            .iter()
+            .all(|inbound| !inbound.tag.starts_with("chk:")),
+        "a leftover check inbound survived: {inbounds:?}"
+    );
+    assert!(
+        inbounds
+            .iter()
+            .any(|inbound| inbound.tag == format!("rt:{runtime}:in")),
+        "a valid runtime inbound must survive"
+    );
+    let rules = api.list_rules().expect("rules");
+    assert!(
+        rules.iter().all(|rule| !rule.tag.starts_with("chk:")),
+        "a leftover check rule survived: {rules:?}"
+    );
+    assert!(
+        rules
+            .iter()
+            .any(|rule| rule.tag == format!("rt:{runtime}:rule")),
+        "a valid runtime rule must survive"
+    );
+    let outbounds = api.list_outbounds().expect("outbounds");
+    assert!(
+        outbounds
+            .iter()
+            .all(|outbound| !outbound.tag.starts_with("chk:")),
+        "a leftover check outbound survived: {outbounds:?}"
+    );
+    drop(engine);
+}
+
 /// 返回本机的一个非回环 IPv4 地址。
 fn local_lan_ip() -> Option<std::net::Ipv4Addr> {
     let output = std::process::Command::new("ifconfig").output().ok()?;
@@ -1096,6 +1315,14 @@ fn local_lan_ip() -> Option<std::net::Ipv4Addr> {
         }
     }
     None
+}
+
+/// 测试用服务端门禁：显式 `ALLOW_UNSANDBOXED=1` 且包含性探针通过。
+fn unsandboxed_server_gate() -> mien_core::runtime::SandboxGate {
+    fn pass(_: &str) -> Result<(), mien_core::CoreError> {
+        Ok(())
+    }
+    mien_core::runtime::SandboxGate::server(true, Some(std::sync::Arc::new(pass)))
 }
 
 fn proxied_profile() -> Profile {
