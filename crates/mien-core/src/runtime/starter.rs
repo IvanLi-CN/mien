@@ -534,6 +534,7 @@ mod tests {
             proxy: Some(&proxy),
             stop_timeout: Duration::from_secs(1),
             restart: RestartPolicy::none(),
+            persona_confirmed: false,
         };
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let supervisor = RuntimeSupervisor::new(dir.path());
@@ -580,6 +581,7 @@ mod tests {
             proxy: None,
             stop_timeout: Duration::from_secs(2),
             restart: RestartPolicy::none(),
+            persona_confirmed: false,
         };
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let supervisor = RuntimeSupervisor::new(dir.path());
@@ -766,6 +768,7 @@ mod tests {
             manifest: &manifest,
             data_root: dir.path().to_path_buf(),
             sandbox_kind: "none".into(),
+            sandbox: unsandboxed_server_gate(),
             proxy: None,
             stop_timeout: Duration::from_secs(1),
             restart: RestartPolicy::none(),
@@ -800,6 +803,7 @@ mod tests {
             manifest: &manifest,
             data_root: dir.path().to_path_buf(),
             sandbox_kind: "none".into(),
+            sandbox: unsandboxed_server_gate(),
             proxy: None,
             stop_timeout: Duration::from_secs(2),
             restart: RestartPolicy::none(),
@@ -842,9 +846,11 @@ mod tests {
             manifest: &manifest,
             data_root: dir.path().to_path_buf(),
             sandbox_kind: "none".into(),
+            sandbox: unsandboxed_server_gate(),
             proxy: Some(&proxy),
             stop_timeout: Duration::from_secs(2),
             restart: RestartPolicy::none(),
+            persona_confirmed: false,
         };
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let supervisor = RuntimeSupervisor::new(dir.path());
@@ -905,5 +911,171 @@ mod tests {
             !kinds.iter().any(|kind| kind == "runtime.stopped"),
             "exhaustion settles as failed, not stopped: {kinds:?}"
         );
+    }
+
+    // VER-PROXY-022
+    /// A runtime already in a terminal `failed` state is never revived by a
+    /// repeated engine teardown: no detach, no restart, no new lifecycle event.
+    #[cfg(unix)]
+    #[test]
+    fn engine_teardown_never_revives_an_already_failed_runtime() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (binary, digest) = fake_kernel(dir.path());
+        let manifest = load_pinned_manifest().expect("manifest");
+        let profile = profile(Some("proxy-1"));
+        let proxy = RecordingProxy::default();
+        let request = StartProfile {
+            profile: &profile,
+            binary,
+            binary_sha256: digest,
+            manifest: &manifest,
+            data_root: dir.path().to_path_buf(),
+            sandbox_kind: "none".into(),
+            sandbox: unsandboxed_server_gate(),
+            proxy: Some(&proxy),
+            stop_timeout: Duration::from_secs(2),
+            restart: RestartPolicy::none(),
+            persona_confirmed: false,
+        };
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let supervisor = RuntimeSupervisor::new(dir.path());
+        runtime
+            .block_on(request.start(&supervisor, "rt-terminal"))
+            .expect("proxied launch");
+        let failed = runtime
+            .block_on(request.engine_teardown(&supervisor, "rt-terminal"))
+            .expect("first teardown");
+        assert_eq!(failed.state, RuntimeState::Failed);
+        let events_after_failure = supervisor.events().len();
+
+        let again = runtime
+            .block_on(request.engine_teardown(&supervisor, "rt-terminal"))
+            .expect("repeated teardown");
+        assert_eq!(
+            again.state,
+            RuntimeState::Failed,
+            "a terminal state is final"
+        );
+        assert_eq!(again.error_code, failed.error_code);
+        assert_eq!(
+            supervisor.events().len(),
+            events_after_failure,
+            "a repeated teardown must not emit a new lifecycle event"
+        );
+        assert_eq!(
+            proxy.detached.lock().expect("lock").as_slice(),
+            ["rt-terminal".to_owned()],
+            "the binding is detached exactly once"
+        );
+        assert_eq!(
+            supervisor.state("rt-terminal").expect("record").pid,
+            None,
+            "no process may be spawned by a terminal-state teardown"
+        );
+    }
+
+    // VER-PROXY-022
+    /// Direct runtimes have no engine dependency: while a proxied runtime is torn
+    /// down after engine failure, the direct kernel keeps running with no proxy
+    /// argument, and the failed proxied runtime is not restarted as `direct`.
+    #[cfg(unix)]
+    #[test]
+    fn a_direct_runtime_survives_the_engine_failure_that_fails_a_proxied_runtime() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (binary, digest) = fake_kernel(dir.path());
+        let manifest = load_pinned_manifest().expect("manifest");
+        let direct_profile = profile(None);
+        let proxied_profile = profile(Some("proxy-1"));
+        let proxy = RecordingProxy::default();
+        let direct_request = StartProfile {
+            profile: &direct_profile,
+            binary: binary.clone(),
+            binary_sha256: digest.clone(),
+            manifest: &manifest,
+            data_root: dir.path().to_path_buf(),
+            sandbox_kind: "none".into(),
+            sandbox: unsandboxed_server_gate(),
+            proxy: None,
+            stop_timeout: Duration::from_secs(2),
+            restart: RestartPolicy::none(),
+            persona_confirmed: false,
+        };
+        let proxied_request = StartProfile {
+            profile: &proxied_profile,
+            binary,
+            binary_sha256: digest,
+            manifest: &manifest,
+            data_root: dir.path().to_path_buf(),
+            sandbox_kind: "none".into(),
+            sandbox: unsandboxed_server_gate(),
+            proxy: Some(&proxy),
+            stop_timeout: Duration::from_secs(2),
+            restart: RestartPolicy::none(),
+            persona_confirmed: false,
+        };
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let supervisor = RuntimeSupervisor::new(dir.path());
+
+        let direct = runtime
+            .block_on(direct_request.start(&supervisor, "rt-direct"))
+            .expect("direct launch");
+        assert_eq!(direct.snapshot.state, RuntimeState::Running);
+        assert!(direct.snapshot.direct);
+        assert!(
+            !direct
+                .launch
+                .argv
+                .iter()
+                .any(|arg| arg.starts_with("--proxy-server"))
+        );
+        let direct_pgid = direct.snapshot.pgid.expect("pgid");
+
+        let proxied = runtime
+            .block_on(proxied_request.start(&supervisor, "rt-proxied"))
+            .expect("proxied launch");
+        assert_eq!(proxied.snapshot.state, RuntimeState::Running);
+        assert!(!proxied.snapshot.direct);
+
+        runtime
+            .block_on(proxied_request.engine_teardown(&supervisor, "rt-proxied"))
+            .expect("proxied teardown");
+
+        let direct_snapshot = supervisor.state("rt-direct").expect("direct record");
+        assert_eq!(
+            direct_snapshot.state,
+            RuntimeState::Running,
+            "a direct runtime does not depend on the engine"
+        );
+        assert!(direct_snapshot.direct);
+        assert!(
+            process_group_alive(direct_pgid),
+            "the direct kernel must keep running"
+        );
+        let proxied_snapshot = supervisor.state("rt-proxied").expect("proxied record");
+        assert_eq!(proxied_snapshot.state, RuntimeState::Failed);
+        assert!(
+            !proxied_snapshot.direct,
+            "an exhausted engine must not fall back to direct egress"
+        );
+        let proxied_kinds: Vec<String> = supervisor
+            .events()
+            .into_iter()
+            .filter(|event| event.payload.runtime_id == "rt-proxied")
+            .map(|event| event.kind)
+            .collect();
+        let failed_at = proxied_kinds
+            .iter()
+            .position(|kind| kind == "runtime.failed")
+            .expect("failed event");
+        assert!(
+            proxied_kinds[failed_at + 1..]
+                .iter()
+                .all(|kind| kind != "runtime.running"),
+            "the failed proxy runtime is never relaunched: {proxied_kinds:?}"
+        );
+
+        runtime
+            .block_on(direct_request.stop(&supervisor, "rt-direct"))
+            .expect("direct stop");
     }
 }

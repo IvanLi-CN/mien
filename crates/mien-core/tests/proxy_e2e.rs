@@ -97,6 +97,15 @@ fn free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
+/// 服务端显式无沙箱门禁：脚本内核在清单里没有沙箱机制，只有显式开关加
+/// 包含性探针才允许启动。
+fn unsandboxed_server_gate() -> mien_core::runtime::SandboxGate {
+    fn pass(_: &str) -> Result<(), mien_core::CoreError> {
+        Ok(())
+    }
+    mien_core::runtime::SandboxGate::server(true, Some(Arc::new(pass)))
+}
+
 // ---------------------------------------------------------------------------
 // Fixture
 // ---------------------------------------------------------------------------
@@ -1176,9 +1185,11 @@ async fn live_xray_rebuild_restores_a_live_kernel_on_its_original_port() {
         manifest: &manifest,
         data_root: root.clone(),
         sandbox_kind: "none".into(),
+        sandbox: unsandboxed_server_gate(),
         proxy: Some(&attach),
         stop_timeout: Duration::from_secs(2),
         restart: RestartPolicy::none(),
+        persona_confirmed: false,
     };
     let started = request
         .start(&supervisor, &runtime_id)
@@ -1272,4 +1283,198 @@ async fn live_xray_rebuild_restores_a_live_kernel_on_its_original_port() {
 
     request.stop(&supervisor, &runtime_id).await.expect("stop");
     assert!(!process_alive(kernel_pid));
+}
+
+/// VER-PROXY-003: 全宿主只有一个 Xray 引擎。
+///
+/// 三个运行档案经同一个控制器挂到同一个引擎：两个不同 key、一个复用第一个
+/// key。入站/端口/规则按档案隔离，出站按 key 共享；释放一个档案只删它自己
+/// 的入站与规则，共享出站留到最后一个引用归零。
+///
+/// Gated on `MIEN_XRAY_BIN` like the rest of this file. The process count reads
+/// the engine's own private config directory, so a second engine would be
+/// visible even if it were started outside the controller.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_engine_serves_isolated_runtimes_and_shares_the_same_key_outbound() {
+    let Some(bin) = binary() else { return };
+    let mut engine = EngineProcess::start(&bin, &digest(&bin))
+        .await
+        .expect("engine");
+    let controller = Arc::new(EngineController::with_fallback(engine.api(), false));
+    controller.set_state(EngineState::Running);
+
+    let spec = |credential: &str| {
+        build_outbound(
+            &ProxyConfig {
+                protocol: ProxyProtocol::Vless,
+                server: "127.0.0.1".into(),
+                port: 1,
+                transport: Transport::Tcp,
+                tls: TlsSettings::default(),
+                mux: MuxSettings::default(),
+                options: BTreeMap::new(),
+                credentials: Credentials {
+                    values: [("id".to_owned(), credential.to_owned())]
+                        .into_iter()
+                        .collect(),
+                },
+            },
+            b"proxy-e2e-003-master",
+        )
+        .expect("spec")
+    };
+    let first = spec("00000000-0000-4000-8000-000000000011");
+    let second = spec("00000000-0000-4000-8000-000000000012");
+    let attach_first = GatewayAttach::new(controller.clone(), first.clone());
+    let attach_second = GatewayAttach::new(controller.clone(), second.clone());
+
+    let one = attach_first.attach("rt-one").expect("rt-one");
+    let two = attach_second.attach("rt-two").expect("rt-two");
+    let three = attach_first.attach("rt-three").expect("rt-three");
+
+    // 单引擎：三个档案只对应一个真实进程。
+    let processes = engine_processes(engine.private_dir());
+    assert_eq!(
+        processes.len(),
+        1,
+        "one Xray engine per host, saw {processes:?}"
+    );
+
+    // 每个运行档案有独立的入站、端口与规则。
+    assert_ne!(one.port, two.port, "runtime ports must be independent");
+    assert_ne!(one.port, three.port, "runtime ports must be independent");
+    assert_ne!(two.port, three.port, "runtime ports must be independent");
+    let api = engine.api();
+    // `ListInbounds`/`ListRule` only return tags; the port and the
+    // inbound->outbound mapping are asserted by the `Fake` unit test, and the
+    // attachment port is what the browser would be pointed at.
+    let inbounds = api.list_inbounds().expect("inbounds");
+    let rules = api.list_rules().expect("rules");
+    for (runtime, attachment) in [("rt-one", &one), ("rt-two", &two), ("rt-three", &three)] {
+        assert!(
+            inbounds
+                .iter()
+                .any(|inbound| inbound.tag == format!("rt:{runtime}:in")),
+            "{runtime}: inbound missing"
+        );
+        assert!(
+            rules
+                .iter()
+                .any(|rule| rule.tag == format!("rt:{runtime}:rule")),
+            "{runtime}: rule missing"
+        );
+        let binding = controller.binding(runtime).expect("binding");
+        assert_eq!(
+            binding.proxy_port, attachment.port,
+            "{runtime}: binding port must match the attachment"
+        );
+    }
+
+    // 相同 key 的档案共享一个出站；不同 key 不共享。
+    assert_eq!(controller.ref_count(&first.key), 2);
+    assert_eq!(controller.ref_count(&second.key), 1);
+    let outbounds = api.list_outbounds().expect("outbounds");
+    assert_eq!(
+        outbounds.iter().filter(|out| out.tag == first.tag).count(),
+        1,
+        "the same key must have exactly one outbound"
+    );
+    assert_eq!(
+        outbounds.iter().filter(|out| out.tag == second.tag).count(),
+        1,
+        "a different key must have its own outbound"
+    );
+
+    // 停止：只释放自己的入站与规则；共享出站留到最后一个引用归零。
+    assert!(
+        !controller.release("rt-one").expect("release rt-one"),
+        "the shared outbound survives while rt-three holds it"
+    );
+    assert_eq!(controller.ref_count(&first.key), 1);
+    assert!(
+        !api.list_inbounds()
+            .expect("inbounds")
+            .iter()
+            .any(|inbound| inbound.tag == "rt:rt-one:in"),
+        "the stopped runtime's inbound must be gone"
+    );
+    assert!(
+        !api.list_rules()
+            .expect("rules")
+            .iter()
+            .any(|rule| rule.tag == "rt:rt-one:rule"),
+        "the stopped runtime's rule must be gone"
+    );
+    assert!(
+        api.list_outbounds()
+            .expect("outbounds")
+            .iter()
+            .any(|outbound| outbound.tag == first.tag),
+        "the shared outbound stays while another runtime holds it"
+    );
+
+    assert!(
+        controller.release("rt-three").expect("release rt-three"),
+        "the last holder removes the shared outbound"
+    );
+    assert_eq!(controller.ref_count(&first.key), 0);
+    let outbounds = api.list_outbounds().expect("outbounds");
+    assert!(
+        !outbounds.iter().any(|outbound| outbound.tag == first.tag),
+        "the shared outbound must be removed at zero references"
+    );
+    assert!(
+        outbounds.iter().any(|outbound| outbound.tag == second.tag),
+        "the other key's outbound must survive"
+    );
+
+    assert!(controller.release("rt-two").expect("release rt-two"));
+    assert!(
+        api.list_inbounds()
+            .expect("inbounds")
+            .iter()
+            .all(|inbound| !inbound.tag.starts_with("rt:")),
+        "no runtime inbound may remain"
+    );
+    assert!(
+        api.list_rules()
+            .expect("rules")
+            .iter()
+            .all(|rule| !rule.tag.starts_with("rt:")),
+        "no runtime rule may remain"
+    );
+    assert!(
+        api.list_outbounds()
+            .expect("outbounds")
+            .iter()
+            .all(|outbound| outbound.tag == "block"),
+        "no runtime outbound may remain"
+    );
+
+    // `stop()` also removes the private directory, which can race the log
+    // writer that is being aborted; the resource assertions above are the
+    // subject here, so kill the process and let `Drop` clean the directory.
+    engine.force_kill().await.expect("engine stop");
+}
+
+/// 列出以 `private_dir` 为配置目录的进程；引擎的 argv 只有 `run` 和
+/// `-config=<private_dir>/bootstrap.json`，因此这是“同一个引擎”的直接证据。
+#[cfg(unix)]
+fn engine_processes(private_dir: &Path) -> Vec<String> {
+    let output = Command::new("ps")
+        .args(["-axww", "-o", "pid=,args="])
+        .output()
+        .expect("ps");
+    assert!(
+        output.status.success(),
+        "ps failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let needle = private_dir.display().to_string();
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.contains(&needle))
+        .map(str::to_owned)
+        .collect()
 }
