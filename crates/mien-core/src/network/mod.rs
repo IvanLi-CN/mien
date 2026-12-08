@@ -2,9 +2,11 @@
 //!
 //! [`crate::fingerprint::LaunchPlan`] carries the network controls as values plus
 //! an [`Enforcement`] level. This module turns live observations into evidence and
-//! reconciles that evidence against the claim, so a control is only `Declared`
-//! while the observed behaviour supports it. Anything short of positive evidence
-//! degrades to `Unverified`; there is no path that upgrades a claim.
+//! reconciles that evidence against the claim, so a measurement is only
+//! [`Reconciliation::Declared`] while the observed behaviour supports it. Anything
+//! short of positive evidence degrades to [`Reconciliation::Unverified`]; there is
+//! no path that upgrades a claim. That evidence verdict is deliberately separate
+//! from the launch [`Enforcement`], which has no unverified state.
 //!
 //! The functions are pure: callers own the sockets, the browser and the parsing.
 //! Three states per judgement keep "not observed" distinct from "observed absent",
@@ -288,13 +290,29 @@ impl DohVerdict {
     }
 }
 
+/// Outcome of reconciling a launch claim with measured evidence.
+///
+/// This is the canary's verdict, not a launch permission: [`Enforcement`] is
+/// two-valued and never carries an unverified value into the start path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reconciliation {
+    /// The launch claimed the control and the observation supports it.
+    Declared,
+    /// The launch claimed the control but the observation contradicts or misses it.
+    Unverified,
+    /// The launch never claimed the control.
+    Unsupported,
+}
+
 /// Reconcile a claim with evidence. A claim may only stay `Declared` when the
 /// observation supports it; there is deliberately no upgrade path.
-pub fn reconcile(claim: Enforcement, evidence: Evidence) -> Enforcement {
+pub fn reconcile(claim: Enforcement, evidence: Evidence) -> Reconciliation {
     match (claim, evidence) {
-        (Enforcement::Unsupported, _) => Enforcement::Unsupported,
-        (Enforcement::Declared, Evidence::Consistent) => Enforcement::Declared,
-        (Enforcement::Declared, _) | (Enforcement::Unverified, _) => Enforcement::Unverified,
+        (Enforcement::Unsupported, _) => Reconciliation::Unsupported,
+        (Enforcement::Declared, Evidence::Consistent) => Reconciliation::Declared,
+        (Enforcement::Declared, Evidence::Contradicted | Evidence::Missing) => {
+            Reconciliation::Unverified
+        }
     }
 }
 
@@ -612,23 +630,19 @@ mod tests {
     fn network_reconcile_refuses_to_upgrade_a_claim() {
         assert_eq!(
             reconcile(Enforcement::Declared, Evidence::Consistent),
-            Enforcement::Declared
+            Reconciliation::Declared
         );
         assert_eq!(
             reconcile(Enforcement::Declared, Evidence::Contradicted),
-            Enforcement::Unverified
+            Reconciliation::Unverified
         );
         assert_eq!(
             reconcile(Enforcement::Declared, Evidence::Missing),
-            Enforcement::Unverified
-        );
-        assert_eq!(
-            reconcile(Enforcement::Unverified, Evidence::Consistent),
-            Enforcement::Unverified
+            Reconciliation::Unverified
         );
         assert_eq!(
             reconcile(Enforcement::Unsupported, Evidence::Consistent),
-            Enforcement::Unsupported
+            Reconciliation::Unsupported
         );
     }
 

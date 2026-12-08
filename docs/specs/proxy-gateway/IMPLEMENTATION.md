@@ -17,13 +17,13 @@
 ## Coverage / rollout summary
 
 - SOCKS5 客户端配置在 v26.11.9 是空消息，地址与凭据无处安放，因此 `proxy::api` 明确拒绝 `socks` 而不是静默降级；`PROXY-001` 因此只按 Tier A 映射。
-- IPv6 与 DoH 的实测结论：pinned 148 没有 IPv6 阻断开关，直连有头下 IPv6 走真实出口；代码按 `Unverified` 呈现限制而不是声称已阻断（见 `VER-PROXY-011`）。
+- IPv6 与 DoH 的实测结论：pinned 148 没有 IPv6 阻断开关，直连有头下 IPv6 走真实出口。代理档案的 IPv6 阻断由启动路径承担：每档案回环 HTTP 入站是唯一出站路径、共享引擎默认出站为 `block`、WebRTC 使用 `disable_non_proxied_udp`；清单声明 `unsupported` 时代理启动返回 `KERNEL_UNSUPPORTED`，直连档案不声称代理级 IPv6 失败关闭（见 `VER-PROXY-011`）。
 
 ## Remaining Gaps
 
 - **`VER-PROXY-003`**：一个引擎、按 key 共享出站、停止后释放都有测试；缺「沙箱校验失败时不创建任何代理资源」的断言。
 - **`VER-PROXY-004`**：运行时摘要校验已补齐测试（缺失、被换、匹配三条）。仍缺「安装阶段校验清单 `sha256` 与安装记录 `asset_sha256` 一致」——引擎没有安装流程可挂，这一半不是补测试能解决的。
-- **`VER-PROXY-011`**：IPv6 既没有代理也没有阻断，只有 `Unverified` 呈现；缺「无直连 IPv6」的用例。
+- **`VER-PROXY-011`**：代理启动路径已阻止 IPv6 直连并拒绝 `unsupported` 清单；缺「在启用 IPv6 的容器中访问 IPv6-only 目标并抓取直连尝试」的端到端用例。
 - **`VER-PROXY-017`**：回环管理 API 与非回环拒绝有测试；缺「运行时结束后入站端口关闭」与容器内外沙箱模式的探测结论。
 - **`VER-PROXY-021`**：共享与释放有引用计数测试；缺「暂停归零删除与并发启动同 key 档案时写锁阻止交错」的用例。
 - **`VER-PROXY-022`**：引擎层的失败关闭与有界重建有测试；运行时层的「保留 `running` 与原端口、清理失败保留非终态、已终态不复活」没有端到端断言。
@@ -46,8 +46,8 @@ Verification Status 使用 `pending|pass|fail|blocked`。本表的 `pass` 表示
 | `VER-PROXY-008` | `pass` | `cargo test -p mien-core --lib network`：`network_classify_dns_reports_a_local_target_lookup`、`network_classify_dns_accepts_unrelated_queries_as_not_leaked`、`network_classify_dns_is_inconclusive_without_observations`；`cargo test -p mien-core --test network_canary`（需 `MIEN_KERNEL_BIN`）的 `dns_stub_answers_canary_names_and_denies_the_rest`。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-009` | `pass` | `cargo test -p mien-core --test proxy_e2e` 的负向控制（错误凭据对全部场景都拒绝且不触达源站）与 `--lib proxy::engine` 的 `crash_fails_closed_and_keeps_bindings_for_replay`；错误类在 UI 的呈现见 `bun run test` 的 `src/ui/pages/__tests__/proxies.test.tsx`。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-010` | `pass` | `cargo test -p mien-server --test viewer` 的 `disabling_non_proxied_udp_needs_acknowledgement_and_is_audited`：默认开启，关闭需高级确认并写审计，风险标记持续显示。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-011` | `pending` | `cargo test -p mien-core --lib network` 的 `network_ipv6_reports_global_egress`、`network_ipv6_reports_a_blocked_attempt`、`network_ipv6_is_inconclusive_for_loopback_or_no_attempt` 描述的是判定逻辑，实测结论是 pinned 148 没有 IPv6 阻断开关、直连下走真实出口，因此呈现为 `Unverified` 而不是「已阻断」；缺「无直连 IPv6」的实现或明确接受。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-012` | `pass` | `cargo test -p mien-core --lib network` 的 `network_doh_states_cover_all_three_outcomes`、`network_doh_reads_each_secure_signal`、`network_doh_needs_the_lookups_too_when_the_config_reads_off`：DoH 不绕过代理，无法验证时按 `Unverified` 明确标记限制而不是声称已阻断。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-011` | `pending` | `cargo test -p mien-core --lib runtime::starter` 的 `proxied_profiles_launch_when_the_manifest_declares_the_controls`（代理档案启动时带 `--proxy-server` 回环路径，并写入/读回 `webrtc.ip_handling_policy=disable_non_proxied_udp`）与 `proxied_profiles_refuse_an_unsupported_manifest_before_attaching`（`KERNEL_UNSUPPORTED`，无代理资源）；判定逻辑见 `cargo test -p mien-core --lib network` 的 `network_ipv6_reports_global_egress`、`network_ipv6_reports_a_blocked_attempt`、`network_ipv6_is_inconclusive_for_loopback_or_no_attempt`，直连实测见 `cargo test -p mien-core --test network_canary`。仍缺在启用 IPv6 的容器中对 IPv6-only 目标抓取直连尝试的端到端用例，因此保持 `pending`。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-012` | `pass` | `cargo test -p mien-core --lib runtime::probe` 的 `network_preferences_are_written_and_verified`（`dns_over_https.mode=off` 写入并读回，读回失败即拒绝启动）与 `a_missing_preference_is_not_reported_as_enforced`；`cargo test -p mien-core --lib network` 的 `network_doh_states_cover_all_three_outcomes`、`network_doh_reads_each_secure_signal`、`network_doh_needs_the_lookups_too_when_the_config_reads_off` 覆盖实测判定，`cargo test -p mien-core --test network_canary` 的反转对照证明探针能看见 DoH 开启方向。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-013` | `pass` | `cargo test -p mien-core --lib proxy::api` 的 `check_*` 与 `cargo test -p mien-server --test proxies_api` 的 `check_reports_a_classified_failure_and_keeps_the_engine_alive`（HTTP 200 `ProxyCheck`、`ok=false` 且 `error_code` 具体、无 502）；桌面侧见 `cargo test --manifest-path src-tauri/Cargo.toml` 的 `check_reports_a_stable_code_for_an_unreachable_node`、`check_succeeds_through_the_shared_engine`、`proxy_check_result_is_persisted_even_when_it_fails`。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-014` | `pass` | `cargo test -p mien-core --test proxy_storage` 的 `missing_proxy_reports_proxy_not_found`、`invalid_kind_and_secret_options_are_rejected` 与 `--lib proxy::api` 的 `missing_credentials_report_stable_messages`、`unknown_cipher_is_config_invalid`；秘密不回显见 `cargo test -p mien-core --test share_link` 的 `rejected_links_never_echo_secret_values`。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-015` | `pass` | `cargo test -p mien-core --test share_link`（8 项）：`fixture_table_matches_the_parser`、`every_supported_protocol_has_accepted_and_missing_field_cases`、`oversized_and_malformed_links_are_rejected_without_panicking`、`rejected_links_never_echo_secret_values`；不自动保存或启动见 `cargo test -p mien-server --test proxies_api` 的 `import_link_parses_without_saving_or_starting`。fixture 根 `fixtures/proxy/` |

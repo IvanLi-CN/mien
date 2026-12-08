@@ -72,12 +72,11 @@
 
 ### 2.3 `network_controls`
 
-`network_controls` 表达内核侧可执行的控制，而非产品意图：
+`network_controls` 表达该构件在其启动路径上可强制执行的控制，而不是产品意图；声明必须能指向代码里的具体控制，否则就是 `unsupported`：
 
-- `doh_mode`：`disabled` 或 `unsupported`；
-- `ipv6_mode`：`block` 或 `unsupported`。
-
-`unsupported` 表示该构件在该平台上无法强制执行对应控制。此时要求 `network.doh_mode=disabled` 与 `network.ipv6_mode=block` 的代理档案（REQ-FP-017）不得启动，返回 `KERNEL_UNSUPPORTED`（422），也不得静默降级为直连；这是有效的“能力缺失”清单形态，可用于测试能力缺失路径。当前 `windows-x64` 清单把两项都声明为 `unsupported`，因为 Windows 宿主是后续目标。
+- `doh_mode: disabled` 由档案 `Local State` 的 `dns_over_https.mode=off` 偏好执行；启动前写入并读回，读回失败即拒绝启动。Chromium 148 没有 DoH argv 开关，这条偏好是浏览器自己读取的生效控制。
+- `ipv6_mode: block` 由代理启动路径执行：每档案回环 HTTP 入站是唯一出站路径，共享引擎的默认出站是 `block`，同时 `webrtc.ip_handling_policy=disable_non_proxied_udp` 阻止 WebRTC 直连 UDP。Chromium 148 没有 IPv6 阻断 argv 开关，因此该声明只覆盖代理档案；直连档案不创建代理路径，只应用内核支持的标志，返回 `direct=true` 与 `reduced_assurance=true`，不声称 IPv6 失败关闭。
+- `unsupported` 表示该构件在该平台上无法强制执行对应控制。此时要求 `network.doh_mode=disabled` 与 `network.ipv6_mode=block` 的代理档案（REQ-FP-017）不得启动，返回 `KERNEL_UNSUPPORTED`（422），也不得静默降级为直连；直连档案仍可启动，但只应用内核支持的控制并披露降低保证。这是有效的“能力缺失”清单形态，可用于测试能力缺失路径。当前 `windows-x64` 清单把两项都声明为 `unsupported`，因为 Windows 宿主是后续目标。
 
 ### 2.4 已知问题
 

@@ -3,15 +3,19 @@
 //! Wires the admitted inputs into one supervised launch: the persisted profile,
 //! the deterministic fingerprint [`LaunchPlan`], and the shared proxy engine.
 //! Fingerprint flags are the kernel contract; network controls are a separate
-//! runtime/proxy contract and are surfaced as disclosures instead of being
-//! silently dropped.
+//! runtime/proxy contract. A proxied launch refuses when the manifest cannot
+//! declare DoH and IPv6 controls; a direct launch applies only the controls it
+//! can point at and discloses the reduced assurance instead of claiming a
+//! proxy-level fail-closed guarantee.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::domain::profile::{Profile, ProfileMode, ProfileStatus};
 use crate::error::{CoreError, ErrorCode};
-use crate::fingerprint::{CapabilityManifest, Enforcement, LaunchPlan, build_launch_argv_for_mode};
+use crate::fingerprint::{
+    CapabilityManifest, Enforcement, LaunchPlan, NetworkScope, build_launch_argv_for_mode,
+};
 use crate::proxy::gateway::proxy_server_arg;
 
 use super::state::RuntimeState;
@@ -112,6 +116,12 @@ impl StartProfile<'_> {
         let data_dir = profile_data_dir(&self.data_root, &self.profile.id.0);
         std::fs::create_dir_all(&data_dir).map_err(|_| CoreError::Storage)?;
 
+        let scope = if self.profile.proxy_id.is_some() {
+            NetworkScope::Proxied
+        } else {
+            NetworkScope::Direct
+        };
+
         // Mode resolution runs before any process or proxy resource exists: an
         // unsupported mode must not leave a half-built runtime behind.
         let mut launch = build_launch_argv_for_mode(
@@ -119,29 +129,45 @@ impl StartProfile<'_> {
             self.manifest,
             &data_dir,
             self.profile.mode,
+            scope,
         )?;
         let mut disclosures = Vec::new();
         if let Some(limitation) = launch.limitation {
             disclosures.push(limitation.to_owned());
         }
-        for (name, status) in [
-            ("doh_mode", launch.network.doh_mode.status),
-            ("ipv6_mode", launch.network.ipv6_mode.status),
-            (
-                "disable_non_proxied_udp",
-                launch.network.disable_non_proxied_udp.status,
-            ),
-        ] {
-            match status {
-                Enforcement::Declared => {}
-                Enforcement::Unverified => disclosures.push(format!(
-                    "{name} is unverified; the runtime fails closed and reports reduced assurance"
-                )),
-                Enforcement::Unsupported => {
-                    return Err(CoreError::validation(
-                        ErrorCode::KernelUnsupported,
-                        format!("{name} cannot be enforced on this kernel"),
-                    ));
+        match scope {
+            NetworkScope::Proxied => {
+                // REQ-FP-017: both controls are required before the proxy is
+                // attached. An `unsupported` manifest is legal, but a proxied
+                // profile must not start and must not fall back to direct.
+                for (name, status) in [
+                    ("doh_mode", launch.network.doh_mode.status),
+                    ("ipv6_mode", launch.network.ipv6_mode.status),
+                ] {
+                    if status != Enforcement::Declared {
+                        return Err(CoreError::validation(
+                            ErrorCode::KernelUnsupported,
+                            format!("{name} cannot be enforced on this kernel"),
+                        ));
+                    }
+                }
+            }
+            NetworkScope::Direct => {
+                // REQ-FP-017: a direct launch applies what the kernel supports
+                // and never claims proxy-level remote DNS, DoH or IPv6
+                // fail-closed. The reduction is explicit, not inferred by the
+                // caller from an absent flag.
+                if launch.network.doh_mode.status == Enforcement::Unsupported {
+                    disclosures.push(
+                        "doh_mode=disabled is not enforced on this kernel; direct mode makes no DoH fail-closed claim"
+                            .to_owned(),
+                    );
+                }
+                if launch.network.ipv6_mode.status == Enforcement::Unsupported {
+                    disclosures.push(
+                        "ipv6_mode=block is not enforced for direct launches; the pinned kernel has no IPv6 block flag and no proxy path is created"
+                            .to_owned(),
+                    );
                 }
             }
         }
@@ -167,6 +193,8 @@ impl StartProfile<'_> {
         options.restart = self.restart.clone();
         options.direct = proxy.is_none();
         options.proxy_ready = proxy.is_some();
+        options.doh_disabled = launch.network.doh_mode.status == Enforcement::Declared;
+        options.disable_non_proxied_udp = launch.network.disable_non_proxied_udp.value;
         match &proxy {
             Some(attachment) => {
                 options.proxy_port = Some(attachment.port);
@@ -183,13 +211,6 @@ impl StartProfile<'_> {
                 let mode = launch.mode;
                 let ua_scope = launch.ua_scope;
                 let reduced_assurance = snapshot.reduced_assurance;
-                // PRD-FR-023：探针在真实命令行里没找到的控制项必须作为明确限制
-                // 披露；静默通过等于宣称已保护。
-                for missing in &snapshot.missing_network_controls {
-                    disclosures.push(format!(
-                        "{missing} is absent from the running kernel command line"
-                    ));
-                }
                 Ok(StartedProfile {
                     snapshot,
                     launch,
@@ -284,7 +305,36 @@ fn profile_data_dir(data_root: &Path, profile_id: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fingerprint::capability::{NetworkCapabilities, NetworkDohMode, NetworkIpv6Mode};
     use crate::fingerprint::load_pinned_manifest;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct RecordingProxy {
+        attached: Mutex<Vec<String>>,
+        detached: Mutex<Vec<String>>,
+    }
+
+    impl ProxyAttach for RecordingProxy {
+        fn attach(&self, runtime_id: &str) -> Result<ProxyAttachment, CoreError> {
+            self.attached
+                .lock()
+                .expect("lock")
+                .push(runtime_id.to_owned());
+            Ok(ProxyAttachment {
+                port: 34567,
+                outbound_key: format!("out:{runtime_id}"),
+            })
+        }
+
+        fn detach(&self, runtime_id: &str) -> Result<(), CoreError> {
+            self.detached
+                .lock()
+                .expect("lock")
+                .push(runtime_id.to_owned());
+            Ok(())
+        }
+    }
 
     fn profile(proxy_id: Option<&str>) -> Profile {
         use crate::fingerprint::spec::{FingerprintSpec, Platform};
@@ -305,6 +355,29 @@ mod tests {
             deleted_at: None,
             deletion_error: None,
         }
+    }
+
+    fn unsupported_manifest() -> CapabilityManifest {
+        let mut manifest = load_pinned_manifest().expect("manifest");
+        manifest.network_controls = NetworkCapabilities {
+            doh_mode: NetworkDohMode::Unsupported,
+            ipv6_mode: NetworkIpv6Mode::Unsupported,
+        };
+        manifest
+    }
+
+    #[cfg(unix)]
+    fn fake_kernel(dir: &Path) -> (PathBuf, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("kernel");
+        std::fs::write(&path, "#!/bin/sh\nwhile :; do sleep 1; done\n").expect("kernel script");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod kernel");
+        let digest = crate::proxy::keys::sha256(&std::fs::read(&path).expect("read kernel"))
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        (path, digest)
     }
 
     #[test]
@@ -328,5 +401,166 @@ mod tests {
             .block_on(request.start(&supervisor, "rt-1"))
             .expect_err("must fail closed");
         assert_eq!(error.code(), ErrorCode::ProxyEngineNotReady);
+    }
+
+    /// REQ-FP-017: an `unsupported` manifest is legal, but a proxied profile
+    /// must not start and must not fall back to direct.
+    #[test]
+    fn proxied_profiles_refuse_an_unsupported_manifest_before_attaching() {
+        let manifest = unsupported_manifest();
+        let profile = profile(Some("proxy-1"));
+        let proxy = RecordingProxy::default();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let request = StartProfile {
+            profile: &profile,
+            binary: "/nonexistent".into(),
+            binary_sha256: String::new(),
+            manifest: &manifest,
+            data_root: dir.path().to_path_buf(),
+            sandbox_kind: "seatbelt".into(),
+            proxy: Some(&proxy),
+            stop_timeout: Duration::from_secs(1),
+            restart: RestartPolicy::none(),
+        };
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let supervisor = RuntimeSupervisor::new(dir.path());
+        let error = runtime
+            .block_on(request.start(&supervisor, "rt-unsupported"))
+            .expect_err("must refuse");
+        assert_eq!(error.code(), ErrorCode::KernelUnsupported);
+        assert!(
+            proxy.attached.lock().expect("lock").is_empty(),
+            "a refused launch must not create a proxy resource"
+        );
+        assert!(
+            supervisor.state("rt-unsupported").is_none(),
+            "a refused launch must not create a runtime record"
+        );
+    }
+
+    /// REQ-FP-017: direct launches apply what they can and never claim the
+    /// proxy-level DoH/IPv6 controls the manifest cannot enforce.
+    #[cfg(unix)]
+    #[test]
+    fn direct_profiles_launch_with_reduced_assurance_when_the_manifest_is_unsupported() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (binary, digest) = fake_kernel(dir.path());
+        let manifest = unsupported_manifest();
+        let profile = profile(None);
+        let request = StartProfile {
+            profile: &profile,
+            binary,
+            binary_sha256: digest,
+            manifest: &manifest,
+            data_root: dir.path().to_path_buf(),
+            sandbox_kind: "none".into(),
+            proxy: None,
+            stop_timeout: Duration::from_secs(2),
+            restart: RestartPolicy::none(),
+        };
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let supervisor = RuntimeSupervisor::new(dir.path());
+        let started = runtime
+            .block_on(request.start(&supervisor, "rt-direct"))
+            .expect("direct launch");
+        assert!(started.snapshot.direct);
+        assert!(started.snapshot.reduced_assurance);
+        assert!(started.proxy.is_none());
+        assert_eq!(
+            started.launch.network.doh_mode.status,
+            Enforcement::Unsupported
+        );
+        assert_eq!(
+            started.launch.network.ipv6_mode.status,
+            Enforcement::Unsupported
+        );
+        assert!(
+            started
+                .disclosures
+                .iter()
+                .any(|line| line.contains("ipv6_mode=block is not enforced for direct launches")),
+            "direct launches must disclose the IPv6 reduction: {:?}",
+            started.disclosures
+        );
+        runtime
+            .block_on(supervisor.stop("rt-direct"))
+            .expect("stop");
+    }
+
+    /// REQ-FP-017: a manifest that declares both controls lets a proxied launch
+    /// start; the proxy path and the profile preferences are the controls the
+    /// declaration points at.
+    #[cfg(unix)]
+    #[test]
+    fn proxied_profiles_launch_when_the_manifest_declares_the_controls() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (binary, digest) = fake_kernel(dir.path());
+        let manifest = load_pinned_manifest().expect("manifest");
+        let profile = profile(Some("proxy-1"));
+        let proxy = RecordingProxy::default();
+        let request = StartProfile {
+            profile: &profile,
+            binary,
+            binary_sha256: digest,
+            manifest: &manifest,
+            data_root: dir.path().to_path_buf(),
+            sandbox_kind: "none".into(),
+            proxy: Some(&proxy),
+            stop_timeout: Duration::from_secs(2),
+            restart: RestartPolicy::none(),
+        };
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let supervisor = RuntimeSupervisor::new(dir.path());
+        let started = runtime
+            .block_on(request.start(&supervisor, "rt-proxied"))
+            .expect("proxied launch");
+        assert!(!started.snapshot.direct);
+        assert!(started.proxy.is_some());
+        assert_eq!(
+            started.launch.network.doh_mode.status,
+            Enforcement::Declared
+        );
+        assert_eq!(
+            started.launch.network.ipv6_mode.status,
+            Enforcement::Declared
+        );
+        assert!(
+            started
+                .launch
+                .argv
+                .iter()
+                .any(|arg| arg.starts_with("--proxy-server=http://127.0.0.1:34567")),
+            "the proxied launch must carry the loopback proxy path: {:?}",
+            started.launch.argv
+        );
+
+        let profile_root = dir
+            .path()
+            .join("profiles")
+            .join(&profile.id.0)
+            .join("chrome");
+        let local: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(profile_root.join("Local State"))
+                .expect("Local State written"),
+        )
+        .expect("valid Local State");
+        assert_eq!(local["dns_over_https"]["mode"], "off");
+        let preferences: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(profile_root.join("Default/Preferences"))
+                .expect("Preferences written"),
+        )
+        .expect("valid Preferences");
+        assert_eq!(
+            preferences["webrtc"]["ip_handling_policy"],
+            "disable_non_proxied_udp"
+        );
+
+        runtime
+            .block_on(request.stop(&supervisor, "rt-proxied"))
+            .expect("stop");
+        assert_eq!(
+            proxy.detached.lock().expect("lock").as_slice(),
+            ["rt-proxied".to_owned()]
+        );
     }
 }

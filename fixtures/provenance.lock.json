@@ -34,7 +34,7 @@
       "fetch_command": "none",
       "size": 5272,
       "notes": "Synthetic schema-backed fingerprint specs, deterministic argv expectations, repeated-launch consistency evidence, and rejected capability cases.",
-      "tree_sha256": "8fd3f27272f42e933463a8f71a0d503822acdd9b3d750ad217e55bd0d6433078",
+      "tree_sha256": "643ecd437e67c1601d28034c0dc40ad3ef9d72a19e452a375ce19e48a652eb2b",
       "fixtures": [
         {
           "path": "fixtures/fingerprint/golden-argv/macos-headful-default.json",
@@ -47,8 +47,8 @@
           "path": "fixtures/fingerprint/golden-argv/macos-headful-consistency.json",
           "origin": "authored",
           "license": "Apache-2.0",
-          "content_sha256": "c92ede3f24af62a38425de02301b9bccfc4dd07bd3130ab67d758d79cb146bc3",
-          "size": 2068
+          "content_sha256": "4281cd553cba6ccc4133d78a15afcb8ed9869decd5973d97399b5ed178fbf5c9",
+          "size": 2067
         },
         {
           "path": "fixtures/fingerprint/golden-argv/linux-spoof-toggles.json",

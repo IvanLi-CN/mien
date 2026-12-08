@@ -2,10 +2,11 @@
 //!
 //! Fingerprint flags are the kernel contract. Network controls are a separate
 //! runtime/proxy contract and remain explicit in [`LaunchPlan`] rather than
-//! becoming guessed Chromium argv entries. Enforcement status is three-valued:
-//! `Declared` means verified by the manifest, `Unverified` means the required
-//! runtime control must fail closed and be disclosed, and `Unsupported` means
-//! it cannot be performed and the launch is rejected.
+//! becoming guessed Chromium argv entries. Enforcement is two-valued: `Declared`
+//! means this launch applies a control the repository can point at and the start
+//! probe verifies it; `Unsupported` means a proxied launch is refused and a
+//! direct launch discloses reduced assurance. There is no launch-permitting
+//! `unverified` state.
 //!
 //! `window` affects browser window geometry only, never `screen.*`; pseudo-headful
 //! mode adjusts UA only and does not claim headful equivalence.
@@ -32,7 +33,8 @@ mod window_tests;
 
 pub use argv::{
     Enforcement, HEADLESS_ARG, HEADLESS_LIMITATION, LaunchPlan, ModeArgs, NetworkControl,
-    NetworkControls, PSEUDO_HEADFUL_LIMITATION, build_launch_argv, build_launch_argv_for_mode,
+    NetworkControls, NetworkScope, PSEUDO_HEADFUL_LIMITATION, build_launch_argv,
+    build_launch_argv_for_mode,
 };
 pub use capability::{CapabilityManifest, load_pinned_manifest};
 pub use classify::{

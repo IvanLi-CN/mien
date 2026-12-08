@@ -331,13 +331,6 @@ pub fn validate_spec_with_manifest(
     if spec.network.ipv6_mode != "block" {
         return Err(capability::invalid("network.ipv6_mode must be block"));
     }
-    if manifest.network_controls.doh_mode == NetworkDohMode::Unsupported
-        || manifest.network_controls.ipv6_mode == NetworkIpv6Mode::Unsupported
-    {
-        return Err(capability::unsupported(
-            "manifest cannot enforce required network controls",
-        ));
-    }
     Ok(ValidatedSpec {
         explicit: spec.clone(),
         derived: derive_traits(spec.seed),

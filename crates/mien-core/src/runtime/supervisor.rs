@@ -229,6 +229,10 @@ pub struct RuntimeOptions {
     pub direct: bool,
     pub proxy_ready: bool,
     pub proxy_port: Option<u16>,
+    /// Write and verify `dns_over_https.mode=off` in the profile before spawn.
+    pub doh_disabled: bool,
+    /// Write and verify `webrtc.ip_handling_policy` in the profile before spawn.
+    pub disable_non_proxied_udp: bool,
     pub stop_timeout: Duration,
     /// 崩溃后的重启策略；默认关闭，显式启用才重启。
     pub restart: RestartPolicy,
@@ -267,6 +271,8 @@ impl RuntimeOptions {
             direct: false,
             proxy_ready: true,
             proxy_port: None,
+            doh_disabled: false,
+            disable_non_proxied_udp: false,
             stop_timeout: DEFAULT_STOP_TIMEOUT,
             restart: RestartPolicy::none(),
         }
@@ -320,9 +326,6 @@ pub struct RuntimeSnapshot {
     pub proxy_port: Option<u16>,
     pub exit_code: Option<i32>,
     pub error_code: Option<String>,
-    /// 启动探针在真实命令行里没找到的网络控制参数（PRD-FR-023）。
-    /// 非空时必须作为明确限制披露，不能宣称已保护。
-    pub missing_network_controls: Vec<String>,
 }
 
 /// How a supervised process group came to rest.
@@ -349,10 +352,6 @@ struct RuntimeMetadata {
     pgid: i32,
     cdp_port: Option<u16>,
     state: RuntimeState,
-    /// 探针在真实命令行里没找到的网络控制参数；启动时写入。
-    /// `serde(default)` 让旧记录仍能反序列化。
-    #[serde(default)]
-    missing_network_controls: Vec<String>,
 }
 
 pub(crate) struct RuntimeRecord {
@@ -387,7 +386,6 @@ struct RecordState {
     cdp_port: Option<u16>,
     exit_code: Option<i32>,
     error_code: Option<String>,
-    missing_network_controls: Vec<String>,
 }
 
 impl RuntimeRecord {
@@ -413,7 +411,6 @@ impl RuntimeRecord {
                 cdp_port: None,
                 exit_code: None,
                 error_code: None,
-                missing_network_controls: Vec::new(),
             }),
             child: Mutex::new(None),
             stop_requested: Mutex::new(false),
@@ -514,7 +511,6 @@ impl RuntimeRecord {
             proxy_port: self.options.proxy_port,
             exit_code: state.exit_code,
             error_code: state.error_code,
-            missing_network_controls: state.missing_network_controls,
         }
     }
 
@@ -537,7 +533,6 @@ impl RuntimeRecord {
             pgid,
             cdp_port: snapshot.cdp_port,
             state: snapshot.state,
-            missing_network_controls: snapshot.missing_network_controls,
         };
         if let Ok(bytes) = serde_json::to_vec_pretty(&metadata) {
             let _ = std::fs::write(self.options.data_dir.join("runtime.json"), bytes);
@@ -556,14 +551,6 @@ impl RuntimeRecord {
 
     fn set_isolation(&self, isolation: Isolation) {
         self.state.lock().expect("runtime state lock").isolation = isolation;
-    }
-
-    /// 记录启动探针的结论；非空时调用方必须把它作为明确限制披露。
-    fn set_missing_network_controls(&self, missing: Vec<String>) {
-        self.state
-            .lock()
-            .expect("runtime state lock")
-            .missing_network_controls = missing;
     }
 
     fn set_cdp_port(&self, port: u16) {
@@ -770,6 +757,16 @@ impl RuntimeRecord {
             .map_err(|_| spawn_failed("kernel process could not be created"))?;
         self.set_isolation(isolation);
 
+        // REQ-FP-017: Chromium 148 has no DoH or IPv6 argv switch. DoH and
+        // non-proxied UDP are profile preferences; write and verify them before
+        // the network service can start, and refuse rather than claim a control
+        // that is not observable.
+        probe::enforce_network_prefs(
+            &options.data_dir.join("chrome"),
+            options.doh_disabled,
+            options.disable_non_proxied_udp,
+        )?;
+
         let mut command = Command::new(&options.binary);
         let args = launcher_args(options, self.mode_args.headless);
         command
@@ -812,17 +809,16 @@ impl RuntimeRecord {
                 return Err(spawn_failed("kernel process could not be created"));
             }
         }
-        // PRD-FR-023：启动探针验证网络控制真的生效。缺失的参数不是启动失败——
-        // 参数可能在进程启动后被忽略——但它必须作为明确限制披露，不能宣称已保护。
-        let missing_network = probe::probe_network_controls(pid, &options.launch_args);
-        if !missing_network.is_empty() {
-            tracing::warn!(
-                pid,
-                missing = ?missing_network,
-                "network controls missing from the kernel command line"
-            );
+        // PRD-FR-023 / REQ-FP-017: the start probe must see the network-control
+        // arguments in the running process. A missing argument or an unreadable
+        // command line is a refusal, not a disclosure: an unenforced control may
+        // never be recorded as a declared limitation and launched anyway.
+        if let Err(error) =
+            require_network_probe(probe::probe_network_controls(pid, &options.launch_args))
+        {
+            let _ = self.stop_process(Duration::from_secs(2)).await;
+            return Err(error);
         }
-        self.set_missing_network_controls(missing_network);
         #[cfg(target_os = "linux")]
         {
             // The declared-`none` case already skipped the check above; everything
@@ -840,6 +836,24 @@ impl RuntimeRecord {
             }
         }
         Ok(())
+    }
+}
+
+/// Turn a start probe into a refusal when any required control is not visible.
+fn require_network_probe(outcome: probe::NetworkProbe) -> Result<(), CoreError> {
+    match outcome {
+        probe::NetworkProbe::Verified => Ok(()),
+        probe::NetworkProbe::Missing(missing) => Err(CoreError::validation(
+            ErrorCode::KernelUnsupported,
+            format!(
+                "network controls are missing from the running kernel: {}",
+                missing.join(", ")
+            ),
+        )),
+        probe::NetworkProbe::Unreadable => Err(CoreError::validation(
+            ErrorCode::KernelUnsupported,
+            "the running kernel's network controls could not be verified",
+        )),
     }
 }
 
@@ -1208,7 +1222,6 @@ fn reconciled_snapshot(metadata: RuntimeMetadata, state: RuntimeState) -> Runtim
         proxy_port: metadata.proxy_port,
         exit_code: None,
         error_code: None,
-        missing_network_controls: metadata.missing_network_controls,
     }
 }
 
@@ -1571,6 +1584,48 @@ mod tests {
         ] {
             assert!(!declares_no_sandbox(kind), "`{kind}` must stay fail-closed");
         }
+    }
+
+    /// REQ-FP-017: a probe that cannot see the control refuses the launch.
+    #[test]
+    fn a_missing_or_unreadable_network_probe_refuses_the_launch() {
+        let missing = require_network_probe(probe::NetworkProbe::Missing(vec![
+            "--proxy-server=http://127.0.0.1:9".to_owned(),
+        ]))
+        .unwrap_err();
+        assert_eq!(missing.code(), ErrorCode::KernelUnsupported);
+        assert!(missing.to_string().contains("missing"));
+
+        let unreadable = require_network_probe(probe::NetworkProbe::Unreadable).unwrap_err();
+        assert_eq!(unreadable.code(), ErrorCode::KernelUnsupported);
+        assert!(unreadable.to_string().contains("could not be verified"));
+
+        assert!(require_network_probe(probe::NetworkProbe::Verified).is_ok());
+    }
+
+    /// The refusal is wired to the real command-line probe, not only to a
+    /// synthetic enum value.
+    #[cfg(unix)]
+    #[test]
+    fn a_real_process_without_the_proxy_argument_is_refused() {
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "while :; do sleep 1; done"])
+            .spawn()
+            .expect("spawn shell");
+        let outcome = probe::probe_network_controls(
+            child.id(),
+            &["--proxy-server=http://127.0.0.1:9".to_owned()],
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            matches!(&outcome, probe::NetworkProbe::Missing(_)),
+            "the probe must see the absent proxy argument: {outcome:?}"
+        );
+        assert_eq!(
+            require_network_probe(outcome).unwrap_err().code(),
+            ErrorCode::KernelUnsupported
+        );
     }
 
     #[test]

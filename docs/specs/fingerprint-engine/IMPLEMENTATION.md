@@ -16,14 +16,14 @@
 
 ## Coverage / rollout summary
 
-- 一处与规格声明的冲突已按实测裁决：pinned 148 没有 IPv6 阻断开关，直连有头下 IPv6 走真实出口，因此代码按 `Unverified` 呈现而不是强行声称已阻断（见 `VER-FP-017`）。
+- 一处与规格声明的冲突已按实测裁决：pinned 148 没有 IPv6 阻断开关，直连有头下 IPv6 走真实出口。`Enforcement` 因此只有 `declared`/`unsupported` 两态：代理档案的 `ipv6_mode=block` 指向代理启动路径（回环入站 + `webrtc.ip_handling_policy=disable_non_proxied_udp`），直连档案不声称该控制并返回 `reduced_assurance=true`；清单声明 `unsupported` 时代理启动返回 `KERNEL_UNSUPPORTED`（见 `VER-FP-017`）。
 - 三平台清单都登记 #98/#99/#102，`#108` 只在 windows-x64（`cargo test -p mien-core --test known_issues`）。
 
 ## Remaining Gaps
 
 - **`VER-FP-005`**：没有三平台品牌版本矩阵；清单只声明一个内核版本。
 - **`VER-FP-008`**：默认平台与宿主一致有测试；跨系统规格的降低保证标记与「未确认时拒绝启动」没有实现路径与用例。
-- **`VER-FP-017`**：`unsupported` 清单被拒有测试，DoH/IPv6 的实测结论记在 `docs/spikes/network`；缺「声明并生效时无绕过」与代理启动返回 `KERNEL_UNSUPPORTED` 的用例。
+- **`VER-FP-017`**：`unsupported` 清单在代理启动前被拒、直连返回 `direct=true`/`reduced_assurance=true`、探针缺失或读不到时拒绝启动，均有测试；DoH 与 IPv6 的实测结论记在 `docs/spikes/network`。仍缺代理档案对真实 IPv6-only 目标的端到端无直连测量；启动路径只应用并探针验证代理路径与偏好控制。
 - **`VER-FP-019`**：`sandbox_kind=none` 只在清单显式声明时跳过校验（有测试）；缺服务端 `ALLOW_UNSANDBOXED` 的包含性探针、审计事件，以及「沙箱校验先于创建出站/入站/规则」的顺序断言。
 
 ## Verification Status
@@ -48,7 +48,7 @@ Verification Status 使用 `pending|pass|fail|blocked`。本表的 `pass` 表示
 | `VER-FP-014` | `pass` | 差异列出与不兼容阻断见 `cargo test -p mien-core --lib kernel::admission`：`the_same_version_is_admitted_with_no_diff`、`added_capabilities_are_listed_and_admitted`、`a_removed_flag_value_is_refused`、`a_removed_flag_or_stricter_value_set_is_refused`、`a_platform_swap_is_refused`、`a_tier_downgrade_is_refused_and_an_upgrade_is_admitted`；迁移侧预检见 `cargo test -p mien-server --test migrate_kernel`。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-015` | `pass` | 三要素一致由 `cargo test -p mien-core --test fingerprint_consistency` 的 `golden_consistency_fixture_matches_all_three_launches` 断言；重新导入可复现与默认导出不含代理凭据见 `cargo test -p mien-server --test export_import` 的 `encrypted_round_trip_preserves_the_fingerprint` 与 `plain_export_matches_the_schema_and_redacts_proxies`。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-016` | `pass` | `cargo test -p mien-core --lib fingerprint`：`derive_traits_is_a_pure_function_of_the_seed`、`same_seed_different_explicit_fields_share_derived_traits`、`spoofed_categories_are_derived_even_without_a_manifest_entry`；宿主绑定归因见 `fingerprint::classify` 的 `a_manifest_cannot_reclassify_a_host_bound_trait`、`the_spike_evidence_records_the_four_host_bound_fields` 与 `plugins_never_count_toward_the_seed_difference_rate`。fixture 根 `fixtures/fingerprint/` |
-| `VER-FP-017` | `pending` | `unsupported` 清单被拒有测试（`cargo test -p mien-core --lib fingerprint` 的 `manifest_without_runtime_network_controls_is_rejected`、`rejects_unsafe_network_settings_with_stable_codes`），DoH/IPv6 的实测结论记在 `docs/spikes/network` 与 `cargo test -p mien-core --test network_canary`。缺「声明并生效时无 DoH/IPv6 绕过」与代理启动返回 `KERNEL_UNSUPPORTED` 且无直连回退的用例。fixture 根 `fixtures/fingerprint/` |
+| `VER-FP-017` | `pending` | `cargo test -p mien-core --lib runtime::starter`：`proxied_profiles_launch_when_the_manifest_declares_the_controls`（代理档案在清单声明生效时启动）、`proxied_profiles_refuse_an_unsupported_manifest_before_attaching`（`KERNEL_UNSUPPORTED`，无代理资源、无运行时记录）、`direct_profiles_launch_with_reduced_assurance_when_the_manifest_is_unsupported`（`direct=true`/`reduced_assurance=true`，不声称代理级 DoH/IPv6）；`cargo test -p mien-core --lib runtime::supervisor` 的 `a_missing_or_unreadable_network_probe_refuses_the_launch` 与 `--lib runtime::probe` 的 `network_preferences_are_written_and_verified`、`a_missing_flag_is_reported`、`an_unreadable_process_is_a_probe_failure` 覆盖控制不可执行与探针失败拒绝；DoH/IPv6 实测见 `docs/spikes/network` 与 `cargo test -p mien-core --test network_canary`。仍缺代理档案对真实 IPv6-only 目标的端到端无直连测量，因此保持 `pending`。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-018` | `pass` | `cargo test -p mien-server --test viewer` 的 `disabling_non_proxied_udp_needs_acknowledgement_and_is_audited`：未确认时被拒、确认后写审计并显示风险、默认值为 `true`。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-019` | `pending` | macOS 有 `probe_macos_sandbox` 且先于 spawn；`sandbox_kind=none` 只在清单显式声明时跳过校验（`cargo test -p mien-core --lib runtime::supervisor` 的 `only_a_declared_none_manifest_skips_sandbox_verification`）与 `pseudo_headful_without_the_ua_patch_is_rejected_before_spawn`。缺服务端 `ALLOW_UNSANDBOXED` 的包含性探针与审计，以及「沙箱校验先于创建出站/入站/规则」的顺序断言。fixture 根 `fixtures/fingerprint/` |
 | `VER-FP-020` | `pass` | `cargo test -p mien-core --lib kernel::installs`：`an_unregistered_kernel_is_refused`、`an_install_without_a_binary_digest_is_refused`、`a_swapped_binary_is_refused`（摘要不符即 `KERNEL_CHECKSUM_MISMATCH`）；`KERNEL_NOT_FOUND` 见 `runtime::probe` 的 `missing_kernel_has_stable_code_in_message` 与 `src-tauri` 的 `runtime_start_with_a_missing_kernel_bin_fails_closed`。fixture 根 `fixtures/fingerprint/` |
