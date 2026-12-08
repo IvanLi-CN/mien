@@ -483,7 +483,8 @@ expect_equal 'must_change_password_after_change' \
 say '== profile =='
 fingerprint=$(cat <<'JSON'
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "seed": 148001,
   "platform": "linux",
   "platform_version": "6.8.0",
   "brand": "Edge",
