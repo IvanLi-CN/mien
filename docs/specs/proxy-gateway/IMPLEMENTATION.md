@@ -25,7 +25,6 @@
 - **`VER-PROXY-004`**：运行时摘要校验已补齐测试（缺失、被换、匹配三条）。仍缺「安装阶段校验清单 `sha256` 与安装记录 `asset_sha256` 一致」——引擎没有安装流程可挂，这一半不是补测试能解决的。
 - **`VER-PROXY-011`**：IPv6 既没有代理也没有阻断，只有 `Unverified` 呈现；缺「无直连 IPv6」的用例。
 - **`VER-PROXY-017`**：回环管理 API 与非回环拒绝有测试；缺「运行时结束后入站端口关闭」与容器内外沙箱模式的探测结论。
-- **`VER-PROXY-019`**：引擎日志轮转与「不含配置、凭据、分享链接或目标 URL」没有断言。
 - **`VER-PROXY-021`**：共享与释放有引用计数测试；缺「暂停归零删除与并发启动同 key 档案时写锁阻止交错」的用例。
 - **`VER-PROXY-022`**：引擎层的失败关闭与有界重建有测试；运行时层的「保留 `running` 与原端口、清理失败保留非终态、已终态不复活」没有端到端断言。
 - **`VER-PROXY-023`**：对账分类有覆盖；缺「控制面崩溃后接管清除遗留 `chk:` 入站/规则/出站并保留有效 `rt:` 资源」的注入用例。
@@ -55,7 +54,7 @@ Verification Status 使用 `pending|pass|fail|blocked`。本表的 `pass` 表示
 | `VER-PROXY-016` | `pass` | `cargo test -p mien-server --test proxies_api` 的 `crud_round_trip_returns_only_redacted_views`（只显示非秘密字段与 `credential_fields`）、`import_round_trip_for_shadowsocks_keeps_credentials_off_the_wire`；替换凭据见 `cargo test -p mien-core --test proxy_storage` 的 `update_merges_fields_and_replaces_credentials`、`moved_ciphertext_between_rows_fails_to_load`。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-017` | `pending` | `cargo test -p mien-core --lib proxy::api` 的 `loopback_only` 与 `cargo test -p mien-core --test proxy_e2e` 的 `engine_api_is_not_reachable_from_a_lan_address` 覆盖管理 API 只绑定回环；缺「运行时结束后入站端口关闭」与容器内外沙箱模式下的探测结论。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-018` | `pass` | `cargo test -p mien-server --test profiles_api` 的 `starting_a_direct_profile_requires_the_server_direct_egress_switch`（服务端未设开关时拒绝启动，设置后启动）；降低保证与 `direct=true` 见 `cargo test -p mien-core --test mode_matrix` 的 `reduced_assurance_truth_table` 与 `--test profiles_api` 的 `reduced_assurance_truth_table_holds_for_profile_payloads`。fixture 根 `fixtures/proxy/` |
-| `VER-PROXY-019` | `pending` | 引擎日志的轮转上限与「不含配置、凭据、分享链接或目标 URL」都没有断言；运行时日志的同类保证见 `cargo test -p mien-core --lib runtime::logs`。fixture 根 `fixtures/proxy/` |
+| `VER-PROXY-019` | `pass` | `cargo test -p mien-core --lib proxy::engine`：`the_engine_log_buffer_keeps_only_the_most_recent_lines`（环形缓冲只保留最近 `RECENT_LOG_LINES` 行）、`engine_output_is_redacted_in_the_buffer_and_on_disk`（目标 URL、授权头与 `?token=` 分享链接查询在落盘与入环前经 `runtime::logs::redact` 脱敏）、`engine_log_rotation_is_bounded`（`RuntimeLogs` 轮转后目录最多 `rotate_keep + 1` 个文件，每个文件不超过上限加一行）、`engine_log_rotation_matches_the_spec_limits`（生产常量 10 MB / 5 个文件）。引擎输出写进 0700 私有目录的 `runtime.jsonl`，复用 `RuntimeLogs` 的轮转实现。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-020` | `pass` | `cargo test -p mien-core --test license_compliance` 的 `the_pinned_engine_manifest_declares_mpl_and_a_versioned_source`；能力差异与门禁见 `cargo test -p mien-core --lib kernel::admission` 的 `protocol_capabilities_are_diffed_and_gated`、`an_invalid_engine_manifest_is_a_validation_error`、`a_tier_downgrade_is_refused_and_an_upgrade_is_admitted`；UI 只显示声明能力见 `bun run test` 的 `src/ui/pages/__tests__/kernels.test.tsx`。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-021` | `pending` | `cargo test -p mien-core --lib proxy::engine` 的 `refcounts_share_and_remove_last`、`release_idempotent`、`replay_restores_the_shared_outbound_once` 覆盖共享与不重复释放；缺「暂停归零删除与并发启动同 key 档案时写锁阻止交错」的用例。fixture 根 `fixtures/proxy/` |
 | `VER-PROXY-022` | `pending` | 引擎层证据见 `cargo test -p mien-core --lib proxy::engine` 的 `crash_fails_closed_and_keeps_bindings_for_replay`、`rebuild_window_is_bounded`；运行时层的「保留 `running` 与原端口、清理失败保留非终态、已终态不复活」没有端到端断言。fixture 根 `fixtures/proxy/` |

@@ -3,8 +3,9 @@
 use serde::Serialize;
 use std::{collections::VecDeque, path::PathBuf, sync::Mutex};
 
-const DEFAULT_MAX_LINES: usize = 1024;
-const DEFAULT_MAX_BYTES: usize = 512 * 1024;
+/// 内存尾部默认保留的行数与字节上限；文件轮转由 `rotate_bytes` / `rotate_keep` 管。
+pub const DEFAULT_MAX_LINES: usize = 1024;
+pub const DEFAULT_MAX_BYTES: usize = 512 * 1024;
 
 /// 单个 `runtime.jsonl` 的大小上限，超过即轮转。
 ///
