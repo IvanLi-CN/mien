@@ -534,6 +534,12 @@ pub enum NetworkProbe {
 /// reading the process: there is nothing to compare. Otherwise the caller must
 /// treat both `Missing` and `Unreadable` as a refusal.
 pub fn probe_network_controls(root_pid: u32, expected: &[String]) -> NetworkProbe {
+    verdict(process_argv(root_pid), expected)
+}
+
+/// 把一次 argv 读取结果变成结论。读取器只是 `/proc` 或 `ps` 的薄封装，
+/// 真正决定「已生效 / 缺失 / 读不到」的是这里，因此它单独可测。
+fn verdict(argv: Option<Vec<String>>, expected: &[String]) -> NetworkProbe {
     let expected: Vec<&String> = expected
         .iter()
         .filter(|flag| is_network_control(flag))
@@ -541,7 +547,7 @@ pub fn probe_network_controls(root_pid: u32, expected: &[String]) -> NetworkProb
     if expected.is_empty() {
         return NetworkProbe::Verified;
     }
-    let Some(actual) = process_argv(root_pid) else {
+    let Some(actual) = argv else {
         return NetworkProbe::Unreadable;
     };
     let missing: Vec<String> = expected
@@ -757,24 +763,26 @@ mod network_tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn a_present_flag_is_verified_from_the_real_command_line() {
-        // `sh` may be dash and `yes` rejects the option, so neither keeps the
-        // flag in `/proc/<pid>/cmdline`. Python keeps every argument it was
-        // given, which is all this test needs from the process.
-        let Ok(mut child) = std::process::Command::new("python3")
-            .args(["-c", "import time; time.sleep(30)", "--disable-ipv6"])
-            .stdout(std::process::Stdio::null())
-            .spawn()
-        else {
-            eprintln!("skipped: python3 is not available to hold a known argv");
-            return;
-        };
-        let probe = probe_network_controls(child.id(), &["--disable-ipv6".to_owned()]);
-        let _ = child.kill();
-        let _ = child.wait();
-        assert_eq!(probe, NetworkProbe::Verified);
+    fn a_present_flag_is_verified_and_a_missing_one_is_reported() {
+        // 不在测试里另起一个进程来充当“真实命令行”：不同发行版的 `sh`、
+        // 选项解析器和 Python 包装器都会改写或丢弃 argv，让这条用例随 runner
+        // 漂移。读取器本身已由本进程 pid 与不存在的 pid 两条覆盖，这里钉住
+        // 决定逻辑。
+        assert_eq!(
+            verdict(
+                Some(vec!["--disable-ipv6".to_owned(), "30".to_owned()]),
+                &["--disable-ipv6".to_owned()]
+            ),
+            NetworkProbe::Verified
+        );
+        assert_eq!(
+            verdict(
+                Some(vec!["--no-first-run".to_owned()]),
+                &["--disable-ipv6".to_owned()]
+            ),
+            NetworkProbe::Missing(vec!["--disable-ipv6".to_owned()])
+        );
     }
 
     #[test]
