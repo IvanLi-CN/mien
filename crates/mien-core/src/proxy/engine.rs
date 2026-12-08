@@ -270,6 +270,10 @@ impl EngineProcess {
     pub fn pid(&self) -> Option<u32> {
         self.child.id()
     }
+    /// 引擎私有目录（0700）：`bootstrap.json` 与引擎日志都在这里。
+    pub fn private_dir(&self) -> &Path {
+        &self.dir
+    }
     pub async fn stop(&mut self, d: Duration) -> Result<(), CoreError> {
         stop_child(&mut self.child, self.group, d).await;
         self.logs.abort();
@@ -804,6 +808,7 @@ impl<A: api::XrayApi> EngineController<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::test_support::Fake;
     use serde_json::Value;
     use std::future::Future;
     use std::sync::Mutex;
@@ -835,54 +840,6 @@ mod tests {
         paths
     }
 
-    #[derive(Default)]
-    struct Fake {
-        ins: Mutex<Vec<api::Inbound>>,
-        outs: Mutex<Vec<api::Outbound>>,
-        rules: Mutex<Vec<api::Rule>>,
-        /// `AddRule::should_append` of every call; a `false` replaces the list like Xray does.
-        rule_appends: Mutex<Vec<bool>>,
-    }
-    impl api::XrayApi for Fake {
-        fn list_inbounds(&self) -> Result<Vec<api::Inbound>, api::ApiError> {
-            Ok(self.ins.lock().unwrap().clone())
-        }
-        fn list_outbounds(&self) -> Result<Vec<api::Outbound>, api::ApiError> {
-            Ok(self.outs.lock().unwrap().clone())
-        }
-        fn list_rules(&self) -> Result<Vec<api::Rule>, api::ApiError> {
-            Ok(self.rules.lock().unwrap().clone())
-        }
-        fn add_inbound(&self, x: api::Inbound) -> Result<(), api::ApiError> {
-            self.ins.lock().unwrap().push(x);
-            Ok(())
-        }
-        fn remove_inbound(&self, t: &str) -> Result<(), api::ApiError> {
-            self.ins.lock().unwrap().retain(|x| x.tag != t);
-            Ok(())
-        }
-        fn add_outbound(&self, x: api::Outbound) -> Result<(), api::ApiError> {
-            self.outs.lock().unwrap().push(x);
-            Ok(())
-        }
-        fn remove_outbound(&self, t: &str) -> Result<(), api::ApiError> {
-            self.outs.lock().unwrap().retain(|x| x.tag != t);
-            Ok(())
-        }
-        fn add_rule(&self, x: api::Rule, append: bool) -> Result<(), api::ApiError> {
-            self.rule_appends.lock().unwrap().push(append);
-            let mut rules = self.rules.lock().unwrap();
-            if !append {
-                rules.clear();
-            }
-            rules.push(x);
-            Ok(())
-        }
-        fn remove_rule(&self, t: &str) -> Result<(), api::ApiError> {
-            self.rules.lock().unwrap().retain(|x| x.tag != t);
-            Ok(())
-        }
-    }
     fn setup() -> (Arc<Fake>, EngineController<Fake>, OutboundSpec) {
         let a = Arc::new(Fake::default());
         let c = EngineController::new(a.clone());
@@ -898,14 +855,17 @@ mod tests {
         };
         (a, c, s)
     }
-    fn b(id: &str, k: OutboundKey) -> RuntimeBinding {
+    fn binding(id: &str, k: OutboundKey, proxy_port: u16) -> RuntimeBinding {
         RuntimeBinding {
             runtime_id: id.into(),
             outbound_key: k,
             inbound_tag: format!("rt:{id}:in"),
             rule_tag: format!("rt:{id}:rule"),
-            proxy_port: 40000,
+            proxy_port,
         }
+    }
+    fn b(id: &str, k: OutboundKey) -> RuntimeBinding {
+        binding(id, k, 40000)
     }
     // PRD-FR-026
     // PRD-FR-067
@@ -957,6 +917,122 @@ mod tests {
         assert_eq!(controller.ref_count(&spec.key), 1);
         controller.release("b").unwrap();
         assert_eq!(controller.ref_count(&spec.key), 0);
+    }
+
+    // VER-PROXY-003
+    /// 一个控制器（一个共享引擎）同时服务三个运行档案：每个档案有独立的入站、
+    /// 端口与规则；相同 key 的档案共享出站；释放只删自己的资源，出站按引用归零删除。
+    ///
+    /// 单引擎在这里体现为三个档案的全部资源都经同一个管理 API 创建；真实进程
+    /// 只有一个的断言在 `proxy_e2e` 里用 `MIEN_XRAY_BIN` 启动后数进程。
+    #[test]
+    fn one_engine_isolates_runtimes_and_shares_the_same_key_outbound() {
+        let (a, c, first) = setup();
+        let second = spec_for("credential-two");
+        assert_ne!(first.key, second.key);
+
+        c.acquire(binding("one", first.key.clone(), 41001), &first)
+            .unwrap();
+        c.acquire(binding("two", second.key.clone(), 41002), &second)
+            .unwrap();
+        c.acquire(binding("three", first.key.clone(), 41003), &first)
+            .unwrap();
+
+        // 单引擎：三个档案的资源都落在同一个管理 API 上，控制器只有一份状态。
+        assert_eq!(c.bindings().len(), 3);
+        assert_eq!(c.state(), EngineState::Running);
+
+        // 每个运行档案有独立的入站、端口与规则。
+        {
+            let inbounds = a.ins.lock().unwrap();
+            assert_eq!(inbounds.len(), 3, "one inbound per runtime");
+            let ports: Vec<u16> = ["one", "two", "three"]
+                .iter()
+                .map(|id| {
+                    inbounds
+                        .iter()
+                        .find(|inbound| inbound.tag == format!("rt:{id}:in"))
+                        .unwrap_or_else(|| panic!("{id}: inbound missing"))
+                        .port
+                })
+                .collect();
+            assert_eq!(ports, [41001, 41002, 41003], "ports must be independent");
+        }
+        {
+            let rules = a.rules.lock().unwrap();
+            assert_eq!(rules.len(), 3, "one rule per runtime");
+            for (id, key) in [
+                ("one", &first.key),
+                ("two", &second.key),
+                ("three", &first.key),
+            ] {
+                let rule = rules
+                    .iter()
+                    .find(|rule| rule.tag == format!("rt:{id}:rule"))
+                    .unwrap_or_else(|| panic!("{id}: rule missing"));
+                assert_eq!(rule.inbound_tag, format!("rt:{id}:in"));
+                assert_eq!(rule.outbound_tag, key.to_string());
+            }
+        }
+
+        // 相同 key 的档案共享一个出站；不同 key 不共享。
+        assert_eq!(a.outs.lock().unwrap().len(), 2, "one outbound per key");
+        assert_eq!(c.ref_count(&first.key), 2);
+        assert_eq!(c.ref_count(&second.key), 1);
+
+        // 停止：先释放自己的入站与规则，共享出站留到最后一个引用。
+        assert!(!c.release("one").unwrap(), "the shared outbound survives");
+        assert_eq!(c.ref_count(&first.key), 1);
+        assert!(
+            a.ins
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|inbound| inbound.tag != "rt:one:in"),
+            "the stopped runtime's inbound must be gone"
+        );
+        assert!(
+            a.rules
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|rule| rule.tag != "rt:one:rule"),
+            "the stopped runtime's rule must be gone"
+        );
+        assert!(
+            a.outs
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|outbound| outbound.tag == first.tag),
+            "the shared outbound stays while another runtime holds it"
+        );
+
+        assert!(
+            c.release("three").unwrap(),
+            "the last holder removes the shared outbound"
+        );
+        assert_eq!(c.ref_count(&first.key), 0);
+        assert!(
+            a.outs
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|outbound| outbound.tag != first.tag)
+        );
+        assert!(
+            a.outs
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|outbound| outbound.tag == second.tag),
+            "the other key's outbound must survive"
+        );
+
+        assert!(c.release("two").unwrap());
+        assert!(a.ins.lock().unwrap().is_empty());
+        assert!(a.rules.lock().unwrap().is_empty());
+        assert!(a.outs.lock().unwrap().is_empty());
     }
 
     /// A different credential set on the same node is a different stable key and
