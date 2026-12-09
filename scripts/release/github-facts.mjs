@@ -147,7 +147,21 @@ function ghApi(endpoint, paginate = false) {
   if (paginate) args.push("--paginate");
   args.push(endpoint);
   const stdout = execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  // `--paginate` concatenates pages as separate JSON documents.
+  return parseGhOutput(stdout);
+}
+
+/**
+ * Parse `gh api` output. One response is one JSON value, and it must survive whole:
+ * a single-element array collapses into its element if you scan for objects, which
+ * silently turns "this commit has one pull request" into "this commit has none".
+ * Only a multi-page `--paginate` response needs the documents concatenated.
+ */
+export function parseGhOutput(stdout) {
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    // Fall through: `--paginate` writes `[...][...]`, which is not one JSON value.
+  }
   const documents = [];
   let depth = 0;
   let start = 0;
@@ -161,7 +175,7 @@ function ghApi(endpoint, paginate = false) {
       if (depth === 0) documents.push(JSON.parse(stdout.slice(start, index + 1)));
     }
   }
-  return documents.length === 1 ? documents[0] : documents;
+  return documents;
 }
 
 const workflowRuns = (repo, workflow, sha) =>

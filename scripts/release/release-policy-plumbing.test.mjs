@@ -14,6 +14,7 @@ import test from "node:test";
 
 import {
   buildMainRecord,
+  parseGhOutput,
   selectCiMainRun,
   selectCiPrRun,
   selectJob,
@@ -94,6 +95,14 @@ test("a reusable verify workflow is aggregated from its expanded members", () =>
     name: "verify",
     conclusion: "failure",
   });
+});
+
+test("a single-element array survives the gh output parser", () => {
+  // The commit->pulls endpoint returns an array. Scanning for objects collapsed
+  // `[pr]` into `pr`, so `Array.isArray` failed and the caller read zero pulls.
+  assert.deepEqual(parseGhOutput('[{"number":106}]'), [{ number: 106 }]);
+  assert.deepEqual(parseGhOutput('{"jobs":[]}'), { jobs: [] });
+  assert.deepEqual(parseGhOutput('[{"a":1}][{"b":2}]'), [{ a: 1 }, { b: 2 }]);
 });
 
 test("the assembled record has a null for every missing fact", () => {
