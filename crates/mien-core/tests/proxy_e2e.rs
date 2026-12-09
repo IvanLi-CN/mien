@@ -42,11 +42,12 @@ use std::{
 
 use mien_core::{
     domain::profile::{Profile, ProfileId, ProfileMode, ProfileStatus},
+    error::ErrorCode,
     fingerprint::spec::{FingerprintSpec, Platform},
     proxy::{
         api::{self, XrayApi},
         attach::GatewayAttach,
-        engine::{EngineBinary, EngineController, EngineProcess, EngineState},
+        engine::{EngineBinary, EngineController, EngineExit, EngineProcess, EngineState},
         keys::{
             Credentials, MuxSettings, ProxyConfig, ProxyProtocol, TlsSettings, Transport,
             build_outbound,
@@ -54,7 +55,7 @@ use mien_core::{
     },
     runtime::{
         ProxyAttach, RestartPolicy, RuntimeState, RuntimeSupervisor, StartProfile,
-        probe::{process_alive, process_belongs_to},
+        probe::{process_alive, process_belongs_to, process_group_alive},
     },
 };
 use serde::Deserialize;
@@ -672,7 +673,7 @@ async fn proxied_traffic_traverses_shared_engine(name: &str) {
         start_engine_with_binding(&bin, case, &case.credentials, server.port, &runtime).await;
     let binding = controller.binding(&runtime).unwrap();
     assert_eq!(
-        attach.outbound_key(),
+        attach.outbound_key().expect("outbound key"),
         &spec.key,
         "{name}: attach does not use the shared outbound key"
     );
@@ -1513,6 +1514,328 @@ async fn live_xray_rebuild_restores_a_live_kernel_on_its_original_port() {
 
     request.stop(&supervisor, &runtime_id).await.expect("stop");
     assert!(!process_alive(kernel_pid));
+}
+
+/// VER-PROXY-022: the production watcher, not a request, notices the exit.
+///
+/// Killing the shared engine fails the proxied runtime's only egress closed and
+/// the bounded rebuild replays the outbound, inbound and rule on the original
+/// management API port; the live kernel keeps `running` and its original
+/// `proxy_port` once the replay succeeds. Nothing here calls `rebuild()` or
+/// restarts the control plane.
+///
+/// Gated on `MIEN_XRAY_BIN` like the rest of this file; the kernel is a stub
+/// process because this clause is about the engine reaction, not Chromium.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_engine_exit_is_detected_and_rebuilt_without_a_request() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let Some(bin) = binary() else { return };
+    let bin_sha = digest(&bin);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+
+    let kernel = dir.path().join("kernel");
+    std::fs::write(&kernel, "#!/bin/sh\nwhile :; do sleep 1; done\n").expect("kernel script");
+    std::fs::set_permissions(&kernel, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let kernel_sha = digest(&kernel);
+
+    // Production shape: the controller owns the child, one engine-wide handle
+    // drives recovery, and the exit watcher is the only detector.
+    let engine = EngineProcess::start(&bin, &bin_sha).await.expect("engine");
+    let api_port = engine.api_port();
+    let engine_pid = engine.pid().expect("engine pid");
+    let controller = Arc::new(EngineController::new(engine.api()));
+    controller.set_state(EngineState::Running);
+    controller.register_binary(EngineBinary {
+        path: bin.clone(),
+        sha256: bin_sha.clone(),
+    });
+    controller.set_rebuild_delays(&[Duration::from_millis(20)]);
+    controller.install_engine(engine).await;
+    let recovery = Arc::new(GatewayAttach::recovery(controller.clone()));
+    let mut exits = recovery.spawn_exit_watch();
+
+    let spec = build_outbound(
+        &ProxyConfig {
+            protocol: ProxyProtocol::Vless,
+            server: "127.0.0.1".into(),
+            port: 1,
+            transport: Transport::Tcp,
+            tls: TlsSettings::default(),
+            mux: MuxSettings::default(),
+            options: BTreeMap::new(),
+            credentials: Credentials {
+                values: [("id".into(), "00000000-0000-4000-8000-000000000022".into())]
+                    .into_iter()
+                    .collect(),
+            },
+        },
+        b"engine-exit-master",
+    )
+    .expect("spec");
+    let attach = GatewayAttach::new(controller.clone(), spec.clone());
+    let profile = proxied_profile();
+    let manifest = mien_core::fingerprint::load_pinned_manifest().expect("manifest");
+    let supervisor = RuntimeSupervisor::new(&root);
+    let runtime_id = format!("rt-{}", profile.id.0);
+    let request = StartProfile {
+        profile: &profile,
+        binary: kernel.clone(),
+        binary_sha256: kernel_sha,
+        manifest: &manifest,
+        data_root: root.clone(),
+        sandbox_kind: "none".into(),
+        sandbox: unsandboxed_server_gate(),
+        proxy: Some(&attach),
+        stop_timeout: Duration::from_secs(2),
+        restart: RestartPolicy::none(),
+        persona_confirmed: true,
+    };
+    let started = request
+        .start(&supervisor, &runtime_id)
+        .await
+        .expect("start");
+    assert_eq!(started.snapshot.state, RuntimeState::Running);
+    let proxy_port = started.snapshot.proxy_port.expect("proxy port");
+    let kernel_pid = started.snapshot.pid.expect("kernel pid");
+    let binding = controller.binding(&runtime_id).expect("binding");
+
+    // Kill the engine the way an OS-level crash would.
+    unsafe { libc::kill(engine_pid as i32, libc::SIGKILL) };
+    let outcome = tokio::time::timeout(Duration::from_secs(20), exits.recv())
+        .await
+        .expect("the exit watcher must report the crash without a request")
+        .expect("the watcher keeps its channel");
+    match outcome {
+        EngineExit::Rebuilt {
+            pid,
+            api_port: rebuilt,
+            runtimes,
+        } => {
+            assert_eq!(
+                rebuilt,
+                Some(api_port),
+                "the rebuild must reuse the API port"
+            );
+            assert!(
+                pid.is_some(),
+                "a new engine process must serve the replayed resources"
+            );
+            assert_eq!(runtimes, vec![runtime_id.clone()]);
+        }
+        other => panic!("expected a bounded rebuild, got {other:?}"),
+    }
+    assert_eq!(controller.state(), EngineState::Running);
+
+    // The rebuilt engine replayed the runtime's resources on the same port.
+    let rebuilt = api::GrpcXrayApi::connect(([127, 0, 0, 1], api_port).into())
+        .await
+        .expect("rebuilt API");
+    assert!(
+        rebuilt
+            .list_outbounds()
+            .expect("outbounds")
+            .iter()
+            .any(|outbound| outbound.tag == spec.tag)
+    );
+    assert!(
+        rebuilt
+            .list_inbounds()
+            .expect("inbounds")
+            .iter()
+            .any(|inbound| inbound.tag == binding.inbound_tag)
+    );
+    assert!(
+        rebuilt
+            .list_rules()
+            .expect("rules")
+            .iter()
+            .any(|rule| rule.tag == binding.rule_tag)
+    );
+
+    let snapshot = supervisor.state(&runtime_id).expect("record");
+    assert_eq!(
+        snapshot.state,
+        RuntimeState::Running,
+        "a replayed rebuild leaves the live kernel running"
+    );
+    assert_eq!(
+        snapshot.proxy_port,
+        Some(proxy_port),
+        "the kernel must keep its original proxy port"
+    );
+    assert!(process_alive(kernel_pid));
+    assert!(process_belongs_to(kernel_pid, &kernel, &runtime_id));
+    assert!(
+        TcpStream::connect(("127.0.0.1", proxy_port)).await.is_ok(),
+        "the rebuilt inbound must accept traffic again"
+    );
+    assert_eq!(
+        controller.binding(&runtime_id).expect("binding").proxy_port,
+        proxy_port
+    );
+    assert_eq!(
+        controller.ref_count(&spec.key),
+        1,
+        "the binding was not lost"
+    );
+
+    request.stop(&supervisor, &runtime_id).await.expect("stop");
+    assert!(!process_alive(kernel_pid));
+}
+
+/// VER-PROXY-022: an exhausted rebuild window settles the running runtime
+/// through `stopping` to `failed` and releases its binding.
+///
+/// The engine starts from the real binary but every rebuild points at a path
+/// that cannot spawn, so the bounded window is spent. The watcher must report
+/// the affected runtime; the teardown then keeps the port lease until the
+/// process group is confirmed gone and only then writes `failed`.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_exhausted_rebuild_window_fails_the_running_runtime() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let Some(bin) = binary() else { return };
+    let bin_sha = digest(&bin);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+
+    let kernel = dir.path().join("kernel");
+    std::fs::write(&kernel, "#!/bin/sh\nwhile :; do sleep 1; done\n").expect("kernel script");
+    std::fs::set_permissions(&kernel, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let kernel_sha = digest(&kernel);
+
+    let engine = EngineProcess::start(&bin, &bin_sha).await.expect("engine");
+    let api_port = engine.api_port();
+    let engine_pid = engine.pid().expect("engine pid");
+    let controller = Arc::new(EngineController::new(engine.api()));
+    controller.set_state(EngineState::Running);
+    // The crash is real; the rebuild can never spawn.
+    controller.register_binary(EngineBinary {
+        path: dir.path().join("missing-xray"),
+        sha256: bin_sha.clone(),
+    });
+    controller.set_rebuild_delays(&[
+        Duration::from_millis(10),
+        Duration::from_millis(10),
+        Duration::from_millis(10),
+    ]);
+    controller.install_engine(engine).await;
+    let recovery = Arc::new(GatewayAttach::recovery(controller.clone()));
+    let mut exits = recovery.spawn_exit_watch();
+
+    let spec = build_outbound(
+        &ProxyConfig {
+            protocol: ProxyProtocol::Vless,
+            server: "127.0.0.1".into(),
+            port: 1,
+            transport: Transport::Tcp,
+            tls: TlsSettings::default(),
+            mux: MuxSettings::default(),
+            options: BTreeMap::new(),
+            credentials: Credentials {
+                values: [("id".into(), "00000000-0000-4000-8000-000000000023".into())]
+                    .into_iter()
+                    .collect(),
+            },
+        },
+        b"engine-exit-master",
+    )
+    .expect("spec");
+    let attach = GatewayAttach::new(controller.clone(), spec);
+    let profile = proxied_profile();
+    let manifest = mien_core::fingerprint::load_pinned_manifest().expect("manifest");
+    let supervisor = RuntimeSupervisor::new(&root);
+    let runtime_id = format!("rt-{}", profile.id.0);
+    let request = StartProfile {
+        profile: &profile,
+        binary: kernel.clone(),
+        binary_sha256: kernel_sha,
+        manifest: &manifest,
+        data_root: root.clone(),
+        sandbox_kind: "none".into(),
+        sandbox: unsandboxed_server_gate(),
+        proxy: Some(&attach),
+        stop_timeout: Duration::from_secs(2),
+        restart: RestartPolicy::none(),
+        persona_confirmed: true,
+    };
+    let started = request
+        .start(&supervisor, &runtime_id)
+        .await
+        .expect("start");
+    assert_eq!(started.snapshot.state, RuntimeState::Running);
+    let pgid = started.snapshot.pgid.expect("pgid");
+
+    unsafe { libc::kill(engine_pid as i32, libc::SIGKILL) };
+    let outcome = tokio::time::timeout(Duration::from_secs(20), exits.recv())
+        .await
+        .expect("the exit watcher must report the crash without a request")
+        .expect("the watcher keeps its channel");
+    let EngineExit::Failed {
+        api_port: reported,
+        runtimes,
+    } = outcome
+    else {
+        panic!("expected an exhausted window, got {outcome:?}");
+    };
+    assert_eq!(reported, Some(api_port));
+    assert_eq!(runtimes, vec![runtime_id.clone()]);
+    assert_eq!(controller.state(), EngineState::Failed);
+    assert_eq!(
+        controller.rebuild_attempts_left(),
+        0,
+        "the bounded window is spent"
+    );
+
+    let snapshot = supervisor
+        .engine_teardown(&runtime_id, Some(&*recovery), Duration::from_secs(2))
+        .await
+        .expect("engine teardown");
+    assert_eq!(snapshot.state, RuntimeState::Failed);
+    assert_eq!(
+        snapshot.error_code.as_deref(),
+        Some(ErrorCode::ProxyEngineCrashed.as_str())
+    );
+    assert_eq!(snapshot.pid, None);
+    assert!(
+        !snapshot.direct,
+        "a failed proxy runtime never falls back to direct"
+    );
+    assert!(
+        !process_group_alive(pgid),
+        "only a confirmed process-group exit may reach `failed`"
+    );
+    assert!(
+        controller.binding(&runtime_id).is_none(),
+        "the proxy binding is released"
+    );
+    let kinds: Vec<String> = supervisor
+        .events()
+        .into_iter()
+        .map(|event| event.kind)
+        .collect();
+    let stopping = kinds
+        .iter()
+        .position(|kind| kind == "runtime.stopping")
+        .expect("stopping event");
+    let failed = kinds
+        .iter()
+        .position(|kind| kind == "runtime.failed")
+        .expect("failed event");
+    assert!(
+        stopping < failed,
+        "events must go stopping -> failed: {kinds:?}"
+    );
+    assert!(
+        !kinds.iter().any(|kind| kind == "runtime.stopped"),
+        "exhaustion settles as failed, not stopped: {kinds:?}"
+    );
 }
 
 /// VER-PROXY-003: 全宿主只有一个 Xray 引擎。

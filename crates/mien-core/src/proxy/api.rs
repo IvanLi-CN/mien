@@ -323,14 +323,20 @@ fn sync_call<T: Send, F: Future<Output = Result<T, ApiError>> + Send>(f: F) -> R
             .map_err(transport_error)?
             .block_on(f)
     };
-    if tokio::runtime::Handle::try_current().is_ok() {
-        std::thread::scope(|s| {
+    match tokio::runtime::Handle::try_current() {
+        // Blocking a worker strands the tasks parked on its local queue. A
+        // channel opened on this worker (the exit watcher's) keeps its
+        // connection task there, so a plain join would deadlock: hand the
+        // queue to a replacement worker first.
+        Ok(handle) if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::CurrentThread => {
+            tokio::task::block_in_place(run)
+        }
+        Ok(_) => std::thread::scope(|s| {
             s.spawn(run)
                 .join()
                 .unwrap_or_else(|_| Err(invalid("gRPC worker failed")))
-        })
-    } else {
-        run()
+        }),
+        Err(_) => run(),
     }
 }
 fn to_rule(r: &Rule) -> Result<TypedMessage, ApiError> {

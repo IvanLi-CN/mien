@@ -42,7 +42,9 @@ use mien_core::ports::proxy::{ProxyId, ProxyInput, ProxyRepository};
 use mien_core::ports::repository::ProfileRepository;
 use mien_core::proxy::api::GrpcXrayApi;
 use mien_core::proxy::attach::GatewayAttach;
-use mien_core::proxy::engine::{EngineBinary, EngineController, EngineProcess, EngineState};
+use mien_core::proxy::engine::{
+    EngineBinary, EngineController, EngineExit, EngineProcess, EngineState,
+};
 use mien_core::proxy::keys::{
     Credentials, MuxSettings, OutboundSpec, ProxyConfig, ProxyProtocol, TlsSettings, Transport,
     build_outbound,
@@ -1762,12 +1764,13 @@ pub async fn logs(state: &AppState, id: &str, limit: Option<usize>) -> Result<Lo
 
 /// 宿主共享的单个 Xray 引擎：所有代理档案共用同一进程与控制器。
 ///
-/// `process` 必须与控制器同寿命：`EngineProcess` 在 drop 时终止子进程，因此
-/// 这里保留它，直到服务端进程退出。
+/// 子进程由控制器持有（[`EngineController::install_engine`]）：`EngineProcess`
+/// 在 drop 时终止子进程，控制器与这里同寿命，崩溃路径也能从控制器里取回它。
 pub struct SharedEngine {
     controller: Arc<EngineController<GrpcXrayApi>>,
     api: Arc<GrpcXrayApi>,
-    _process: tokio::sync::Mutex<Option<EngineProcess>>,
+    /// 引擎级 `ProxyAttach`：释放绑定、驱动恢复，不持有任何档案的凭据。
+    recovery: Arc<GatewayAttach<GrpcXrayApi>>,
     binary: PathBuf,
     sha256: String,
 }
@@ -1894,10 +1897,13 @@ pub(crate) async fn ensure_engine(state: &AppState) -> Result<Arc<SharedEngine>,
         path: binary.clone(),
         sha256: sha256.clone(),
     });
+    // 控制器持有子进程：崩溃路径（`crash`）与重建都从这里取。
+    controller.install_engine(process).await;
+    let recovery = Arc::new(GatewayAttach::recovery(Arc::clone(&controller)));
     let shared = Arc::new(SharedEngine {
         controller,
         api,
-        _process: tokio::sync::Mutex::new(Some(process)),
+        recovery: Arc::clone(&recovery),
         binary,
         sha256,
     });
@@ -1909,8 +1915,149 @@ pub(crate) async fn ensure_engine(state: &AppState) -> Result<Arc<SharedEngine>,
     {
         return Err(proxy_not_ready());
     }
+    // 生产接线：一个轮询器盯住唯一的引擎子进程，退出即走有界重建。
+    let exits = recovery.spawn_exit_watch();
+    tokio::spawn(drain_engine_exits(
+        Arc::downgrade(&shared),
+        Arc::clone(state.supervisor()),
+        state.db().cloned(),
+        state.events().clone(),
+        exits,
+    ));
     *slot = Some(shared.clone());
     Ok(shared)
+}
+
+/// 共享引擎重建失败后停止内核的宽限，与 HTTP `start` 的 `stop_timeout` 一致。
+const ENGINE_TEARDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 排空共享引擎退出结果（REQ-PROXY-022）。
+///
+/// 重建成功只发布 `proxy.engine.rebuilt`：活内核保持 `running` 与原端口。窗口
+/// 耗尽则把受影响的运行时逐个经 `stopping` 清理并写 `failed`，再发布
+/// `proxy.engine.failed`。清理未能确认进程组退出时保留非终态行与端口租约。
+async fn drain_engine_exits(
+    engine: std::sync::Weak<SharedEngine>,
+    supervisor: Arc<mien_core::runtime::RuntimeSupervisor>,
+    pool: Option<SqlitePool>,
+    events: crate::events::EventRuntime,
+    mut exits: tokio::sync::mpsc::UnboundedReceiver<EngineExit>,
+) {
+    while let Some(outcome) = exits.recv().await {
+        let Some(engine) = engine.upgrade() else {
+            break;
+        };
+        match outcome {
+            EngineExit::Rebuilt {
+                pid,
+                api_port,
+                runtimes,
+            } => {
+                let payload = engine_event_payload("rebuilt", pid, api_port, &runtimes, None, None);
+                publish_engine_event(&pool, &events, "proxy.engine.rebuilt", &payload).await;
+            }
+            EngineExit::Failed { api_port, runtimes } => {
+                let mut affected = Vec::with_capacity(runtimes.len());
+                for runtime_id in runtimes {
+                    match supervisor
+                        .engine_teardown(
+                            &runtime_id,
+                            Some(&*engine.recovery),
+                            ENGINE_TEARDOWN_TIMEOUT,
+                        )
+                        .await
+                    {
+                        Ok(snapshot) => {
+                            persist_engine_failure(&pool, &snapshot).await;
+                            affected.push(snapshot.profile_id);
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                runtime_id = %runtime_id,
+                                code = error.code().as_str(),
+                                "engine teardown could not confirm the kernel exit"
+                            );
+                            // 清理未完成：行保持 `stopping` 与端口租约，由下一次
+                            // 启动对账继续（REQ-PROXY-022 / REQ-PROXY-023）。
+                            if let Some(snapshot) = supervisor.state(&runtime_id) {
+                                persist_engine_failure(&pool, &snapshot).await;
+                                affected.push(snapshot.profile_id);
+                            }
+                        }
+                    }
+                }
+                let payload = engine_event_payload(
+                    "failed",
+                    None,
+                    api_port,
+                    &affected,
+                    Some(ErrorCode::ProxyEngineCrashed.as_str()),
+                    Some("shared proxy engine rebuild window exhausted"),
+                );
+                publish_engine_event(&pool, &events, "proxy.engine.failed", &payload).await;
+            }
+        }
+    }
+}
+
+/// 写入引擎失败后的运行时行；`failed` 是终态，`stopping` 保留端口租约。
+async fn persist_engine_failure(pool: &Option<SqlitePool>, snapshot: &RuntimeSnapshot) {
+    let Some(pool) = pool else {
+        return;
+    };
+    if let Err(error) = persist_stopped(pool, &snapshot.profile_id, snapshot).await {
+        tracing::warn!(
+            profile_id = %snapshot.profile_id,
+            code = error.code.as_str(),
+            "cannot persist the runtime row after an engine failure"
+        );
+    }
+}
+
+/// `proxy.engine.failed`/`proxy.engine.rebuilt` 的契约 payload
+///（`docs/contracts/events.schema.json#/$defs/engineEvent`）。
+fn engine_event_payload(
+    state: &str,
+    pid: Option<u32>,
+    api_port: Option<u16>,
+    runtimes: &[String],
+    error_code: Option<&str>,
+    detail: Option<&str>,
+) -> Value {
+    let affected: Vec<&str> = runtimes
+        .iter()
+        .map(|runtime_id| {
+            runtime_id
+                .strip_prefix("rt-")
+                .unwrap_or(runtime_id.as_str())
+        })
+        .collect();
+    json!({
+        "state": state,
+        "pid": pid,
+        "api_port": api_port,
+        "affected_profile_ids": affected,
+        "error_code": error_code,
+        "detail": detail,
+    })
+}
+
+async fn publish_engine_event(
+    pool: &Option<SqlitePool>,
+    events: &crate::events::EventRuntime,
+    kind: &str,
+    payload: &Value,
+) {
+    let Some(pool) = pool else {
+        return;
+    };
+    if let Err(error) = crate::events::store::append(pool, events.limits(), kind, payload).await {
+        tracing::warn!(
+            kind,
+            error = ?error,
+            "cannot append the proxy engine event"
+        );
+    }
 }
 
 fn xray_binary(state: &AppState) -> PathBuf {
@@ -2838,5 +2985,36 @@ mod tests {
             "enforced",
             "a failed attempt must not rewrite the last successful verdict"
         );
+    }
+
+    /// `proxy.engine.*` 事件必须满足契约
+    ///（`docs/contracts/events.schema.json#/$defs/engineEvent`）：`state` 与
+    /// `pid` 必填、`pid` 可为 null，且不允许额外字段。
+    #[test]
+    fn engine_events_carry_the_contract_payload() {
+        let failed = engine_event_payload(
+            "failed",
+            None,
+            Some(1080),
+            &["rt-6b1c".to_owned()],
+            Some(ErrorCode::ProxyEngineCrashed.as_str()),
+            Some("shared proxy engine rebuild window exhausted"),
+        );
+        assert_eq!(
+            failed,
+            json!({
+                "state": "failed",
+                "pid": null,
+                "api_port": 1080,
+                "affected_profile_ids": ["6b1c"],
+                "error_code": "PROXY_ENGINE_CRASHED",
+                "detail": "shared proxy engine rebuild window exhausted",
+            })
+        );
+        let rebuilt = engine_event_payload("rebuilt", Some(4242), Some(1080), &[], None, None);
+        assert_eq!(rebuilt["state"], "rebuilt");
+        assert_eq!(rebuilt["pid"], 4242);
+        assert_eq!(rebuilt["affected_profile_ids"], json!([]));
+        assert_eq!(rebuilt["error_code"], Value::Null);
     }
 }

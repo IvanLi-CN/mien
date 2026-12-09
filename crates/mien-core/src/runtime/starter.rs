@@ -21,10 +21,7 @@ use crate::fingerprint::{
 use crate::proxy::gateway::proxy_server_arg;
 
 use super::sandbox::{self, SandboxAdmission, SandboxGate};
-use super::state::RuntimeState;
-use super::supervisor::{
-    RestartPolicy, RuntimeOptions, RuntimeSnapshot, RuntimeSupervisor, TransitionSource,
-};
+use super::supervisor::{RestartPolicy, RuntimeOptions, RuntimeSnapshot, RuntimeSupervisor};
 
 /// Proxy attachment returned by the shared engine for one runtime.
 #[derive(Clone, PartialEq, Eq)]
@@ -265,9 +262,9 @@ impl StartProfile<'_> {
     }
 
     /// Tear down a runtime whose shared engine rebuild failed (REQ-RUNTIME-019);
-    /// a direct runtime is untouched. Runs in three phases so the state machine
-    /// reaches `stopping` before the proxy resources are dropped and only writes
-    /// `failed` after the process group is confirmed gone.
+    /// a direct runtime is untouched. The three phases (`stopping`, release the
+    /// proxy binding, confirm the process group exit, then `failed`) live in
+    /// [`RuntimeSupervisor::engine_teardown`].
     ///
     /// # Errors
     /// The teardown could not confirm that the kernel exited.
@@ -276,63 +273,12 @@ impl StartProfile<'_> {
         supervisor: &RuntimeSupervisor,
         runtime_id: &str,
     ) -> Result<RuntimeSnapshot, CoreError> {
-        let record = supervisor.record(runtime_id).ok_or(CoreError::NotFound)?;
         let Some(engine) = self.proxy.filter(|_| self.profile.proxy_id.is_some()) else {
             return supervisor.stop(runtime_id).await;
         };
-        if matches!(
-            record.persistable_state(),
-            RuntimeState::Stopped | RuntimeState::Failed
-        ) {
-            return Ok(record.snapshot());
-        }
-        // The monitor sees the process exit this teardown causes. It must settle
-        // `failed`, not the `stopped` a user stop would produce (REQ-RUNTIME-019).
-        record.mark_engine_failure();
-        if record.persistable_state() == RuntimeState::Crashed {
-            // Repeated crashes still sit on this same runtime id.
-            record
-                .transition_check(
-                    RuntimeState::Starting,
-                    None,
-                    None,
-                    TransitionSource::ControlPlane,
-                )
-                .or_else(|_| {
-                    record.transition_check(
-                        RuntimeState::Stopping,
-                        None,
-                        None,
-                        TransitionSource::ControlPlane,
-                    )
-                })?;
-        }
-        if record.persistable_state() != RuntimeState::Stopping {
-            record.mark_stop_requested();
-            record.transition_check(
-                RuntimeState::Stopping,
-                None,
-                None,
-                TransitionSource::ControlPlane,
-            )?;
-        } else {
-            record.mark_stop_requested();
-        }
-        // Phase 1: mark `stopping` so a control-plane kill here re-reconciles
-        // the row instead of trusting a `running` claim.
-        record.persist_state(RuntimeState::Stopping);
-        // Phase 2: drop the proxy binding before the process group dies. A stop
-        // racing this teardown may have released it already, which is fine.
-        let _ = engine.detach(runtime_id);
-        record.stop_process(self.stop_timeout).await?;
-        record.transition_check(
-            RuntimeState::Failed,
-            Some(ErrorCode::ProxyEngineCrashed.as_str().to_owned()),
-            Some("shared proxy engine rebuild window exhausted".into()),
-            TransitionSource::ControlPlane,
-        )?;
-        record.release_permit();
-        Ok(record.snapshot())
+        supervisor
+            .engine_teardown(runtime_id, Some(engine), self.stop_timeout)
+            .await
     }
 
     /// Stop the runtime and release its proxy binding.
@@ -365,6 +311,7 @@ mod tests {
     use crate::fingerprint::capability::{NetworkCapabilities, NetworkDohMode, NetworkIpv6Mode};
     use crate::fingerprint::load_pinned_manifest;
     use crate::runtime::probe::{process_belongs_to, process_group_alive};
+    use crate::runtime::state::RuntimeState;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
