@@ -169,9 +169,9 @@
       "license": "Apache-2.0",
       "retrieved_at": "2026-11-25T00:00:00Z",
       "fetch_command": "none",
-      "size": 31272,
+      "size": 33841,
       "notes": "Authored WebRTC, IPv6 and DoH judgement scenarios with expected verdicts, plus the reconcile table.",
-      "tree_sha256": "97c99e9be3bb99eea01dae1ddf24f9fe13b9e63f164e890f42bffdb4af3409cd",
+      "tree_sha256": "5874b9e49a9fa67e08166d6f6b0430bab0b9cd9f456b3bdc2740efdb9690a60f",
       "fixtures": [
         {
           "path": "fixtures/network/README.md",
@@ -191,22 +191,22 @@
           "path": "fixtures/network/ipv6/README.md",
           "origin": "authored",
           "license": "Apache-2.0",
-          "content_sha256": "a56d489097cc8ac1d785c9f4a1a9e56442b821d651b3eabe735111980fe79f6b",
-          "size": 3302
+          "content_sha256": "45aff3b9b5052f0644a48a4e390af10f456e328b338bfd1eaaf30a21bf9bd8ae",
+          "size": 3876
         },
         {
           "path": "fixtures/network/ipv6/compose.yaml",
           "origin": "authored",
           "license": "Apache-2.0",
-          "content_sha256": "b36a8d36b391894e25b759a4479114e5b4256f14d4119f3f9b1f6986282ce5bd",
-          "size": 3356
+          "content_sha256": "449fec9ef1c1386fea9cd78fbc4b8cd42431990291310306582ffd944f52421c",
+          "size": 3523
         },
         {
           "path": "fixtures/network/ipv6/harness.Dockerfile",
           "origin": "authored",
           "license": "Apache-2.0",
-          "content_sha256": "7c93a1ad0d6e554d5c9e200c06369b8adcd0645fa4195c532bcc8e9c1aab442d",
-          "size": 1738
+          "content_sha256": "50189119f4dc1ee8960162afd3b58d98de7b9425f0757ffa95b2ad8ca2906296",
+          "size": 1883
         },
         {
           "path": "fixtures/network/ipv6/node/config.json",
@@ -254,8 +254,8 @@
           "path": "fixtures/network/ipv6/run.sh",
           "origin": "authored",
           "license": "Apache-2.0",
-          "content_sha256": "42f04c8eb6130ad419fbd7e96cfdedb37fe7d522630f41c27f3d58d904448023",
-          "size": 11801
+          "content_sha256": "4cc317102fd3ef5222d1a02f59f893d521621a522ecc94e7a18e687e0dafb5de",
+          "size": 13484
         }
       ]
     },
