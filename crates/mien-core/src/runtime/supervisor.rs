@@ -718,7 +718,12 @@ impl RuntimeRecord {
                             true
                         }
                         Ok(None) => false,
-                        Err(_) => return Err(spawn_failed("kernel process could not be created")),
+                        Err(_) => {
+                            return Err(CoreError::validation(
+                                ErrorCode::RuntimeStopFailed,
+                                "kernel process state could not be read while stopping",
+                            ));
+                        }
                     },
                     None => true,
                 }
@@ -746,7 +751,10 @@ impl RuntimeRecord {
                     tokio::time::sleep(MONITOR_INTERVAL).await;
                 }
                 if pgid.is_some_and(process_group_alive) {
-                    return Err(spawn_failed("kernel process could not be created"));
+                    return Err(CoreError::validation(
+                        ErrorCode::RuntimeStopFailed,
+                        "kernel process group survived SIGKILL",
+                    ));
                 }
                 break;
             }
@@ -1736,12 +1744,15 @@ mod tests {
         let record = record_with_retained_process(dir.path(), events.clone());
 
         let error = settle_stop(&record, RuntimeState::Stopping, || async {
-            Err::<(), CoreError>(spawn_failed("kernel process could not be created"))
+            Err::<(), CoreError>(CoreError::validation(
+                ErrorCode::RuntimeStopFailed,
+                "kernel process group survived SIGKILL",
+            ))
         })
         .await
         .expect_err("a failing teardown must propagate");
 
-        assert_eq!(error.code(), ErrorCode::RuntimeSpawnFailed);
+        assert_eq!(error.code(), ErrorCode::RuntimeStopFailed);
         assert_eq!(record.persistable_state(), RuntimeState::Stopping);
         let snapshot = record.snapshot();
         assert_eq!(snapshot.pid, Some(4242), "resources must stay attributable");

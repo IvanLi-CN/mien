@@ -288,6 +288,7 @@ fn retryable(code: ErrorCode) -> bool {
             | ErrorCode::ProfilePurgeFailed
             | ErrorCode::ProfileImportCleanupFailed
             | ErrorCode::RuntimeCdpTimeout
+            | ErrorCode::RuntimeStopFailed
             | ErrorCode::ProxyEngineNotReady
             | ErrorCode::ProxyEngineApiUnavailable
             | ErrorCode::ProxyEngineCrashed
@@ -322,6 +323,7 @@ fn core_message(code: ErrorCode) -> &'static str {
         ErrorCode::SandboxUnavailable => "The browser sandbox could not be confirmed.",
         ErrorCode::RuntimeSpawnFailed => "The kernel process could not be started.",
         ErrorCode::RuntimeCdpTimeout => "The kernel did not expose CDP in time.",
+        ErrorCode::RuntimeStopFailed => "The kernel process group did not stop in time.",
         ErrorCode::DirectEgressDisabled => "Direct egress is disabled on this server.",
         ErrorCode::ValidationFailed => "The request is not valid.",
         _ => "The server could not complete the request.",
