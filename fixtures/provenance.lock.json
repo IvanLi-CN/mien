@@ -169,16 +169,16 @@
       "license": "Apache-2.0",
       "retrieved_at": "2026-11-25T00:00:00Z",
       "fetch_command": "none",
-      "size": 5484,
+      "size": 31272,
       "notes": "Authored WebRTC, IPv6 and DoH judgement scenarios with expected verdicts, plus the reconcile table.",
-      "tree_sha256": "eb699c37ac548e854567eed153faac5a719106b72d261da86ef9bde1c21151b0",
+      "tree_sha256": "97c99e9be3bb99eea01dae1ddf24f9fe13b9e63f164e890f42bffdb4af3409cd",
       "fixtures": [
         {
           "path": "fixtures/network/README.md",
           "origin": "authored",
           "license": "Apache-2.0",
-          "content_sha256": "7a85805e6ae723812bd7cbe6b34c815701b08564cca3f7a94bad1a00ec7b073f",
-          "size": 978
+          "content_sha256": "ab638a5869d93022f55bda45b39682203ef4c1b4cbe6a52e365a4524b88e3a36",
+          "size": 1368
         },
         {
           "path": "fixtures/network/canary-scenarios.json",
@@ -186,6 +186,76 @@
           "license": "Apache-2.0",
           "content_sha256": "4f36d5445f3fdce94c1f56ba1499829d69512784917f46baab54ec33549aecf9",
           "size": 4506
+        },
+        {
+          "path": "fixtures/network/ipv6/README.md",
+          "origin": "authored",
+          "license": "Apache-2.0",
+          "content_sha256": "a56d489097cc8ac1d785c9f4a1a9e56442b821d651b3eabe735111980fe79f6b",
+          "size": 3302
+        },
+        {
+          "path": "fixtures/network/ipv6/compose.yaml",
+          "origin": "authored",
+          "license": "Apache-2.0",
+          "content_sha256": "b36a8d36b391894e25b759a4479114e5b4256f14d4119f3f9b1f6986282ce5bd",
+          "size": 3356
+        },
+        {
+          "path": "fixtures/network/ipv6/harness.Dockerfile",
+          "origin": "authored",
+          "license": "Apache-2.0",
+          "content_sha256": "7c93a1ad0d6e554d5c9e200c06369b8adcd0645fa4195c532bcc8e9c1aab442d",
+          "size": 1738
+        },
+        {
+          "path": "fixtures/network/ipv6/node/config.json",
+          "origin": "authored",
+          "license": "Apache-2.0",
+          "content_sha256": "9f67c24c6f96e080a9fbb29e2235043ba9371c2ff73039af3ade84245fbdaf1b",
+          "size": 778
+        },
+        {
+          "path": "fixtures/network/ipv6/origin/Dockerfile",
+          "origin": "authored",
+          "license": "Apache-2.0",
+          "content_sha256": "0b03fa797aa8b37e8a2ad6b5f90778230925ca287bbd4dbe3687ccd0f8b24d1a",
+          "size": 569
+        },
+        {
+          "path": "fixtures/network/ipv6/origin/app.js",
+          "origin": "authored",
+          "license": "Apache-2.0",
+          "content_sha256": "3caed058cdc7b4b84ba2d8b4950fa08b7fecd942c54fa58a162d4604d887fed8",
+          "size": 39
+        },
+        {
+          "path": "fixtures/network/ipv6/origin/page.html",
+          "origin": "authored",
+          "license": "Apache-2.0",
+          "content_sha256": "e0814a026e5f6255b052b14f73f5f990371dd51398cc3e4bce014beb2d0d66ef",
+          "size": 262
+        },
+        {
+          "path": "fixtures/network/ipv6/origin/server.py",
+          "origin": "authored",
+          "license": "Apache-2.0",
+          "content_sha256": "5231282d8de7b20cfd8db0fd5dcb838f4e2e81a6aa4b1c8954cefeb8e5b29363",
+          "size": 3518
+        },
+        {
+          "path": "fixtures/network/ipv6/origin/style.css",
+          "origin": "authored",
+          "license": "Apache-2.0",
+          "content_sha256": "41f0f29853724da2fd13e4ee30c517072e706b5a1fbed8c220f511f33a2281ea",
+          "size": 35
+        },
+        {
+          "path": "fixtures/network/ipv6/run.sh",
+          "origin": "authored",
+          "license": "Apache-2.0",
+          "content_sha256": "42f04c8eb6130ad419fbd7e96cfdedb37fe7d522630f41c27f3d58d904448023",
+          "size": 11801
         }
       ]
     },
