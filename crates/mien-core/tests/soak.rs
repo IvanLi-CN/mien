@@ -264,10 +264,22 @@ async fn continuous_browsing_for_thirty_minutes_does_not_crash() {
     let sha = sha256(&binary);
     let supervisor = RuntimeSupervisor::new(&root);
 
-    let started = supervisor
+    // 产品在不能确认命名空间沙箱时 fail closed，这是设计。把它报成 BLOCKED 并返回，
+    // 而不是让宿主限制伪装成产品缺陷；其余启动错误仍然 panic。
+    let started = match supervisor
         .start(options(&binary, &root, "soak", &sha))
         .await
-        .expect("soak start");
+    {
+        Ok(started) => started,
+        Err(error) if error.code_str() == "SANDBOX_UNAVAILABLE" => {
+            println!("BLOCKED sandbox-probe=unavailable");
+            println!(
+                "BLOCKED detail=the product cannot confirm the browser namespace on this host"
+            );
+            return;
+        }
+        Err(error) => panic!("soak start: {error}"),
+    };
     let port = started.cdp_port.expect("soak CDP port");
     let mut cdp = Cdp::attach(port).await.expect("attach CDP");
 
