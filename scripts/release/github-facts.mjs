@@ -26,7 +26,7 @@ export function buildMainRecord({
   const pr = selectMergedPr(pulls ?? []);
   const required = pr === null ? null : selectJob(ciPrJobs ?? [], "required");
   const verify =
-    ciMainRun === null || ciMainRun === undefined ? null : selectJob(ciMainJobs ?? [], "verify");
+    ciMainRun === null || ciMainRun === undefined ? null : selectVerifyJob(ciMainJobs ?? []);
   return {
     dispatch_ref: dispatchRef,
     head_sha: headSha,
@@ -91,6 +91,22 @@ export function selectCiPrRun(runs, sha) {
 /** A named job from `GET /repos/{owner}/{repo}/actions/runs/{id}/jobs`. */
 export function selectJob(jobs, name) {
   return jobs.find((job) => job?.name === name) ?? null;
+}
+
+/**
+ * The `verify` gate is a reusable workflow, so a real run lists `verify / lint`,
+ * `verify / rust`, ... and no job named exactly `verify`. Treat the gate as green
+ * only when every member is green; report the first member that is not.
+ */
+export function selectVerifyJob(jobs) {
+  const exact = selectJob(jobs, "verify");
+  if (exact) return exact;
+  const members = jobs.filter(
+    (job) => typeof job?.name === "string" && job.name.startsWith("verify /"),
+  );
+  if (members.length === 0) return null;
+  const failing = members.find((job) => job.conclusion !== "success");
+  return { name: "verify", conclusion: failing ? failing.conclusion : "success" };
 }
 
 // ---------------------------------------------------------------------------
