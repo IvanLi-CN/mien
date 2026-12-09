@@ -62,6 +62,10 @@ jobs:
           ref: main
           fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Install frontend dependencies
+        # `release-workflow.test.mjs` parses the workflow with the `yaml` package;
+        # without this the whole file fails to load and reads as a policy regression.
+        run: bun install --frozen-lockfile
       - name: Policy self-test
         # The workflow refuses to resolve a target if its own rules regress.
         run: bun run test:release-policy && bun run test:release-policy-plumbing && bun run test:release-workflow
