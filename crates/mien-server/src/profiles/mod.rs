@@ -802,7 +802,13 @@ pub async fn create(state: &AppState, input: ProfileInput) -> Result<view::Profi
         .get(&profile.id)
         .await
         .map_err(ApiError::from_core)?;
-    view::profile_view(pool, profile, None, manifest.limitations.clone()).await
+    view::profile_view(
+        pool,
+        profile,
+        None,
+        deployment_limitations(&manifest.limitations, shared_display()),
+    )
+    .await
 }
 
 /// 读取单个档案。
@@ -816,7 +822,7 @@ pub async fn get(state: &AppState, id: &str) -> Result<view::ProfileView, ApiErr
         pool_for(state)?,
         profile,
         live,
-        manifest()?.limitations.clone(),
+        deployment_limitations(&manifest()?.limitations, shared_display()),
     )
     .await
 }
@@ -838,7 +844,7 @@ pub async fn list(state: &AppState, query: ListQuery) -> Result<view::ProfilePag
     } else {
         None
     };
-    let limitations = manifest()?.limitations.clone();
+    let limitations = deployment_limitations(&manifest()?.limitations, shared_display());
     // 整页只取一次：逐条 `get` + `profile_view` 会让 50 行的首屏发 250 次查询。
     let ids: Vec<ProfileId> = rows
         .into_iter()
@@ -1036,7 +1042,13 @@ pub async fn update(
         .await
         .map_err(ApiError::from_core)?;
     let live = state.supervisor().state(&view::runtime_id(&profile.id));
-    let view = view::profile_view(pool, profile, live, manifest()?.limitations.clone()).await?;
+    let view = view::profile_view(
+        pool,
+        profile,
+        live,
+        deployment_limitations(&manifest()?.limitations, shared_display()),
+    )
+    .await?;
     Ok((view, downgrade))
 }
 
@@ -1426,15 +1438,22 @@ pub async fn start(state: &AppState, id: &str) -> Result<view::RuntimeView, ApiE
             });
             persist_started(pool, &profile, &started.snapshot, bindings.as_ref()).await?;
             // 成功启动必然进入 `running`：同一事务把本次 isolation 复制为历史结论。
+            // 本次启动的披露（降低保证、跨系统、IPv6 不失败关闭）必须随响应返回，
+            // 否则客户端看不到 `REQ-FP-008`/`REQ-FP-017` 要求说明的限制。
+            let mut limitations = started.disclosures.clone();
+            limitations.extend(deployment_limitations(
+                &manifest.limitations,
+                shared_display(),
+            ));
             match view::runtime_row(pool, &profile.id.0).await? {
                 Some(row) => Ok(view::RuntimeView::from_row(
                     &row,
                     direct,
-                    manifest.limitations.clone(),
+                    limitations.clone(),
                 )),
                 None => Ok(view::RuntimeView::from_snapshot(
                     &started.snapshot,
-                    manifest.limitations.clone(),
+                    limitations,
                 )),
             }
         }
@@ -1504,9 +1523,12 @@ pub async fn stop(
                 Some(row) => view::RuntimeView::from_row(
                     &row,
                     profile.proxy_id.is_none(),
-                    manifest()?.limitations.clone(),
+                    deployment_limitations(&manifest()?.limitations, shared_display()),
                 ),
-                None => view::RuntimeView::from_snapshot(snapshot, manifest()?.limitations.clone()),
+                None => view::RuntimeView::from_snapshot(
+                    snapshot,
+                    deployment_limitations(&manifest()?.limitations, shared_display()),
+                ),
             }
         }
         None => {
@@ -1515,7 +1537,7 @@ pub async fn stop(
                 Some(row) => view::RuntimeView::from_row(
                     &row,
                     profile.proxy_id.is_none(),
-                    manifest()?.limitations.clone(),
+                    deployment_limitations(&manifest()?.limitations, shared_display()),
                 ),
                 None => view::RuntimeView::never_started(&profile),
             }
@@ -1621,6 +1643,27 @@ async fn audit_forced_stop(
 ///
 /// # Errors
 /// 档案不存在或存储错误。
+/// 部署级限制：共享 X11 显示（部署设置了 `DISPLAY` 时）与清单声明的已知问题。
+///
+/// 共享显示是部署配置而不是运行时属性：同一容器里的每个档案都画在同一块屏幕上，
+/// 因此不作为运行时字段返回，改由 `limitations` 说明（`REQ-RUNTIME-007`）。
+/// 部署是否提供共享 X11 显示。容器 entrypoint 会导出 `DISPLAY`；桌面宿主通常没有。
+fn shared_display() -> bool {
+    std::env::var_os("DISPLAY").is_some()
+}
+
+fn deployment_limitations(manifest_limitations: &[String], shared_display: bool) -> Vec<String> {
+    let mut limitations = Vec::new();
+    if shared_display {
+        limitations.push(
+            "This profile runs on the shared X11 display the deployment configured; every other profile in the same container draws on the same screen, so windows are not isolated."
+                .to_owned(),
+        );
+    }
+    limitations.extend(manifest_limitations.iter().cloned());
+    limitations
+}
+
 pub async fn runtime(state: &AppState, id: &str) -> Result<view::RuntimeView, ApiError> {
     let pool = pool_for(state)?;
     let profile = load_profile(state, id).await?;
@@ -1628,14 +1671,14 @@ pub async fn runtime(state: &AppState, id: &str) -> Result<view::RuntimeView, Ap
     if let Some(snapshot) = state.supervisor().state(&runtime_id) {
         return Ok(view::RuntimeView::from_snapshot(
             &snapshot,
-            manifest()?.limitations.clone(),
+            deployment_limitations(&manifest()?.limitations, shared_display()),
         ));
     }
     match view::runtime_row(pool, &profile.id.0).await? {
         Some(row) => Ok(view::RuntimeView::from_row(
             &row,
             profile.proxy_id.is_none(),
-            manifest()?.limitations.clone(),
+            deployment_limitations(&manifest()?.limitations, shared_display()),
         )),
         None => Ok(view::RuntimeView::never_started(&profile)),
     }
@@ -2660,5 +2703,19 @@ mod tests {
         assert_eq!(spec.seed, 424242);
         assert_eq!(spec.languages, ["en-US"]);
         assert_eq!(spec.timezone, "America/Los_Angeles");
+    }
+
+    #[test]
+    fn a_shared_display_is_disclosed_and_a_desktop_is_not() {
+        let manifest = vec!["known issue".to_owned()];
+        let shared = deployment_limitations(&manifest, true);
+        assert!(
+            shared
+                .iter()
+                .any(|line| line.contains("shared X11 display")),
+            "{shared:?}"
+        );
+        assert!(shared.contains(&"known issue".to_owned()));
+        assert_eq!(deployment_limitations(&manifest, false), manifest);
     }
 }
