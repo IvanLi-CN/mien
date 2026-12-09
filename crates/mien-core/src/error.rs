@@ -92,6 +92,7 @@ error_codes! {
     ProxyConnectionFailed => "PROXY_CONNECTION_FAILED",
     ProxyDnsFailed => "PROXY_DNS_FAILED",
     RuntimeSpawnFailed => "RUNTIME_SPAWN_FAILED",
+    RuntimeStopFailed => "RUNTIME_STOP_FAILED",
     RuntimeCdpTimeout => "RUNTIME_CDP_TIMEOUT",
     SandboxUnavailable => "SANDBOX_UNAVAILABLE",
     DirectEgressDisabled => "DIRECT_EGRESS_DISABLED",

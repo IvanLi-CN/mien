@@ -119,6 +119,7 @@ restore 前必须确认 `<data-root>/trash/<profile-id>` 仍是目录；目录�
 | --- | --- | --- | --- |
 | `RUNTIME_SPAWN_FAILED` | 500 | 否 | 内核进程无法创建 |
 | `RUNTIME_CDP_TIMEOUT` | 500 | 是 | CDP 在超时内未就绪 |
+| `RUNTIME_STOP_FAILED` | 500 | 是 | 停止宽限期与强杀宽限期结束后，内核进程组仍未退出；记录保持 `stopping` |
 | `SANDBOX_UNAVAILABLE` | 500 | 否 | 任何宿主无法确认 Chromium 沙箱，或服务端无沙箱模式未通过包含性探针 |
 | `DIRECT_EGRESS_DISABLED` | 403 | 否 | 服务端未设置 `MIEN_ALLOW_DIRECT_EGRESS=1`，拒绝启动直连档案 |
 | `DISPLAY_UNAVAILABLE` | 503 | 是 | 有头模式所需 Xvfb/宿主显示不可用 |

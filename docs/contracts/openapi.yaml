@@ -1501,6 +1501,7 @@ components:
         PROXY_DNS_FAILED: {http: 200, retryable: true}
         RUNTIME_SPAWN_FAILED: {http: 500, retryable: false}
         RUNTIME_CDP_TIMEOUT: {http: 500, retryable: true}
+        RUNTIME_STOP_FAILED: {http: 500, retryable: true}
         SANDBOX_UNAVAILABLE: {http: 500, retryable: false}
         DIRECT_EGRESS_DISABLED: {http: 403, retryable: false}
         DISPLAY_UNAVAILABLE: {http: 503, retryable: true}
@@ -2735,6 +2736,7 @@ components:
       - PROXY_DNS_FAILED
       - RUNTIME_SPAWN_FAILED
       - RUNTIME_CDP_TIMEOUT
+      - RUNTIME_STOP_FAILED
       - SANDBOX_UNAVAILABLE
       - DIRECT_EGRESS_DISABLED
       - DISPLAY_UNAVAILABLE
