@@ -827,6 +827,41 @@ async fn a_cancelled_start_settles_through_stopping_to_stopped() {
 }
 
 // VER-RUNTIME-002
+/// pre-resource 启动失败：内核未创建、也没有代理绑定，直接 `starting -> failed`。
+///
+/// 摘要不匹配在 spawn 之前就被拒绝：没有子进程可拆，状态机不得先写 `stopping`。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pre_resource_start_failure_settles_straight_to_failed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+    let binary = script(&root, "kernel.sh", "#!/bin/sh\nexit 0\n");
+    let mut options = script_options(&binary, &root, "rt-pre");
+    // 摘要不匹配：`verify_kernel` 在 spawn 之前拒绝，因此没有任何资源。
+    options.binary_sha256 = "0".repeat(64);
+    let supervisor = RuntimeSupervisor::new(&root);
+
+    let error = supervisor
+        .start(options)
+        .await
+        .expect_err("a mismatched kernel digest must fail closed");
+    assert_eq!(error.code_str(), "KERNEL_CHECKSUM_MISMATCH");
+
+    let row = supervisor.state("rt-pre").expect("runtime row");
+    assert_eq!(row.state, RuntimeState::Failed);
+    assert_eq!(row.error_code.as_deref(), Some("KERNEL_CHECKSUM_MISMATCH"));
+    let kinds = event_kinds(&supervisor, "rt-pre");
+    assert_eq!(
+        kinds,
+        ["runtime.starting", "runtime.failed"],
+        "a pre-resource failure must not pass through stopping"
+    );
+    assert_replayable(&kinds);
+    assert_terminal_clean(&supervisor, &root.join("rt-pre"), "rt-pre", None).await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// VER-RUNTIME-002
 /// post-resource 启动失败：内核已拉起但从未就绪（CDP 超时）。
 ///
 /// 先经 `stopping` 拆掉进程组，确认无残留后才写 `failed`。
@@ -881,6 +916,49 @@ async fn a_post_resource_start_failure_tears_down_through_stopping_to_failed() {
     );
     assert_replayable(&kinds);
     assert_terminal_clean(&supervisor, &root.join("rt-post"), "rt-post", None).await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// VER-RUNTIME-002
+/// 就绪前退出：内核已拉起但自己退出，先 `stopping` 收尾再写 `crashed`。
+///
+/// 自动化启动停在等 CDP 时内核退出：它不是启动失败，而是崩溃；退出码必须
+/// 与 `crashed` 一起记录。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_readiness_exit_settles_through_stopping_to_crashed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+    let binary = script(&root, "exits.sh", "#!/bin/sh\nexit 7\n");
+    let mut options = script_options(&binary, &root, "rt-readiness");
+    // 自动化开启：启动停在等 `DevToolsActivePort`，就绪前退出才有确定窗口。
+    options.automation_api = true;
+    let supervisor = RuntimeSupervisor::new(&root);
+
+    let error = supervisor
+        .start(options)
+        .await
+        .expect_err("a kernel that exits before readiness never reaches running");
+    assert_eq!(error.code_str(), "RUNTIME_CDP_TIMEOUT");
+
+    let row = supervisor.state("rt-readiness").expect("runtime row");
+    assert_eq!(row.state, RuntimeState::Crashed);
+    assert_eq!(row.exit_code, Some(7), "the exit code must be recorded");
+    assert_eq!(row.error_code.as_deref(), Some("RUNTIME_CDP_TIMEOUT"));
+    let kinds = event_kinds(&supervisor, "rt-readiness");
+    assert_eq!(
+        kinds,
+        ["runtime.starting", "runtime.stopping", "runtime.crashed"],
+        "a readiness exit is a crash, not a launch failure"
+    );
+    assert_replayable(&kinds);
+    assert_terminal_clean(
+        &supervisor,
+        &root.join("rt-readiness"),
+        "rt-readiness",
+        None,
+    )
+    .await;
     let _ = std::fs::remove_dir_all(root);
 }
 

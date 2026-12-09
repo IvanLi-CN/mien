@@ -155,6 +155,44 @@ fn spawn_failed(message: &str) -> CoreError {
     CoreError::validation(ErrorCode::RuntimeSpawnFailed, message)
 }
 
+/// Why a launch stopped before readiness, and what it left behind.
+///
+/// The caller must not guess the terminal state (SPEC REQ-RUNTIME-002): a
+/// refusal with no kernel and no proxy binding goes straight to `failed`, a
+/// spawned kernel is torn down through `stopping` first, and a kernel that
+/// exited on its own before readiness settles `crashed`.
+struct StartFailure {
+    error: CoreError,
+    /// A kernel process was created; teardown must run before the terminal state.
+    kernel_spawned: bool,
+    /// The kernel exited on its own before readiness: `crashed`, not `failed`.
+    kernel_exited: bool,
+}
+
+impl StartFailure {
+    fn pre_resource(error: CoreError) -> Self {
+        Self {
+            error,
+            kernel_spawned: false,
+            kernel_exited: false,
+        }
+    }
+
+    fn after_spawn(error: CoreError, kernel_exited: bool) -> Self {
+        Self {
+            error,
+            kernel_spawned: true,
+            kernel_exited,
+        }
+    }
+}
+
+impl From<CoreError> for StartFailure {
+    fn from(error: CoreError) -> Self {
+        Self::pre_resource(error)
+    }
+}
+
 /// 崩溃重启策略。默认关闭（SPEC REQ-RUNTIME-010：默认不自动重启）；启用时严格按
 /// `1s,2s,4s` 三次上限，耗尽后进入 `failed`，不会无限重启。
 #[derive(Debug, Clone)]
@@ -592,6 +630,17 @@ impl RuntimeRecord {
         self.state.lock().expect("runtime state lock").exit_code == Some(0)
     }
 
+    /// Whether the kernel already exited, without losing the status.
+    ///
+    /// `try_wait` caches the exit status in the handle, so the teardown that
+    /// follows can still record the exit code.
+    fn kernel_exited(&self) -> bool {
+        let mut child = self.child.lock().expect("child lock");
+        child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
+    }
+
     pub(crate) fn mark_stop_requested(&self) {
         *self.stop_requested.lock().expect("stop lock") = true;
     }
@@ -698,7 +747,9 @@ impl RuntimeRecord {
             &self.options.sandbox,
             &self.options.runtime_id,
         )?;
-        self.start_inner(&admission).await
+        self.start_inner(&admission)
+            .await
+            .map_err(|failure| failure.error)
     }
 
     pub(crate) async fn stop_process(&self, timeout: Duration) -> Result<StopOutcome, CoreError> {
@@ -770,20 +821,20 @@ impl RuntimeRecord {
     /// The verdict is an argument, not a re-derivation: SPEC REQ-RUNTIME-014
     /// requires it before any proxy resource exists, and the proxy inbound port
     /// is part of the kernel's argv. `unknown` never reaches this point.
-    async fn start_inner(&self, admission: &SandboxAdmission) -> Result<(), CoreError> {
+    async fn start_inner(&self, admission: &SandboxAdmission) -> Result<(), StartFailure> {
         let options = &self.options;
         if !options.direct && !options.proxy_ready {
-            return Err(CoreError::validation(
+            return Err(StartFailure::pre_resource(CoreError::validation(
                 ErrorCode::ProxyEngineNotReady,
                 "shared proxy engine is not ready",
-            ));
+            )));
         }
         let isolation = admission.isolation();
         if matches!(isolation, Isolation::Unknown) {
-            return Err(CoreError::validation(
+            return Err(StartFailure::pre_resource(CoreError::validation(
                 ErrorCode::SandboxUnavailable,
                 "the runtime has no sandbox verdict",
-            ));
+            )));
         }
         probe::verify_kernel(&options.binary, &options.binary_sha256)?;
         std::fs::create_dir_all(options.data_dir.join("chrome"))
@@ -838,14 +889,23 @@ impl RuntimeRecord {
         }
 
         if options.automation_api {
-            let port =
-                probe::wait_for_cdp(&options.data_dir.join("chrome"), Duration::from_secs(10))
-                    .await?;
-            self.set_cdp_port(port);
+            match probe::wait_for_cdp(&options.data_dir.join("chrome"), Duration::from_secs(10))
+                .await
+            {
+                Ok(port) => self.set_cdp_port(port),
+                // A kernel that died while we waited for CDP never reached
+                // readiness: that is a crash, not a launch failure.
+                Err(error) => {
+                    return Err(StartFailure::after_spawn(error, self.kernel_exited()));
+                }
+            }
         } else {
             tokio::time::sleep(START_GRACE).await;
             if !process_alive(pid) {
-                return Err(spawn_failed("kernel process could not be created"));
+                return Err(StartFailure::after_spawn(
+                    spawn_failed("kernel process could not be created"),
+                    self.kernel_exited(),
+                ));
             }
         }
         // PRD-FR-023 / REQ-FP-017: the start probe must see the network-control
@@ -856,7 +916,7 @@ impl RuntimeRecord {
             require_network_probe(probe::probe_network_controls(pid, &options.launch_args))
         {
             let _ = self.stop_process(Duration::from_secs(2)).await;
-            return Err(error);
+            return Err(StartFailure::after_spawn(error, false));
         }
         #[cfg(target_os = "linux")]
         {
@@ -868,7 +928,7 @@ impl RuntimeRecord {
                     Ok(isolation) => self.set_isolation(isolation),
                     Err(error) => {
                         let _ = self.stop_process(Duration::from_secs(2)).await;
-                        return Err(error);
+                        return Err(StartFailure::after_spawn(error, false));
                     }
                 }
             }
@@ -1034,20 +1094,37 @@ impl RuntimeSupervisor {
                 spawn_monitor_record(record.clone());
                 Ok(record.snapshot())
             }
-            Err(start_error) => {
-                let _ = record.transition(
-                    RuntimeState::Stopping,
-                    Some(start_error.code_str().to_owned()),
-                    None,
-                );
-                let _ = record.stop_process(record.options.stop_timeout).await;
-                let _ = record.transition(
-                    RuntimeState::Failed,
-                    Some(start_error.code_str().to_owned()),
-                    Some(start_error.to_string()),
-                );
-                record.release_permit();
-                Err(start_error)
+            Err(failure) => {
+                // A concurrent stop already owns the terminal state: the late
+                // start result must not overwrite `stopped` with a failure.
+                if record.persistable_state() == RuntimeState::Starting {
+                    let error_code = failure.error.code_str().to_owned();
+                    let detail = failure.error.to_string();
+                    // Pre-resource: no kernel process and no proxy binding, so
+                    // there is nothing to tear down and `failed` is written
+                    // directly. A resource means `stopping` first; a kernel that
+                    // exited on its own before readiness is a crash, not a
+                    // launch failure (SPEC REQ-RUNTIME-002).
+                    if !failure.kernel_spawned && record.options.proxy_port.is_none() {
+                        let _ =
+                            record.transition(RuntimeState::Failed, Some(error_code), Some(detail));
+                    } else {
+                        let _ = record.transition(
+                            RuntimeState::Stopping,
+                            Some(error_code.clone()),
+                            None,
+                        );
+                        let _ = record.stop_process(record.options.stop_timeout).await;
+                        let target = if failure.kernel_exited {
+                            RuntimeState::Crashed
+                        } else {
+                            RuntimeState::Failed
+                        };
+                        let _ = record.transition(target, Some(error_code), Some(detail));
+                    }
+                    record.release_permit();
+                }
+                Err(failure.error)
             }
         }
     }

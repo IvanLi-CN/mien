@@ -1460,7 +1460,11 @@ pub async fn start(state: &AppState, id: &str) -> Result<view::RuntimeView, ApiE
             }
         }
         Err(error) => {
-            let _ = persist_failed(pool, &profile, error.code_str()).await;
+            // 监督器的终态是唯一事实来源：就绪前退出落 `crashed`，取消落
+            // `stopped`，其余落 `failed`。
+            let terminal = state.supervisor().state(&runtime_id);
+            let _ =
+                persist_start_failure(pool, &profile, error.code_str(), terminal.as_ref()).await;
             if let Some(engine) = engine {
                 // 失败启动不得留下代理绑定。
                 let _ = engine.detach(&runtime_id);
@@ -1986,28 +1990,46 @@ async fn persist_started(
     Ok(())
 }
 
-async fn persist_failed(
+/// 写入一次未进入 `running` 的启动结果。
+///
+/// 行必须与监督器写下的终态一致：就绪前内核自己退出是 `crashed`，并发取消是
+/// `stopped`，其余是 `failed`。失败尝试不得覆盖 `last_known_isolation`；新行
+/// 默认 `unknown`。终态行不保留 `pid`/`pgid`，也不保留 `proxy_*` 引用。
+async fn persist_start_failure(
     pool: &SqlitePool,
     profile: &Profile,
     error_code: &str,
+    snapshot: Option<&RuntimeSnapshot>,
 ) -> Result<(), ApiError> {
+    let (state, exit_code) = match snapshot {
+        // 监督器仍在启动/运行/停止：并发取消或更新的启动拥有该行，迟到的
+        // 启动结果不得覆盖它。
+        Some(snapshot) if !snapshot.state.is_terminal() => return Ok(()),
+        Some(snapshot) if snapshot.state.is_terminal() => {
+            (snapshot.state, snapshot.exit_code.map(i64::from))
+        }
+        _ => (RuntimeState::Failed, None),
+    };
     let mut transaction = pool
         .begin()
         .await
         .map_err(|error| ApiError::storage(&error))?;
-    // 失败行是终态：先按非终态引用递减并清空绑定，再写 `failed`。
+    // 失败行是终态：先按非终态引用递减并清空绑定，再写终态。
     runtime_store::release_proxy_bindings_in(&mut transaction, &profile.id.0).await?;
     // 失败尝试不得覆盖 `last_known_isolation`；新行默认 `unknown`。
     sqlx::query(
-        "INSERT INTO runtimes (id, profile_id, state, mode, isolation, last_known_isolation, last_error, updated_at) \
-         VALUES (?1, ?2, 'failed', ?3, 'unknown', 'unknown', ?4, ?5) \
+        "INSERT INTO runtimes (id, profile_id, state, mode, isolation, last_known_isolation, exit_code, last_error, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, 'unknown', 'unknown', ?5, ?6, ?7) \
          ON CONFLICT(profile_id) DO UPDATE SET \
-           state='failed', mode=excluded.mode, isolation='unknown', \
+           state=excluded.state, mode=excluded.mode, isolation='unknown', \
+           pid=NULL, pgid=NULL, exit_code=excluded.exit_code, \
            last_error=excluded.last_error, updated_at=excluded.updated_at",
     )
     .bind(view::runtime_id(&profile.id))
     .bind(&profile.id.0)
+    .bind(runtime_state_str(state))
     .bind(profile.mode.as_str())
+    .bind(exit_code)
     .bind(error_code)
     .bind(mien_server_timestamp())
     .execute(&mut *transaction)
@@ -2719,5 +2741,102 @@ mod tests {
         );
         assert!(shared.contains(&"known issue".to_owned()));
         assert_eq!(deployment_limitations(&manifest, false), manifest);
+    }
+
+    // VER-RUNTIME-002
+    /// 就绪前退出必须落库为 `crashed`：行与监督器终态一致，退出码被记录，
+    /// 终态行不保留 `pid`/`pgid`，失败尝试也不得改写 `last_known_isolation`。
+    #[test]
+    fn a_readiness_exit_is_persisted_as_crashed() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let pool = mien_core::storage::open_and_migrate(&directory.path().join("mien.db"))
+            .expect("migrate");
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+            .block_on(persist_crashed_and_assert(&pool));
+    }
+
+    /// The async half of [`a_readiness_exit_is_persisted_as_crashed`].
+    async fn persist_crashed_and_assert(pool: &SqlitePool) {
+        let profile = Profile {
+            id: ProfileId::new(),
+            name: "readiness-exit".into(),
+            status: ProfileStatus::Active,
+            fingerprint: FingerprintSpec::fresh(Platform::Macos).expect("spec"),
+            start_url: None,
+            notes: None,
+            kernel_version: "148".into(),
+            mode: ProfileMode::Headful,
+            automation_api: true,
+            proxy_id: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            archived_at: None,
+            deleted_at: None,
+            deletion_error: None,
+        };
+        sqlx::query(
+            "INSERT INTO profiles (id,name,fingerprint_json,fingerprint_schema,kernel_version,mode,status,automation_api,created_at,updated_at) \
+             VALUES (?1,'readiness-exit','{}',1,'148','headful','active',1,'2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')",
+        )
+        .bind(&profile.id.0)
+        .execute(pool)
+        .await
+        .expect("profile row");
+        // 上一次尝试留下的非终态行带进程字段：终态写入必须清掉它们。
+        sqlx::query(
+            "INSERT INTO runtimes (id,profile_id,state,mode,isolation,last_known_isolation,pid,pgid,updated_at) \
+             VALUES (?1,?2,'running','headful','enforced','enforced',4242,4242,'2026-01-01T00:00:00.000Z')",
+        )
+        .bind(format!("rt-{}", profile.id.0))
+        .bind(&profile.id.0)
+        .execute(pool)
+        .await
+        .expect("runtime row");
+        let snapshot = RuntimeSnapshot {
+            runtime_id: format!("rt-{}", profile.id.0),
+            profile_id: profile.id.0.clone(),
+            state: RuntimeState::Crashed,
+            mode: ProfileMode::Headful,
+            isolation: mien_core::runtime::Isolation::Enforced,
+            direct: true,
+            reduced_assurance: true,
+            ua_scope: None,
+            pid: None,
+            pgid: None,
+            cdp_port: None,
+            proxy_port: None,
+            exit_code: Some(7),
+            error_code: Some("RUNTIME_CDP_TIMEOUT".into()),
+        };
+
+        persist_start_failure(pool, &profile, "RUNTIME_CDP_TIMEOUT", Some(&snapshot))
+            .await
+            .expect("persist the terminal state");
+
+        let row = sqlx::query(
+            "SELECT state,pid,pgid,exit_code,last_error,isolation,last_known_isolation \
+             FROM runtimes WHERE profile_id=?1",
+        )
+        .bind(&profile.id.0)
+        .fetch_one(pool)
+        .await
+        .expect("runtime row");
+        assert_eq!(row.get::<String, _>("state"), "crashed");
+        assert_eq!(row.get::<Option<i64>, _>("pid"), None);
+        assert_eq!(row.get::<Option<i64>, _>("pgid"), None);
+        assert_eq!(row.get::<Option<i64>, _>("exit_code"), Some(7));
+        assert_eq!(
+            row.get::<Option<String>, _>("last_error").as_deref(),
+            Some("RUNTIME_CDP_TIMEOUT")
+        );
+        assert_eq!(row.get::<String, _>("isolation"), "unknown");
+        assert_eq!(
+            row.get::<String, _>("last_known_isolation"),
+            "enforced",
+            "a failed attempt must not rewrite the last successful verdict"
+        );
     }
 }
