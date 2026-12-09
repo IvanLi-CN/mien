@@ -5,6 +5,10 @@
 //! 每个判定都走「观测 → 判定 → 与声明对账」三段，并且允许结论是 `Unverified`：
 //! 本机实测不支持的声明绝不被升级成 `Declared`。
 //!
+//! 同一套内核会话也承担页面发起的回环探测（`VER-PROXY-017` / `VER-PROXY-023`）：
+//! 托管档案里的页面必须拿不到引擎管理 API 的可用响应。它需要真实内核与真实引擎，
+//! 因此在 CI 的 `kernel tests` job 里运行；缺少任一资产时显式 BLOCKED 并返回。
+//!
 //! 观测负载全部在本进程内：
 //! - UDP+TCP DNS 桩，记录查询名，`*.canary.test` 返回固定 A/AAAA，其余 `NXDOMAIN`；
 //! - ECHO HTTP 端点，返回对端 IP、地址族与 `Host`，用于判定是否直连泄漏；
@@ -19,6 +23,7 @@
 #![allow(unused_imports)]
 
 use std::{
+    collections::BTreeMap,
     io::Write as _,
     net::Ipv6Addr,
     path::{Path, PathBuf},
@@ -37,6 +42,8 @@ use mien_core::network::{
     classify_dns_observation, doh_observation_from_netlog, doh_state, host_resolutions_from_netlog,
     ipv6_reachable, reconcile, webrtc_candidates,
 };
+use mien_core::proxy::api::XrayApi as _;
+use mien_core::proxy::engine::EngineProcess;
 use mien_core::runtime::probe::wait_for_cdp;
 use mien_core::runtime::supervisor::LAUNCHER_FLAGS;
 use sha2::{Digest, Sha256};
@@ -400,6 +407,20 @@ impl Cdp {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
+        self.call_collect(method, params)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    /// 发送一条命令，同时把等待期间到达的事件一起返回。
+    ///
+    /// 页面探针要区分「页面拿不到响应」和「页面拿到了响应但被 CORS 挡住」：
+    /// 后者在 `fetch` 的返回值里看不出来，只能从 `Network.*` 事件读。
+    async fn call_collect(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<(serde_json::Value, Vec<serde_json::Value>), String> {
         let id = self.next_id;
         self.next_id += 1;
         let request = serde_json::json!({"id": id, "method": method, "params": params});
@@ -407,6 +428,7 @@ impl Cdp {
             .send(Message::Text(request.to_string().into()))
             .await
             .map_err(|error| format!("cdp send failed: {error}"))?;
+        let mut events = Vec::new();
         loop {
             let next = tokio::time::timeout(CDP_TIMEOUT, self.stream.next())
                 .await
@@ -420,16 +442,21 @@ impl Cdp {
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
                 continue;
             };
-            if value.get("id").and_then(serde_json::Value::as_u64) != Some(id) {
-                continue;
+            if value.get("id").and_then(serde_json::Value::as_u64) == Some(id) {
+                if let Some(error) = value.get("error") {
+                    return Err(format!("cdp {method} error: {error}"));
+                }
+                return Ok((
+                    value
+                        .get("result")
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null),
+                    events,
+                ));
             }
-            if let Some(error) = value.get("error") {
-                return Err(format!("cdp {method} error: {error}"));
+            if value.get("method").is_some() {
+                events.push(value);
             }
-            return Ok(value
-                .get("result")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null));
         }
     }
 
@@ -448,8 +475,18 @@ impl Cdp {
     }
 
     async fn evaluate_value(&mut self, expression: &str) -> Result<serde_json::Value, String> {
-        let response = self
-            .call(
+        self.evaluate_with_events(expression)
+            .await
+            .map(|(value, _)| value)
+    }
+
+    /// 求值一个 Promise，并把期间到达的 CDP 事件一并返回。
+    async fn evaluate_with_events(
+        &mut self,
+        expression: &str,
+    ) -> Result<(serde_json::Value, Vec<serde_json::Value>), String> {
+        let (response, events) = self
+            .call_collect(
                 "Runtime.evaluate",
                 serde_json::json!({
                     "expression": expression,
@@ -467,11 +504,14 @@ impl Cdp {
                 .unwrap_or("<no description>");
             return Err(format!("page exception: {description}"));
         }
-        Ok(response
-            .get("result")
-            .and_then(|result| result.get("value"))
-            .cloned()
-            .unwrap_or(serde_json::Value::Null))
+        Ok((
+            response
+                .get("result")
+                .and_then(|result| result.get("value"))
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+            events,
+        ))
     }
 
     /// 导航一次并确认 `location.href`；失败交给 [`Self::attach_at`] 重试。
@@ -778,6 +818,39 @@ fn fetch_script(url: &str) -> String {
         r#"fetch({url}, {{cache: 'no-store'}}).then((response) => response.text()).then((body) => 'ok:' + body).catch((error) => 'error:' + String(error))"#,
         url = serde_json::Value::String(url.to_owned())
     )
+}
+
+/// 页面发起的回环探测：一个已知可达的控制端点，加一个必须不可用的管理 API。
+///
+/// 控制端点失败意味着「页面根本到不了宿主回环」，整条探针因此无效；调用方
+/// 必须把它当成 BLOCKED，不能当成管理 API 不可达的证据。
+fn page_loopback_probe_script(control: &str, management: &str) -> String {
+    format!(
+        r#"(async () => {{
+  const attempt = async (url) => {{
+    try {{
+      const response = await fetch(url, {{cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(8000)}});
+      const body = await response.text();
+      return {{outcome: 'response', status: response.status, body: body.slice(0, 256)}};
+    }} catch (error) {{
+      return {{outcome: 'error', error: String(error)}};
+    }}
+  }};
+  const control = await attempt({control});
+  const management = await attempt({management});
+  // 给浏览器一个把 Network.* 事件送完的窗口，再结束这次求值。
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  return {{control, management}};
+}})()"#,
+        control = serde_json::Value::String(control.to_owned()),
+        management = serde_json::Value::String(management.to_owned())
+    )
+}
+
+/// 环境无法执行页面探针时的唯一出口：显式 BLOCKED 并失败，不允许静默通过。
+fn blocked(detail: &str) -> ! {
+    println!("BLOCKED page-loopback-probe detail={detail}");
+    panic!("BLOCKED: {detail}");
 }
 
 /// 取本机一个非回环 IPv6 地址；没有 IPv6 时返回 None。
@@ -1193,4 +1266,214 @@ async fn webrtc_probe_detects_candidates_on_the_system_browser() {
         WebRtcVerdict::Direct,
         "the probe must observe candidates on a browser that produces them"
     );
+}
+
+// VER-PROXY-017
+// VER-PROXY-023
+/// 页面发起的回环探测：托管档案里的页面拿不到引擎管理 API 的可用响应。
+///
+/// 管理 API 是 gRPC（HTTP/2）面，页面只能发 HTTP/1.1 `fetch`，所以「`fetch` 报错」
+/// 本身不能证明任何事——任何非 HTTP 端点都会报错。这条用例要求三件事同时成立：
+///
+/// 1. 控制面在同一个回环端口上真的能用 gRPC 调通（API 活着，端口不是猜的）；
+/// 2. 同一页面能读到本机回环 HTTP 服务的响应（页面的网络栈没有把回环整体挡住，
+///    因此第 3 步的失败不是「页面没跑起来」）；
+/// 3. 页面到管理 API 没有拿到 2xx，也没有读到响应体。
+///
+/// `Network.*` 事件用来区分「没拿到响应」和「拿到了响应但被 CORS 挡住」：后者在
+/// `fetch` 的返回值里看不出来。传输层能不能连上该端口不在断言内：T-15/T-27 已
+/// 接受同 UID 页面可经浏览器网络栈访问回环端口，管理 API 的保证是页面用不了它。
+///
+/// 环境跑不了页面时显式 BLOCKED，不允许静默通过。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_cannot_reach_the_engine_management_api_through_loopback() {
+    let Some(kernel_bin) = kernel() else {
+        println!(
+            "BLOCKED page-loopback-probe detail=MIEN_KERNEL_BIN is not set; the page-originated probe did not run"
+        );
+        return;
+    };
+    let Some(engine_bin) = std::env::var_os("MIEN_XRAY_BIN").map(PathBuf::from) else {
+        println!(
+            "BLOCKED page-loopback-probe detail=MIEN_XRAY_BIN is not set; the page-originated probe did not run"
+        );
+        return;
+    };
+    assert!(
+        engine_bin.is_file(),
+        "MIEN_XRAY_BIN is not a file: {engine_bin:?}"
+    );
+
+    let engine = EngineProcess::start(&engine_bin, &sha256(&engine_bin))
+        .await
+        .unwrap_or_else(|error| blocked(&format!("the engine did not start: {error}")));
+    let api_port = engine.api_port();
+    // 1) 控制面必须真的能用这个端口；否则「页面拿不到」可能只是 API 没起来。
+    let inbounds = engine.api().list_inbounds().unwrap_or_else(|error| {
+        blocked(&format!(
+            "the control plane cannot reach the management API on 127.0.0.1:{api_port}: {error}"
+        ))
+    });
+
+    let page = ProbePage::start().await;
+    let control = Echo::start("127.0.0.1:0", "IPv4").await;
+    let control_url = format!("http://127.0.0.1:{}/mien-loopback-control", control.port);
+    let management_url = format!("http://127.0.0.1:{api_port}/mien-page-probe");
+    println!(
+        "probe: api_port={api_port} inbounds={} control={control_url} management={management_url}",
+        inbounds.len()
+    );
+
+    let session = KernelSession::start(&kernel_bin, &page.url()).await;
+    let port = wait_for_cdp(&session.profile_dir, Duration::from_secs(20))
+        .await
+        .unwrap_or_else(|error| {
+            blocked(&format!("the kernel never exposed a CDP endpoint: {error}"))
+        });
+    let mut cdp = Cdp::attach_at(port, &session.page_url)
+        .await
+        .unwrap_or_else(|error| {
+            blocked(&format!("no page target could be driven over CDP: {error}"))
+        });
+    cdp.call("Network.enable", serde_json::json!({}))
+        .await
+        .unwrap_or_else(|error| {
+            blocked(&format!(
+                "the page could not enable the Network domain: {error}"
+            ))
+        });
+
+    let (value, events) = cdp
+        .evaluate_with_events(&page_loopback_probe_script(&control_url, &management_url))
+        .await
+        .unwrap_or_else(|error| blocked(&format!("the page probe did not complete: {error}")));
+    let control_result = value
+        .get("control")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let management_result = value
+        .get("management")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+
+    // 2) 正向控制：页面必须能读到宿主回环上的普通 HTTP 服务。
+    let control_status = control_result
+        .get("status")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or_default();
+    if control_result
+        .get("outcome")
+        .and_then(serde_json::Value::as_str)
+        != Some("response")
+        || !(200..300).contains(&control_status)
+    {
+        blocked(&format!(
+            "the page could not read a loopback HTTP service; page-originated loopback reachability is unproven: {control_result}"
+        ));
+    }
+    assert!(
+        !control.take().is_empty(),
+        "the control endpoint never saw the page's request: {control_result}"
+    );
+
+    // 3) 管理 API：页面不得拿到 2xx，也不得读到响应体。
+    let mut requests: BTreeMap<String, String> = BTreeMap::new();
+    let mut statuses: Vec<(String, u16)> = Vec::new();
+    let mut failures: Vec<(String, String)> = Vec::new();
+    for event in &events {
+        let method = event
+            .get("method")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let params = event
+            .get("params")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let request_id = params
+            .get("requestId")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        match method {
+            "Network.requestWillBeSent" => {
+                let url = params
+                    .get("request")
+                    .and_then(|request| request.get("url"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                requests.insert(request_id, url);
+            }
+            "Network.responseReceived" => {
+                let status = params
+                    .get("response")
+                    .and_then(|response| response.get("status"))
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or_default();
+                if let Some(url) = requests.get(&request_id) {
+                    statuses.push((url.clone(), status as u16));
+                }
+            }
+            "Network.loadingFailed" => {
+                let error = params
+                    .get("errorText")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                let blocked_reason = params
+                    .get("blockedReason")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                if let Some(url) = requests.get(&request_id) {
+                    failures.push((url.clone(), format!("{error} blocked={blocked_reason}")));
+                }
+            }
+            _ => {}
+        }
+    }
+    let management_responses: Vec<&(String, u16)> = statuses
+        .iter()
+        .filter(|(url, _)| url == &management_url)
+        .collect();
+    let management_failures: Vec<&(String, String)> = failures
+        .iter()
+        .filter(|(url, _)| url == &management_url)
+        .collect();
+    println!(
+        "page: control={control_result} management={management_result} responses={management_responses:?} failures={management_failures:?}"
+    );
+    if !requests.values().any(|url| url == &management_url) {
+        blocked(
+            "the page never issued the management request; a negative result cannot be attributed",
+        );
+    }
+    assert!(
+        !management_responses
+            .iter()
+            .any(|(_, status)| (200..300).contains(status)),
+        "the page received a successful HTTP response from the management API: {management_responses:?}"
+    );
+    if let Some(status) = management_result
+        .get("status")
+        .and_then(serde_json::Value::as_u64)
+    {
+        assert!(
+            !(200..300).contains(&status),
+            "the page read a successful management response ({status}): {management_result}"
+        );
+    }
+    if let Some(body) = management_result
+        .get("body")
+        .and_then(serde_json::Value::as_str)
+    {
+        assert!(
+            body.is_empty(),
+            "the page read a body from the management API: {body}"
+        );
+    }
+    println!(
+        "[ver-proxy-017] page=no-usable-response management_api=127.0.0.1:{api_port} control=ok"
+    );
+    drop(cdp);
+    drop(session);
+    drop(engine);
 }
