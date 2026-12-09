@@ -38,6 +38,9 @@ services:
       MIEN_IPV6_NODE_SOURCE: fd00:dead:beef::11
       MIEN_IPV6_HARNESS_SOURCE: fd00:dead:beef::10
       MIEN_IPV6_HITS: /hits/hits.jsonl
+      # Selects the server-layout page probe in the same test binary; without
+      # it the test prints BLOCKED and the fixture fails.
+      MIEN_SERVER_SANDBOX: "1"
       # The runtime base's HOME/XDG paths live under /data, which the product
       # mounts as a volume. This harness has a read-only root and only /tmp
       # writable, so give Chromium a writable home instead of letting its

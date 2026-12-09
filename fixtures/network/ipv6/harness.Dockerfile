@@ -13,11 +13,13 @@ ARG CHROMIUM_SHA256
 ARG CHROMIUM_ARCHIVE=chromium.tar.xz
 ARG XRAY_BINARY=xray
 ARG TEST_BINARY=ipv6-egress
+ARG SERVER_PAGE_PROBE_BINARY=network-canary
 ARG MANIFEST=manifest.json
 
 COPY ${CHROMIUM_ARCHIVE} /tmp/chromium.tar.xz
 COPY ${XRAY_BINARY} /opt/mien/xray/xray
 COPY ${TEST_BINARY} /usr/local/bin/ipv6-egress
+COPY ${SERVER_PAGE_PROBE_BINARY} /usr/local/bin/network-canary
 COPY ${MANIFEST} /opt/mien/manifest.json
 
 RUN test -n "${CHROMIUM_SHA256}" \
@@ -27,6 +29,7 @@ RUN test -n "${CHROMIUM_SHA256}" \
  && test -x /opt/mien/chromium/chrome \
  && test -x /opt/mien/xray/xray \
  && chmod 0755 /opt/mien/xray/xray /usr/local/bin/ipv6-egress \
+      /usr/local/bin/network-canary \
  && rm -f /tmp/chromium.tar.xz
 
 # The production image runs the kernel as 10001. The harness must do the same:

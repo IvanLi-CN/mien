@@ -120,6 +120,7 @@ pub trait XrayApi: Send + Sync {
 }
 #[derive(Clone)]
 pub struct GrpcXrayApi {
+    addr: SocketAddr,
     endpoint: String,
     handler: Arc<Mutex<HandlerServiceClient<Channel>>>,
     router: Arc<Mutex<RoutingServiceClient<Channel>>>,
@@ -143,6 +144,7 @@ impl GrpcXrayApi {
             .await
             .map_err(transport_error)?;
         Ok(Self {
+            addr: a,
             endpoint: e,
             handler: Arc::new(Mutex::new(HandlerServiceClient::new(c.clone()))),
             router: Arc::new(Mutex::new(RoutingServiceClient::new(c))),
@@ -165,6 +167,12 @@ impl GrpcXrayApi {
     }
     pub fn endpoint(&self) -> &str {
         &self.endpoint
+    }
+
+    /// 管理 API 的实际回环地址；包含性探针用它验证内核身份不可达。
+    #[must_use]
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
     }
 }
 impl XrayApi for GrpcXrayApi {

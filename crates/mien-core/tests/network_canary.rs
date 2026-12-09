@@ -32,10 +32,12 @@ use std::{
 };
 
 use futures_util::{SinkExt, StreamExt};
+use mien_core::domain::profile::{Profile, ProfileId, ProfileMode, ProfileStatus};
 use mien_core::fingerprint::capability::NetworkDohMode;
 use mien_core::fingerprint::spec::{FingerprintSpec, Platform};
 use mien_core::fingerprint::{
-    CapabilityManifest, Enforcement, NetworkScope, build_launch_argv_for_mode, load_pinned_manifest,
+    CapabilityManifest, Enforcement, NetworkScope, build_launch_argv_for_mode,
+    load_pinned_manifest, validate_spec_with_manifest,
 };
 use mien_core::network::{
     ClassifiedQuery, DnsVerdict, QuerySource, Reconciliation, WebRtcVerdict,
@@ -46,6 +48,7 @@ use mien_core::proxy::api::XrayApi as _;
 use mien_core::proxy::engine::EngineProcess;
 use mien_core::runtime::probe::wait_for_cdp;
 use mien_core::runtime::supervisor::LAUNCHER_FLAGS;
+use mien_core::runtime::{Isolation, RestartPolicy, RuntimeSupervisor, SandboxGate, StartProfile};
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -1335,6 +1338,16 @@ async fn a_page_cannot_reach_the_engine_management_api_through_loopback() {
         .unwrap_or_else(|error| {
             blocked(&format!("no page target could be driven over CDP: {error}"))
         });
+    assert_page_cannot_reach_management_api(&mut cdp, &control, api_port).await;
+    drop(cdp);
+    drop(session);
+    drop(engine);
+}
+
+/// 同一套页面断言，桌面布局与服务端沙箱布局共用。
+async fn assert_page_cannot_reach_management_api(cdp: &mut Cdp, control: &Echo, api_port: u16) {
+    let control_url = format!("http://127.0.0.1:{}/mien-loopback-control", control.port);
+    let management_url = format!("http://127.0.0.1:{api_port}/mien-page-probe");
     cdp.call("Network.enable", serde_json::json!({}))
         .await
         .unwrap_or_else(|error| {
@@ -1473,7 +1486,131 @@ async fn a_page_cannot_reach_the_engine_management_api_through_loopback() {
     println!(
         "[ver-proxy-017] page=no-usable-response management_api=127.0.0.1:{api_port} control=ok"
     );
+}
+
+/// `VER-PROXY-017` 服务端沙箱布局的页面回环探测。
+///
+/// 与桌面用例相同的页面断言，但内核由产品的 [`StartProfile`] 以
+/// `SandboxGate::server(false, None)` 启动：headless、服务端门禁、`env_clear`
+/// 白名单与容器内的 Chromium 命名空间沙箱。只在 `fixtures/network/ipv6/`
+/// 的 harness 容器里运行（`MIEN_SERVER_SANDBOX=1`），因此沙箱无法确认时
+/// 是 fixture 失败，而不是静默跳过。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_in_the_server_sandbox_cannot_reach_the_engine_management_api() {
+    if std::env::var("MIEN_SERVER_SANDBOX").ok().as_deref() != Some("1") {
+        println!(
+            "BLOCKED server-page-loopback-probe detail=MIEN_SERVER_SANDBOX is not set; the server-sandbox page probe did not run"
+        );
+        return;
+    }
+    let Some(kernel_bin) = kernel() else {
+        println!(
+            "BLOCKED server-page-loopback-probe detail=MIEN_KERNEL_BIN is not set; the server-sandbox page probe did not run"
+        );
+        return;
+    };
+    let Some(engine_bin) = std::env::var_os("MIEN_XRAY_BIN").map(PathBuf::from) else {
+        println!(
+            "BLOCKED server-page-loopback-probe detail=MIEN_XRAY_BIN is not set; the server-sandbox page probe did not run"
+        );
+        return;
+    };
+    let Some(manifest_path) = std::env::var_os("MIEN_IPV6_MANIFEST").map(PathBuf::from) else {
+        println!(
+            "BLOCKED server-page-loopback-probe detail=MIEN_IPV6_MANIFEST is not set; the container manifest is required"
+        );
+        return;
+    };
+    assert!(
+        engine_bin.is_file(),
+        "MIEN_XRAY_BIN is not a file: {engine_bin:?}"
+    );
+    let manifest = CapabilityManifest::from_path(&manifest_path).expect("the container manifest");
+
+    let engine = EngineProcess::start(&engine_bin, &sha256(&engine_bin))
+        .await
+        .unwrap_or_else(|error| blocked(&format!("the engine did not start: {error}")));
+    let api_port = engine.api_port();
+    let inbounds = engine.api().list_inbounds().unwrap_or_else(|error| {
+        blocked(&format!(
+            "the control plane cannot reach the management API on 127.0.0.1:{api_port}: {error}"
+        ))
+    });
+
+    let page = ProbePage::start().await;
+    let control = Echo::start("127.0.0.1:0", "IPv4").await;
+    let control_url = format!("http://127.0.0.1:{}/mien-loopback-control", control.port);
+    let management_url = format!("http://127.0.0.1:{api_port}/mien-page-probe");
+    println!(
+        "server probe: api_port={api_port} inbounds={} control={control_url} management={management_url}",
+        inbounds.len()
+    );
+
+    let spec = FingerprintSpec::fresh(Platform::Linux).expect("fresh linux spec");
+    validate_spec_with_manifest(&spec, &manifest).expect("the container manifest admits the spec");
+    let profile = Profile {
+        id: ProfileId::new(),
+        name: "server-page-probe".into(),
+        status: ProfileStatus::Active,
+        fingerprint: spec,
+        start_url: Some(page.url()),
+        notes: None,
+        kernel_version: manifest.kernel_version.clone(),
+        mode: ProfileMode::Headless,
+        automation_api: true,
+        proxy_id: None,
+        created_at: "2026-12-09T00:00:00Z".into(),
+        updated_at: "2026-12-09T00:00:00Z".into(),
+        archived_at: None,
+        deleted_at: None,
+        deletion_error: None,
+    };
+    let data_root = tempfile::TempDir::new().expect("data root");
+    let supervisor = RuntimeSupervisor::new(data_root.path());
+    let request = StartProfile {
+        profile: &profile,
+        binary: kernel_bin.clone(),
+        binary_sha256: sha256(&kernel_bin),
+        manifest: &manifest,
+        data_root: data_root.path().to_path_buf(),
+        sandbox_kind: manifest.sandbox_kind.clone(),
+        sandbox: SandboxGate::server(false, None),
+        proxy: None,
+        stop_timeout: Duration::from_secs(5),
+        restart: RestartPolicy::none(),
+        persona_confirmed: true,
+    };
+    let started = request
+        .start(&supervisor, "rt-server-page-probe")
+        .await
+        .unwrap_or_else(|error| {
+            let logs = supervisor
+                .logs_tail("rt-server-page-probe", 80)
+                .unwrap_or_else(|_| vec!["<runtime logs unavailable>".to_owned()]);
+            panic!(
+                "the server-sandbox profile starts: {error}; kernel logs:\n{}",
+                logs.join("\n")
+            );
+        });
+    assert_eq!(
+        started.snapshot.isolation,
+        Isolation::Enforced,
+        "the server layout must confirm the Chromium namespace sandbox"
+    );
+    let cdp_port = started
+        .snapshot
+        .cdp_port
+        .expect("the automation API exposes CDP");
+    let mut cdp = Cdp::attach_at(cdp_port, &page.url())
+        .await
+        .unwrap_or_else(|error| {
+            blocked(&format!("no page target could be driven over CDP: {error}"))
+        });
+    assert_page_cannot_reach_management_api(&mut cdp, &control, api_port).await;
+
+    if let Err(error) = supervisor.stop("rt-server-page-probe").await {
+        eprintln!("cleanup: supervisor stop reported {error}");
+    }
     drop(cdp);
-    drop(session);
     drop(engine);
 }

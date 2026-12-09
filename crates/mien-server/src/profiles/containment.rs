@@ -16,7 +16,9 @@
 //! [`AppState::with_containment`]: crate::state::AppState::with_containment
 
 use std::io::ErrorKind;
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use mien_core::CoreError;
 use mien_core::error::ErrorCode;
@@ -44,6 +46,25 @@ impl ServerContainment {
     pub fn protected_paths(&self) -> [&Path; 2] {
         [&self.secrets, &self.database]
     }
+
+    /// 管理 API 边界：以内核身份尝试连接，能连上就拒绝。
+    ///
+    /// 默认探针与内核共享同一个 UID（`RuntimeSupervisor` 不切换身份），所以
+    /// 这里的连接结果就是内核身份的结果。部署把内核放到独立 UID/网络边界时
+    /// 必须注入自己的探针（[`AppState::with_containment`]），不能复用本实现。
+    fn check_management_api(&self, runtime_id: &str, api: SocketAddr) -> Result<(), CoreError> {
+        if !api.ip().is_loopback() {
+            return Err(not_contained(format!(
+                "the management API boundary cannot be confirmed for non-loopback {api} (runtime {runtime_id})"
+            )));
+        }
+        match TcpStream::connect_timeout(&api, Duration::from_secs(1)) {
+            Ok(_) => Err(not_contained(format!(
+                "an unsandboxed kernel shares the control-plane identity and can reach the management API at {api} (runtime {runtime_id})"
+            ))),
+            Err(_) => Ok(()),
+        }
+    }
 }
 
 fn not_contained(message: String) -> CoreError {
@@ -51,7 +72,10 @@ fn not_contained(message: String) -> CoreError {
 }
 
 impl mien_core::runtime::ContainmentProbe for ServerContainment {
-    fn probe(&self, runtime_id: &str) -> Result<(), CoreError> {
+    fn probe(&self, runtime_id: &str, management_api: Option<SocketAddr>) -> Result<(), CoreError> {
+        if let Some(api) = management_api {
+            self.check_management_api(runtime_id, api)?;
+        }
         for path in self.protected_paths() {
             match std::fs::File::open(path) {
                 Ok(_) => {
@@ -90,7 +114,7 @@ mod tests {
         std::fs::write(dir.path().join(MASTER_KEY_PATH), b"secret").expect("master key");
         std::fs::write(dir.path().join("mien.db"), b"db").expect("database");
         let probe = ServerContainment::new(dir.path());
-        let error = probe.probe("rt-1").expect_err("must refuse");
+        let error = probe.probe("rt-1", None).expect_err("must refuse");
         assert_eq!(error.code(), ErrorCode::SandboxUnavailable);
         assert!(error.to_string().contains("can read"));
     }
@@ -100,8 +124,52 @@ mod tests {
     fn a_missing_protected_file_cannot_confirm_containment() {
         let dir = tempfile::tempdir().expect("tempdir");
         let probe = ServerContainment::new(dir.path());
-        let error = probe.probe("rt-1").expect_err("must refuse");
+        let error = probe.probe("rt-1", None).expect_err("must refuse");
         assert_eq!(error.code(), ErrorCode::SandboxUnavailable);
         assert!(error.to_string().contains("does not exist"));
+    }
+
+    /// 管理 API 可达时，同 UID 内核也必然可达，包含性不成立。
+    #[test]
+    fn a_reachable_management_api_is_never_contained() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let api = listener.local_addr().expect("api addr");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let probe = ServerContainment::new(dir.path());
+        let error = probe
+            .probe("rt-1", Some(api))
+            .expect_err("a reachable API must refuse");
+        assert_eq!(error.code(), ErrorCode::SandboxUnavailable);
+        assert!(
+            error.to_string().contains("management API"),
+            "the refusal must name the management API: {error}"
+        );
+    }
+
+    /// 管理 API 不可达时继续检查受保护文件，不能把「端口关闭」当成全部边界。
+    #[test]
+    fn an_unreachable_management_api_falls_through_to_the_file_probe() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let api = listener.local_addr().expect("api addr");
+        drop(listener);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let probe = ServerContainment::new(dir.path());
+        let error = probe
+            .probe("rt-1", Some(api))
+            .expect_err("missing files must still refuse");
+        assert_eq!(error.code(), ErrorCode::SandboxUnavailable);
+        assert!(error.to_string().contains("does not exist"));
+    }
+
+    /// 非回环管理 API 不是合法边界，不能静默通过。
+    #[test]
+    fn a_non_loopback_management_api_cannot_be_confirmed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let probe = ServerContainment::new(dir.path());
+        let error = probe
+            .probe("rt-1", Some("192.0.2.1:1234".parse().expect("addr")))
+            .expect_err("non-loopback must refuse");
+        assert_eq!(error.code(), ErrorCode::SandboxUnavailable);
+        assert!(error.to_string().contains("non-loopback"));
     }
 }

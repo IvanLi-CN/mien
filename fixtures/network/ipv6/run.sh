@@ -41,6 +41,8 @@ PCAP="$ASSETS/ipv6-egress.pcap"
 TEST_LOG="$ASSETS/ipv6-egress-test.log"
 HITS_LOG="$ASSETS/ipv6-egress-hits.jsonl"
 BUILD_JSON="$ASSETS/ipv6-egress-build.json"
+SERVER_PAGE_LOG="$ASSETS/server-page-probe.log"
+SERVER_PAGE_BUILD="$ASSETS/server-page-build.json"
 CONTEXT_DIR=
 CAPTURE_PID=
 FAILURES=0
@@ -150,6 +152,18 @@ if [ -z "$TEST_BINARY" ] || [ ! -x "$TEST_BINARY" ]; then
 fi
 say "test_binary=$TEST_BINARY"
 
+say '== server page probe binary =='
+cargo test --locked -p mien-core --test network_canary --no-run \
+  --message-format=json >"$SERVER_PAGE_BUILD"
+SERVER_PAGE_BINARY=$(jq -r \
+  'select(.reason == "compiler-artifact" and .target.name == "network_canary" and .executable != null) | .executable' \
+  "$SERVER_PAGE_BUILD" | tail -n 1)
+if [ -z "$SERVER_PAGE_BINARY" ] || [ ! -x "$SERVER_PAGE_BINARY" ]; then
+  say 'FAIL server_page_binary_missing'
+  exit 1
+fi
+say "server_page_binary=$SERVER_PAGE_BINARY"
+
 say '== runtime base =='
 "$ROOT/deploy/docker/build.sh" --target runtime-base --tag "$RUNTIME_BASE" \
   --image-id-file "$ASSETS/runtime-base.id"
@@ -160,6 +174,7 @@ cp "$FIXTURE/harness.Dockerfile" "$CONTEXT_DIR/Dockerfile"
 cp "$CHROMIUM_ARCHIVE" "$CONTEXT_DIR/chromium.tar.xz"
 cp "$XRAY_BIN" "$CONTEXT_DIR/xray"
 cp "$TEST_BINARY" "$CONTEXT_DIR/ipv6-egress"
+cp "$SERVER_PAGE_BINARY" "$CONTEXT_DIR/network-canary"
 cp "$ROOT/docs/contracts/manifests/fingerprint-chromium-148.0.7778.215-linux-x86_64.json" \
   "$CONTEXT_DIR/manifest.json"
 docker build \
@@ -334,10 +349,33 @@ else
   fail 'ipv6_egress_test'
 fi
 
+# VER-PROXY-017: the same page-originated probe, but the kernel is launched by
+# the product's server start path inside this container's namespace sandbox.
+say '== server sandbox page probe =='
+set +e
+docker compose -f "$COMPOSE" --project-name "$PROJECT" \
+  run --rm --no-deps --entrypoint /usr/local/bin/network-canary harness \
+  a_page_in_the_server_sandbox_cannot_reach_the_engine_management_api \
+  --nocapture --test-threads=1 2>&1 | tee "$SERVER_PAGE_LOG"
+SERVER_PAGE_STATUS=${PIPESTATUS[0]}
+set -e
+if [ "$SERVER_PAGE_STATUS" -ne 0 ]; then
+  fail "server_page_probe_exit=$SERVER_PAGE_STATUS"
+elif grep -q '^BLOCKED' "$SERVER_PAGE_LOG"; then
+  fail 'server_page_probe_blocked'
+elif grep -q '^skipped:' "$SERVER_PAGE_LOG"; then
+  fail 'server_page_probe_skipped'
+elif grep -q 'test result: ok' "$SERVER_PAGE_LOG" \
+  && grep -q '\[ver-proxy-017\] page=no-usable-response' "$SERVER_PAGE_LOG"; then
+  pass 'server_page_probe'
+else
+  fail 'server_page_probe'
+fi
+
 if [ "$FAILURES" -eq 0 ]; then
-  say "RESULT PASS evidence=$TEST_LOG hits=$HITS_LOG pcap=$PCAP node_log=$ASSETS/node.log"
+  say "RESULT PASS evidence=$TEST_LOG hits=$HITS_LOG pcap=$PCAP node_log=$ASSETS/node.log server_page=$SERVER_PAGE_LOG"
   exit 0
 else
-  say "RESULT FAIL ($FAILURES failure(s)) evidence=$TEST_LOG"
+  say "RESULT FAIL ($FAILURES failure(s)) evidence=$TEST_LOG server_page=$SERVER_PAGE_LOG"
   exit 1
 fi

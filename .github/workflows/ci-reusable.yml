@@ -507,6 +507,15 @@ jobs:
           set -euo pipefail
           # 不走 skip 分支：变量已设置，任何 skip 都是配置错误。
           cargo test -p mien-core --test proxy_e2e -- --nocapture --test-threads=1
+      # VER-PROXY-017: 服务端无沙箱包含性探针必须面对真实引擎管理 API。
+      # 只读机密文件不足以证明管理面隔离，因此这里单独跑服务端探针。
+      - name: Server containment management-API probe
+        shell: bash
+        env:
+          MIEN_XRAY_BIN: ${{ github.workspace }}/target/proxy-assets/xray/xray
+        run: |
+          set -euo pipefail
+          cargo test -p mien-server --test containment_api -- --nocapture --test-threads=1
       # VER-FP-017 / VER-PROXY-011: a proxied profile must reach an IPv6-only
       # target through the shared engine and make no direct IPv6 connection.
       # The script enables Docker IPv6 (disposable runner), builds the harness

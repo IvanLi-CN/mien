@@ -1413,6 +1413,13 @@ pub async fn start(state: &AppState, id: &str) -> Result<view::RuntimeView, ApiE
     }
     let proxy: Option<&dyn ProxyAttach> = attach.as_deref().map(|value| value as &dyn ProxyAttach);
 
+    // 共享引擎可能在本次启动前就因其他档案而存在；无论本次是否代理，包含性
+    // 探针都要面对同一个管理 API。
+    let management_api = {
+        let slot = state.engine_slot().lock().await;
+        slot.as_ref().map(|engine| engine.management_api())
+    };
+
     let request = StartProfile {
         profile: &profile,
         binary,
@@ -1422,7 +1429,10 @@ pub async fn start(state: &AppState, id: &str) -> Result<view::RuntimeView, ApiE
         sandbox_kind: manifest.sandbox_kind.clone(),
         // REQ-RUNTIME-014：服务端只有显式 `ALLOW_UNSANDBOXED=1` 且包含性探针
         // 通过时才有无沙箱例外；桌面端没有这个构造。
-        sandbox: SandboxGate::server(state.allow_unsandboxed(), state.containment()),
+        // 直连档案也可能与一个正在运行的共享引擎共存；包含性探针按宿主实际
+        // 状态拿到管理 API，而不是只按本次档案是否代理推断。
+        sandbox: SandboxGate::server(state.allow_unsandboxed(), state.containment())
+            .with_management_api(management_api),
         proxy,
         stop_timeout: Duration::from_secs(5),
         restart: RestartPolicy::none(),
@@ -1804,6 +1814,11 @@ impl SharedEngine {
     /// 复用同一进程与同一控制器：调用方不得借此再起第二个引擎。
     pub fn api(&self) -> Arc<GrpcXrayApi> {
         self.api.clone()
+    }
+
+    /// 管理 API 的回环地址；服务端包含性探针用它验证内核身份不可达。
+    pub fn management_api(&self) -> std::net::SocketAddr {
+        self.api.addr()
     }
 }
 

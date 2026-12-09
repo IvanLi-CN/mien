@@ -59,7 +59,7 @@
 | Fixture | 内容 | 用途 |
 | --- | --- | --- |
 | `dns/canary/` | 本地权威 DNS 与查询日志 | 目标域名不得本地解析 |
-| `network/ipv6/` | IPv6-only 与双栈目标 | IPv6 直连阻断 |
+| `network/ipv6/` | IPv6-only 与双栈目标；服务端沙箱布局的页面回环探测 | IPv6 直连阻断；管理 API 页面不可达 |
 | `network/webrtc/` | 采集 ICE 候选的本地页 | 非代理 UDP/直连候选 |
 | `network/doh/` | 模拟安全 DNS 的站点 | DoH 绕过检测 |
 | `network/echo/` | 出口 IP/地区回显 | 代理路径与地区一致性 |

@@ -13,7 +13,7 @@
 //! `SANDBOX_UNAVAILABLE`。服务端只有显式 `ALLOW_UNSANDBOXED=1` **且**包含性
 //! 探针通过时才降级为 `isolation=unsandboxed`。
 
-use std::sync::Arc;
+use std::{net::SocketAddr, sync::Arc};
 
 use crate::error::{CoreError, ErrorCode};
 
@@ -32,14 +32,22 @@ pub enum HostKind {
 /// `Ok(())` 表示包含性成立；任何 `Err` 都让准入失败关闭，错误文本只作为诊断，
 /// 不进入契约。服务端默认实现见 `mien_server::profiles::containment`。
 pub trait ContainmentProbe: Send + Sync {
-    fn probe(&self, runtime_id: &str) -> Result<(), CoreError>;
+    /// `management_api` 是本次启动可见的共享引擎管理 API；`Some` 时探针必须
+    /// 证明内核身份连不上它，否则返回错误。
+    fn probe(&self, runtime_id: &str, management_api: Option<SocketAddr>) -> Result<(), CoreError>;
 }
 
 impl<F> ContainmentProbe for F
 where
     F: Fn(&str) -> Result<(), CoreError> + Send + Sync,
 {
-    fn probe(&self, runtime_id: &str) -> Result<(), CoreError> {
+    fn probe(&self, runtime_id: &str, management_api: Option<SocketAddr>) -> Result<(), CoreError> {
+        if management_api.is_some() {
+            return Err(CoreError::validation(
+                ErrorCode::SandboxUnavailable,
+                "a closure containment probe cannot prove the management API boundary",
+            ));
+        }
         self(runtime_id)
     }
 }
@@ -53,6 +61,8 @@ pub struct SandboxGate {
     host: HostKind,
     allow_unsandboxed: bool,
     containment: Option<Arc<dyn ContainmentProbe>>,
+    /// 宿主已有的共享引擎管理 API；`None` 表示本次启动没有管理面。
+    management_api: Option<SocketAddr>,
 }
 
 impl std::fmt::Debug for SandboxGate {
@@ -61,6 +71,7 @@ impl std::fmt::Debug for SandboxGate {
             .field("host", &self.host)
             .field("allow_unsandboxed", &self.allow_unsandboxed)
             .field("containment", &self.containment.is_some())
+            .field("management_api", &self.management_api)
             .finish()
     }
 }
@@ -73,6 +84,7 @@ impl SandboxGate {
             host: HostKind::Desktop,
             allow_unsandboxed: false,
             containment: None,
+            management_api: None,
         }
     }
 
@@ -83,7 +95,18 @@ impl SandboxGate {
             host: HostKind::Server,
             allow_unsandboxed,
             containment,
+            management_api: None,
         }
+    }
+
+    /// 把宿主上已存在的共享引擎管理 API 交给包含性探针。
+    ///
+    /// 直连档案也可能与一个正在运行的共享引擎共存，所以调用方按宿主实际状态
+    /// 传入，而不是只按本次档案是否代理推断。
+    #[must_use]
+    pub fn with_management_api(mut self, management_api: Option<SocketAddr>) -> Self {
+        self.management_api = management_api;
+        self
     }
 
     #[must_use]
@@ -114,9 +137,11 @@ impl SandboxGate {
                 "{reason}; no containment probe is configured"
             )));
         };
-        containment.probe(runtime_id).map_err(|error| {
-            sandbox_unavailable(&format!("{reason}; the containment probe failed: {error}"))
-        })?;
+        containment
+            .probe(runtime_id, self.management_api)
+            .map_err(|error| {
+                sandbox_unavailable(&format!("{reason}; the containment probe failed: {error}"))
+            })?;
         let warning = format!(
             "{reason}; ALLOW_UNSANDBOXED=1 and the containment probe allow this launch with isolation=unsandboxed"
         );
@@ -276,6 +301,45 @@ mod tests {
         let warning = admission.warning().expect("a warning is mandatory");
         assert!(warning.contains("isolation=unsandboxed"));
         assert!(warning.contains("ALLOW_UNSANDBOXED=1"));
+    }
+
+    /// 管理 API 必须交给探针；探针拒绝时无沙箱启动仍然失败关闭。
+    #[test]
+    fn the_server_gate_hands_the_management_api_to_the_probe() {
+        struct ApiProbe;
+        impl ContainmentProbe for ApiProbe {
+            fn probe(
+                &self,
+                _runtime_id: &str,
+                management_api: Option<SocketAddr>,
+            ) -> Result<(), CoreError> {
+                match management_api {
+                    Some(api) => Err(CoreError::validation(
+                        ErrorCode::SandboxUnavailable,
+                        format!("the management API at {api} is reachable"),
+                    )),
+                    None => Ok(()),
+                }
+            }
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let api = listener.local_addr().expect("api addr");
+        let gate =
+            SandboxGate::server(true, Some(Arc::new(ApiProbe))).with_management_api(Some(api));
+        let error = admit("none", &gate, "rt-server").expect_err("must refuse");
+        assert_eq!(error.code(), ErrorCode::SandboxUnavailable);
+        assert!(error.to_string().contains("management API"));
+    }
+
+    /// 闭包探针只描述文件边界；面对管理 API 必须失败关闭，不能静默通过。
+    #[test]
+    fn a_closure_probe_cannot_skip_the_management_api_boundary() {
+        let gate = SandboxGate::server(true, Some(passing()))
+            .with_management_api(Some("127.0.0.1:1".parse().expect("addr")));
+        let error = admit("none", &gate, "rt-server").expect_err("must refuse");
+        assert_eq!(error.code(), ErrorCode::SandboxUnavailable);
+        assert!(error.to_string().contains("management API"));
     }
 
     /// 未知机制不是许可；桌面端必须拒绝。
