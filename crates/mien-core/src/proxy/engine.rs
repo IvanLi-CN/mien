@@ -32,6 +32,24 @@ pub enum EngineState {
     Rebuilding,
     Failed,
 }
+
+/// What a shared-engine exit left behind (REQ-PROXY-022).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineExit {
+    /// Respawned on its original API port with every still-held binding
+    /// replayed; the kernels keep running.
+    Rebuilt {
+        pid: Option<u32>,
+        api_port: Option<u16>,
+        runtimes: Vec<String>,
+    },
+    /// The bounded rebuild window is exhausted: these runtimes must settle
+    /// through `stopping` to `failed` (REQ-RUNTIME-019).
+    Failed {
+        api_port: Option<u16>,
+        runtimes: Vec<String>,
+    },
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeBinding {
     pub runtime_id: String,
@@ -280,6 +298,13 @@ impl EngineProcess {
     pub fn pid(&self) -> Option<u32> {
         self.child.id()
     }
+    /// Non-blocking exit probe: `true` once the child has exited on its own.
+    ///
+    /// The child is reaped here, so a later `stop`/`Drop` sees `id() == None`
+    /// and neither signals a dead process group nor waits on a zombie.
+    pub fn has_exited(&mut self) -> bool {
+        self.child.try_wait().is_ok_and(|status| status.is_some())
+    }
     /// 引擎私有目录（0700）：`bootstrap.json` 与引擎日志都在这里。
     pub fn private_dir(&self) -> &Path {
         &self.dir
@@ -441,6 +466,8 @@ pub struct EngineController<A: api::XrayApi> {
     /// Management API port the live (or last) engine listens on; a rebuild must
     /// reuse it so bound runtimes keep their gRPC endpoint.
     api_port: Mutex<Option<u16>>,
+    /// Serializes recovery: one crash/rebuild at a time per controller.
+    recovery: tokio::sync::Mutex<()>,
 }
 
 /// The installed engine binary and its verified digest.
@@ -476,6 +503,7 @@ impl<A: api::XrayApi> EngineController<A> {
             process: tokio::sync::Mutex::new(None),
             detached: tokio::sync::Mutex::new(BTreeMap::new()),
             api_port: Mutex::new(None),
+            recovery: tokio::sync::Mutex::new(()),
             state: Mutex::new(State::default()),
             life: Mutex::new(EngineState::Stopped),
         }
@@ -527,6 +555,70 @@ impl<A: api::XrayApi> EngineController<A> {
     pub async fn crash(&self) -> Option<EngineProcess> {
         self.fail_closed();
         self.process.lock().await.take()
+    }
+    /// Installs the engine this control plane started as the live one.
+    ///
+    /// Production keeps the child here rather than beside the controller so the
+    /// crash path can reach it: [`Self::crash`] takes the process out, and
+    /// `Drop`/`stop` still own the child for the whole engine lifetime.
+    pub async fn install_engine(&self, process: EngineProcess) {
+        *self.api_port.lock().expect("api port lock") = Some(process.api_port());
+        *self.process.lock().await = Some(process);
+    }
+    /// True once the live engine child has exited on its own.
+    ///
+    /// Polling here is the production exit detector: one shared child per host
+    /// means one `try_wait` per tick is enough, and the child stays owned by the
+    /// controller so `stop` and `Drop` can still reach it.
+    pub async fn engine_exited(&self) -> bool {
+        let mut process = self.process.lock().await;
+        process.as_mut().is_some_and(EngineProcess::has_exited)
+    }
+    /// Handles the live engine's exit: fail closed, then rebuild within the
+    /// bounded window on the original API port (REQ-PROXY-022).
+    ///
+    /// `None` when there was no live process to take (already recovered or
+    /// stopped). A successful rebuild replays every still-held binding and keeps
+    /// the kernels running; an exhausted window returns the runtimes that must
+    /// be torn down through `stopping` to `failed`.
+    pub async fn recover(&self) -> Option<EngineExit> {
+        let _guard = self.recovery.lock().await;
+        let mut crashed = self.crash().await?;
+        let _ = crashed.stop(Duration::from_secs(1)).await;
+        let api_port = *self.api_port.lock().expect("api port lock");
+        loop {
+            match self.rebuild().await {
+                Ok(()) => {
+                    let pid = self
+                        .process
+                        .lock()
+                        .await
+                        .as_ref()
+                        .and_then(EngineProcess::pid);
+                    return Some(EngineExit::Rebuilt {
+                        pid,
+                        api_port,
+                        runtimes: self
+                            .bindings()
+                            .into_iter()
+                            .map(|binding| binding.runtime_id)
+                            .collect(),
+                    });
+                }
+                Err(error) if error.code() == ErrorCode::ProxyEngineCrashed => break,
+                // A transient failure still has ladder steps left; the window
+                // itself never resets, so this cannot loop forever.
+                Err(_) => continue,
+            }
+        }
+        Some(EngineExit::Failed {
+            api_port,
+            runtimes: self
+                .bindings()
+                .into_iter()
+                .map(|binding| binding.runtime_id)
+                .collect(),
+        })
     }
     pub fn state(&self) -> EngineState {
         *self.life.lock().expect("life lock")
@@ -708,7 +800,8 @@ impl<A: api::XrayApi> EngineController<A> {
     /// but their network stays failed closed until this returns `Ok`. The window
     /// runs out on the fourth attempt: the state stays `Failed` and the caller
     /// tears the affected runtimes down. A caller that already released every
-    /// binding gets `Ok` after one probe attempt and no respawn.
+    /// binding still gets a live engine back on its original API port with an
+    /// empty replay, so the next start finds a running engine.
     ///
     /// # Errors
     /// `PROXY_ENGINE_CRASHED` once the rebuild window is exhausted;
@@ -752,9 +845,6 @@ impl<A: api::XrayApi> EngineController<A> {
             .values()
             .cloned()
             .collect();
-        if bindings.is_empty() {
-            return Ok(());
-        }
         self.set_state(EngineState::Rebuilding);
         let process = match EngineProcess::start_with_api_port(&binary.path, api_port).await {
             Ok(process) => process,

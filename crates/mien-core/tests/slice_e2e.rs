@@ -427,7 +427,7 @@ fn slice_attaches_the_real_shared_engine() {
             .any(|inbound| inbound.tag == format!("rt:{runtime_id}:in"))
     );
     assert_eq!(
-        controller.ref_count(attach.outbound_key()),
+        controller.ref_count(attach.outbound_key().expect("outbound key")),
         1,
         "shared outbound must be referenced once"
     );
@@ -436,7 +436,7 @@ fn slice_attaches_the_real_shared_engine() {
         .block_on(async { request.stop(&supervisor, &runtime_id).await })
         .expect("stop");
     assert_eq!(
-        controller.ref_count(attach.outbound_key()),
+        controller.ref_count(attach.outbound_key().expect("outbound key")),
         0,
         "outbound must be released after stop"
     );

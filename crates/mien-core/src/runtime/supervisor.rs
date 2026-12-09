@@ -31,6 +31,7 @@ use super::{
         signal_process_group,
     },
     sandbox::{self, SandboxAdmission, SandboxGate},
+    starter::ProxyAttach,
     state::{self, Isolation, RuntimeState},
 };
 
@@ -1274,6 +1275,80 @@ impl RuntimeSupervisor {
             record.stop_process(record.options.stop_timeout)
         })
         .await
+    }
+
+    /// Tear down a runtime whose shared engine rebuild window is exhausted
+    /// (REQ-RUNTIME-019 / REQ-PROXY-022).
+    ///
+    /// Runs in three phases so the state machine reaches `stopping` before the
+    /// proxy resources are dropped and only writes `failed` after the process
+    /// group is confirmed gone. `detach` releases the runtime's proxy binding
+    /// before the kernel dies; pass `None` when the caller already released it.
+    ///
+    /// # Errors
+    /// Unknown runtime, or the teardown could not confirm that the kernel exited.
+    pub async fn engine_teardown(
+        &self,
+        runtime_id: &str,
+        detach: Option<&dyn ProxyAttach>,
+        stop_timeout: Duration,
+    ) -> Result<RuntimeSnapshot, CoreError> {
+        let record = self.record(runtime_id).ok_or(CoreError::NotFound)?;
+        if matches!(
+            record.persistable_state(),
+            RuntimeState::Stopped | RuntimeState::Failed
+        ) {
+            return Ok(record.snapshot());
+        }
+        // The monitor sees the process exit this teardown causes. It must settle
+        // `failed`, not the `stopped` a user stop would produce (REQ-RUNTIME-019).
+        record.mark_engine_failure();
+        if record.persistable_state() == RuntimeState::Crashed {
+            // Repeated crashes still sit on this same runtime id.
+            record
+                .transition_check(
+                    RuntimeState::Starting,
+                    None,
+                    None,
+                    TransitionSource::ControlPlane,
+                )
+                .or_else(|_| {
+                    record.transition_check(
+                        RuntimeState::Stopping,
+                        None,
+                        None,
+                        TransitionSource::ControlPlane,
+                    )
+                })?;
+        }
+        if record.persistable_state() != RuntimeState::Stopping {
+            record.mark_stop_requested();
+            record.transition_check(
+                RuntimeState::Stopping,
+                None,
+                None,
+                TransitionSource::ControlPlane,
+            )?;
+        } else {
+            record.mark_stop_requested();
+        }
+        // Phase 1: mark `stopping` so a control-plane kill here re-reconciles
+        // the row instead of trusting a `running` claim.
+        record.persist_state(RuntimeState::Stopping);
+        // Phase 2: drop the proxy binding before the process group dies. A stop
+        // racing this teardown may have released it already, which is fine.
+        if let Some(detach) = detach {
+            let _ = detach.detach(runtime_id);
+        }
+        record.stop_process(stop_timeout).await?;
+        record.transition_check(
+            RuntimeState::Failed,
+            Some(ErrorCode::ProxyEngineCrashed.as_str().to_owned()),
+            Some("shared proxy engine rebuild window exhausted".into()),
+            TransitionSource::ControlPlane,
+        )?;
+        record.release_permit();
+        Ok(record.snapshot())
     }
 
     /// 测试和故障处理使用：不标记用户停止，因此监督器发出 crashed。
