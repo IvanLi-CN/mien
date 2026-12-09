@@ -143,7 +143,7 @@ pub fn seal(passphrase: &Passphrase, plaintext: &[u8]) -> Result<String, ApiErro
     };
     let header = serde_json::to_vec(&header).map_err(|_| internal())?;
     let mut sealed = Vec::with_capacity(NONCE_LEN + ciphertext.len());
-    sealed.extend_from_slice(nonce.as_slice());
+    sealed.extend_from_slice(&nonce);
     sealed.extend_from_slice(&ciphertext);
     Ok(format!(
         "{PREFIX}.{}.{}",
@@ -203,10 +203,11 @@ pub fn open(passphrase: &Passphrase, container: &str) -> Result<Vec<u8>, ApiErro
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| internal())?;
     key.zeroize();
     let (nonce, ciphertext) = sealed.split_at(NONCE_LEN);
+    let nonce: [u8; NONCE_LEN] = nonce.try_into().map_err(|_| internal())?;
     let aad = aad(header.envelope);
     cipher
         .decrypt(
-            Nonce::from_slice(nonce),
+            &Nonce::from(nonce),
             Payload {
                 msg: ciphertext,
                 aad: &aad,

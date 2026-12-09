@@ -368,7 +368,8 @@ jobs:
     runs-on: macos-15-intel
     if: always() && (inputs.job == 'all' || inputs.job == 'macos-desktop')
     continue-on-error: false
-    timeout-minutes: 40
+    # 退出路径用例需要另编译一套 test profile 的 Tauri 依赖，留出额外余量。
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
@@ -380,6 +381,12 @@ jobs:
       - name: Build the desktop bundle
         shell: bash
         run: cargo run -q -p xtask -- desktop-build
+      # `REQ-RUNTIME-006` 的退出路径只在桌面宿主 crate 里可测；`rust` job 跑的是
+      # workspace，不包含 `src-tauri`。这里跑退出钩子用例：应用退出时受监督内核
+      # 被停掉，且没有残留进程。假内核是脚本，不需要真实 Chromium。
+      - name: Host exit-path tests (REQ-RUNTIME-006)
+        shell: bash
+        run: cargo test --manifest-path src-tauri/Cargo.toml --test exit --locked
       - name: PERF-001 cold start
         shell: bash
         run: |
