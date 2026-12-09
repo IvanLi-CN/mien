@@ -2741,6 +2741,8 @@ mod tests {
         );
         assert!(shared.contains(&"known issue".to_owned()));
         assert_eq!(deployment_limitations(&manifest, false), manifest);
+    }
+
     // VER-RUNTIME-002
     /// 就绪前退出必须落库为 `crashed`：行与监督器终态一致，退出码被记录，
     /// 终态行不保留 `pid`/`pgid`，失败尝试也不得改写 `last_known_isolation`。
