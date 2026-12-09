@@ -70,7 +70,7 @@ fn boot_settles_a_running_row_without_metadata() {
 
     let (state_after, pid, pgid, isolation) = row(&pool);
     assert_eq!(
-        state_after, "crashed",
+        state_after, "stopped",
         "a restart must not leave a phantom `running` row"
     );
     assert_eq!(pid, None, "a settled row must not keep a pid");

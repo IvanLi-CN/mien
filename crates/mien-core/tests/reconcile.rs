@@ -1378,7 +1378,7 @@ async fn a_reused_pid_is_neither_claimed_nor_killed() {
             .iter()
             .find(|row| row.runtime_id == "rt-reused")
             .map(|row| row.state),
-        Some(RuntimeState::Crashed),
+        Some(RuntimeState::Stopped),
         "once the reused PID is gone the row settles"
     );
 }
@@ -1559,7 +1559,7 @@ async fn an_unconfirmed_group_keeps_stopping_and_its_port() {
             .iter()
             .find(|row| row.runtime_id == "rt-unknown")
             .map(|row| row.state),
-        Some(RuntimeState::Crashed),
+        Some(RuntimeState::Stopped),
         "a confirmed exit settles the row"
     );
 }
