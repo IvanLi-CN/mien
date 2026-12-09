@@ -65,7 +65,7 @@
 
 - The system MUST support Docker headful launch using one shared Xvfb display and openbox window manager, with the display resolution configured at container start.
 - Inputs: `MIEN_SCREEN`（默认 `1920x1080x24`）、`DISPLAY=:99`、档案窗口尺寸。
-- Outputs: 内核连接到 Xvfb；openbox 运行；窗口尺寸按档案设置；`screen.*` 为共享显示值并在 UI 中说明。
+- Outputs: 内核连接到 Xvfb；openbox 运行；窗口尺寸按档案设置；共享显示是部署配置（容器启动时的 `MIEN_SCREEN` 与 `DISPLAY`），同一容器内的运行时共享同一个值，因此不作为运行时字段返回，改由运行时 `limitations` 说明该限制并在 UI 中呈现。
 
 ### REQ-RUNTIME-008
 
@@ -193,7 +193,7 @@
 
 ### VER-RUNTIME-007
 
-- Method: 在 Docker 中以默认和自定义 `MIEN_SCREEN` 启动有头档案，读取 `screen.*` 与窗口尺寸。
+- Method: 在 Docker 中以默认和自定义 `MIEN_SCREEN` 启动有头档案，读取 `limitations` 与窗口尺寸。
 - covers: `REQ-RUNTIME-007`
 - Pass condition: Xvfb 与 openbox 运行；屏幕值与配置一致；窗口尺寸按档案设置；UI 显示共享显示限制。
 
