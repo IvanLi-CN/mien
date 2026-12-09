@@ -90,6 +90,14 @@ fn kernel_processes(runtime_id: &str) -> Vec<String> {
 
 /// 已迁移的数据根、一个直连档案与它的内核脚本。
 fn fixture(name: &str) -> (TempDir, PathBuf, SqlitePool, String, PathBuf) {
+    fixture_with_automation(name, false)
+}
+
+/// [`fixture`] with an explicit `automation_api` preference.
+fn fixture_with_automation(
+    name: &str,
+    automation_api: bool,
+) -> (TempDir, PathBuf, SqlitePool, String, PathBuf) {
     let directory = TempDir::new().expect("temp dir");
     let root = directory.path().join("data");
     std::fs::create_dir_all(&root).expect("data root");
@@ -107,10 +115,53 @@ fn fixture(name: &str) -> (TempDir, PathBuf, SqlitePool, String, PathBuf) {
             kernel_version: manifest.kernel_version,
             mode: ProfileMode::Headful,
             // 脚本内核没有 CDP：关闭自动化后启动以「进程存活 + 宽限」判定就绪。
-            automation_api: false,
+            automation_api,
         }))
         .expect("create");
     (directory, root, pool, profile.id.0, kernel)
+}
+
+// VER-RUNTIME-002
+/// 就绪前退出：内核已拉起但自己退出，控制面必须把行写成 `crashed`。
+///
+/// 这是 `starting -> stopping -> crashed` 的落库面：行与监督器快照一致，
+/// 退出码被记录，终态行不保留 `pid`/`pgid`。
+#[test]
+fn a_readiness_exit_is_persisted_as_crashed() {
+    if !cfg!(target_os = "macos") {
+        eprintln!(
+            "skipped: the seatbelt gate only confirms on macOS; a script kernel cannot sandbox on Linux"
+        );
+        return;
+    }
+    let (_directory, root, pool, profile_id, kernel) =
+        fixture_with_automation("db-readiness-exit", true);
+    // 自动化启动会等 `DevToolsActivePort`：让内核在就绪前自己退出。
+    std::fs::write(&kernel, "#!/bin/sh\nexit 7\n").expect("write kernel");
+    let app = state(&root, pool.clone(), Some(kernel));
+    let rt = runtime();
+
+    let error = rt
+        .block_on(profiles::start(&app, &profile_id))
+        .expect_err("a kernel that exits before readiness never reaches running");
+    assert_eq!(error.code.as_str(), "RUNTIME_CDP_TIMEOUT");
+    assert_eq!(db_state(&pool, &profile_id), "crashed");
+    assert_eq!(final_state(&app, &profile_id), RuntimeState::Crashed);
+    let (exit_code, pid, pgid): (Option<i64>, Option<i64>, Option<i64>) = rt
+        .block_on(async {
+            sqlx::query_as("SELECT exit_code,pid,pgid FROM runtimes WHERE profile_id=?1")
+                .bind(&profile_id)
+                .fetch_one(&pool)
+                .await
+        })
+        .expect("runtime row");
+    assert_eq!(exit_code, Some(7), "the exit code must reach the row");
+    assert_eq!(pid, None);
+    assert_eq!(pgid, None);
+    assert!(
+        kernel_processes(&format!("rt-{profile_id}")).is_empty(),
+        "a crashed-before-ready runtime must not leave a kernel process"
+    );
 }
 
 // VER-RUNTIME-002
