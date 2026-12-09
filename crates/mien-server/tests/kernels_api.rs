@@ -243,7 +243,8 @@ fn the_list_exposes_manifest_fields_instead_of_a_bare_version() {
                 .is_some_and(|flags| !flags.is_empty())
         );
         assert!(row["headless_chrome_ua_patch"].is_boolean());
-        assert_eq!(row["sandbox_kind"], "seatbelt");
+        let expected_sandbox = AppState::manifest().expect("manifest").sandbox_kind.clone();
+        assert_eq!(row["sandbox_kind"], expected_sandbox.as_str());
         assert_eq!(row["network_controls"]["ipv6_mode"], "block");
         assert_eq!(row["binary_sha256"], "b".repeat(64));
     });
