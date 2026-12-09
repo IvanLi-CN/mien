@@ -412,6 +412,112 @@ fn shutdown_timeout_is_reported_truthfully_and_does_not_block_other_rows() {
     wait_until_exit(&rt, fine_pid);
 }
 
+/// VER-RUNTIME-019：停止预算耗尽、进程组退出未被确认时，行保持 `stopping`，
+/// 四个绑定、端口租约与出站引用原样保留；终态只能由后续重试写入。
+#[test]
+fn an_abandoned_stop_keeps_stopping_with_its_bindings_and_port() {
+    let rt = runtime();
+    let (dir, pool) = data_root();
+    let root = dir.path().join("data");
+    let supervisor = Arc::new(RuntimeSupervisor::new(&root));
+    let kernel = fake_kernel(&root, "ignore-term-bindings.sh", true);
+    let profile_id = ProfileId::new();
+    let pid = start_runtime(&rt, &supervisor, &pool, &root, &kernel, &profile_id);
+    wait_for_marker(&kernel);
+
+    // 行上的四个绑定与出站引用属于停止前必须快照的资源；清理未完成时它们
+    // 不得被递减或清空。
+    let key = format!("out:{}", profile_id.0);
+    rt.block_on(async {
+        sqlx::query(
+            "UPDATE runtimes SET proxy_port=34567, proxy_inbound_tag=?1, \
+             proxy_outbound_key=?2, proxy_rule_tag=?3 WHERE profile_id=?4",
+        )
+        .bind(format!("rt:{}:in", profile_id.0))
+        .bind(&key)
+        .bind(format!("rt:{}:rule", profile_id.0))
+        .bind(&profile_id.0)
+        .execute(&pool)
+        .await
+        .expect("proxy bindings");
+        sqlx::query(
+            "INSERT INTO proxy_outbounds (outbound_key,route_key_json,ref_count,created_at,updated_at) \
+             VALUES (?1,'{}',1,'2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')",
+        )
+        .bind(&key)
+        .execute(&pool)
+        .await
+        .expect("outbound row");
+    });
+
+    supervisor.begin_shutdown();
+    // 1s 预算远小于单行 5s 宽限：停止任务被取消，进程组退出没有被确认。
+    let report = rt.block_on(stop_runtimes_unless(
+        &supervisor,
+        Some(&pool),
+        Duration::from_secs(1),
+        std::future::pending::<()>(),
+    ));
+    assert!(
+        report
+            .unfinished
+            .iter()
+            .any(|(id, state)| id == &profile_id.0 && *state == "stopping"),
+        "the abandoned stop must be reported as stopping: {report:?}"
+    );
+
+    let (state, pid_column, pgid_column, isolation, _) = row(&rt, &pool, &profile_id);
+    assert_eq!(
+        state, "stopping",
+        "an unconfirmed exit keeps the row `stopping`"
+    );
+    assert!(pid_column.is_some(), "the pid stays attributable");
+    assert!(pgid_column.is_some(), "the pgid stays attributable");
+    assert_eq!(
+        isolation, "unsandboxed",
+        "last_known_isolation survives a failed cleanup"
+    );
+
+    let inbound = format!("rt:{}:in", profile_id.0);
+    let rule = format!("rt:{}:rule", profile_id.0);
+    let (port, inbound_tag, outbound_key, rule_tag): (
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = rt
+        .block_on(async {
+            sqlx::query_as(
+                "SELECT proxy_port,proxy_inbound_tag,proxy_outbound_key,proxy_rule_tag \
+                 FROM runtimes WHERE profile_id=?1",
+            )
+            .bind(&profile_id.0)
+            .fetch_one(&pool)
+            .await
+        })
+        .expect("runtime row");
+    assert_eq!(port, Some(34567), "the port lease is kept");
+    assert_eq!(inbound_tag.as_deref(), Some(inbound.as_str()));
+    assert_eq!(outbound_key.as_deref(), Some(key.as_str()));
+    assert_eq!(rule_tag.as_deref(), Some(rule.as_str()));
+    let ref_count: i64 = rt
+        .block_on(async {
+            sqlx::query_scalar("SELECT ref_count FROM proxy_outbounds WHERE outbound_key=?1")
+                .bind(&key)
+                .fetch_one(&pool)
+                .await
+        })
+        .expect("outbound ref_count");
+    assert_eq!(
+        ref_count, 1,
+        "a non-terminal row keeps its outbound reference"
+    );
+
+    // 收尾：这条内核忽略 SIGTERM，只能强杀，避免影响同机后续用例。
+    supervisor.force_kill(&format!("rt-{}", profile_id.0)).ok();
+    wait_until_exit(&rt, pid);
+}
+
 /// 终态行不在活动集合里：关闭路径不重写 `stopped`/`crashed`/`failed`。
 #[test]
 fn shutdown_leaves_terminal_rows_alone() {
