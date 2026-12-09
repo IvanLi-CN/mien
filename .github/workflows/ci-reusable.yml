@@ -477,6 +477,7 @@ jobs:
     needs: [integration]
     if: always() && (inputs.job == 'all' || inputs.job == 'proxy-e2e')
     continue-on-error: false
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
@@ -506,3 +507,17 @@ jobs:
           set -euo pipefail
           # 不走 skip 分支：变量已设置，任何 skip 都是配置错误。
           cargo test -p mien-core --test proxy_e2e -- --nocapture --test-threads=1
+      # VER-FP-017 / VER-PROXY-011: a proxied profile must reach an IPv6-only
+      # target through the shared engine and make no direct IPv6 connection.
+      # The script enables Docker IPv6 (disposable runner), builds the harness
+      # from the production runtime base, and asserts both the target's peer
+      # log and a host-side packet capture. It is Linux-only by construction.
+      - name: IPv6-only egress fixture
+        shell: bash
+        env:
+          MIEN_XRAY_BIN: ${{ github.workspace }}/target/proxy-assets/xray/xray
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tcpdump
+          bash fixtures/network/ipv6/run.sh
