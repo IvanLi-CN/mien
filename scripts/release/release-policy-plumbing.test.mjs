@@ -18,6 +18,7 @@ import {
   selectCiPrRun,
   selectJob,
   selectMergedPr,
+  selectVerifyJob,
 } from "./github-facts.mjs";
 import { buildManifest, listAssets, parseSums, sha256File } from "./release-manifest.mjs";
 
@@ -75,6 +76,24 @@ test("a named job is selected by exact name, not by position", () => {
   ];
   assert.equal(selectJob(jobs, "verify").conclusion, "failure");
   assert.equal(selectJob(jobs, "package-smoke"), null);
+});
+
+test("a reusable verify workflow is aggregated from its expanded members", () => {
+  const expanded = [
+    { name: "verify / lint", conclusion: "success" },
+    { name: "verify / rust", conclusion: "success" },
+  ];
+  assert.deepEqual(selectVerifyJob(expanded), { name: "verify", conclusion: "success" });
+  assert.deepEqual(
+    selectVerifyJob([...expanded, { name: "verify / web", conclusion: "failure" }]),
+    { name: "verify", conclusion: "failure" },
+    "one red member must redden the gate",
+  );
+  assert.equal(selectVerifyJob([{ name: "lint", conclusion: "success" }]), null);
+  assert.deepEqual(selectVerifyJob([{ name: "verify", conclusion: "failure" }]), {
+    name: "verify",
+    conclusion: "failure",
+  });
 });
 
 test("the assembled record has a null for every missing fact", () => {
