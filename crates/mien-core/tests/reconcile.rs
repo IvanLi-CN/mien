@@ -118,7 +118,6 @@ fn seed(root: &Path, runtime_id: &str, binary: &Path, pid: u32, state: &str) {
         "mode": "headful",
         "isolation": "enforced",
         "direct": true,
-        "proxy_port": null,
         "pid": pid,
         "pgid": pid,
         "cdp_port": null,
@@ -603,6 +602,133 @@ async fn non_terminal_rows_settle_without_a_live_kernel() {
         mien_core::runtime::RuntimeState::Stopped,
         "a terminal row must not be rewritten"
     );
+}
+
+// VER-RUNTIME-012
+/// `starting` 中段强杀：控制面在启动事务里被杀，行留在 `starting`，内核已不在。
+///
+/// 对账必须结算这一行，不能留下幻影 `running`，也不能产生第二颗内核；结算只
+/// 发生一次，第二次对账没有可清理的行。
+///
+/// SPEC 要求中断行经 `stopping` 清理后写 `stopped`；当前 `reconcile_entry` 把
+/// 无法观察到退出的行直接记为 `crashed`，`VER-RUNTIME-012` 因此仍是 `pending`。
+/// 这条用例不断言最终状态名，只钉住与状态名无关的结算契约。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mid_starting_kill_settles_without_a_phantom_running() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+    // 启动事务在 spawn 前后被强杀：行已经写入，进程从未存在。
+    let dead_pid = 4_000_000_u32;
+    seed(
+        &root,
+        "rt-mid-start",
+        Path::new("/nonexistent/mien-kernel"),
+        dead_pid,
+        "starting",
+    );
+
+    let supervisor = RuntimeSupervisor::new(&root);
+    let outcomes = supervisor.reconcile().await.expect("reconcile");
+    let rows: Vec<_> = outcomes
+        .iter()
+        .filter(|row| row.runtime_id == "rt-mid-start")
+        .collect();
+    assert_eq!(rows.len(), 1, "one settlement per interrupted runtime");
+    let row = rows[0];
+    assert_ne!(
+        row.state,
+        RuntimeState::Running,
+        "an interrupted start must never become a phantom running row"
+    );
+    assert!(
+        row.state.is_terminal(),
+        "the interrupted row must settle, got {:?}",
+        row.state
+    );
+    assert_eq!(row.pid, None, "a settled row must drop its pid");
+    assert_eq!(row.pgid, None, "a settled row must drop its pgid");
+    assert!(
+        !root.join("rt-mid-start").join("runtime.json").exists(),
+        "settled metadata must be removed"
+    );
+    assert!(!process_alive(dead_pid));
+    assert_no_kernel_process("rt-mid-start").await;
+
+    // 结算只发生一次：第二次对账不再返回这一行，也不会重写终态。
+    let again = supervisor.reconcile().await.expect("second reconcile");
+    assert!(
+        again.iter().all(|row| row.runtime_id != "rt-mid-start"),
+        "a settled row must not be reconciled twice"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// VER-RUNTIME-012
+/// `stopping` 中段强杀：清理事务被强杀，行留在 `stopping`，内核已不在。
+///
+/// 对账必须完成清理并只结算一次。`proxy_port` 随快照交给调用方，调用方在写终
+/// 态的同一事务里释放绑定；重复结算会让绑定与引用被释放两次，所以这里同时断
+/// 言只有一条结果、第二次对账为空。
+///
+/// 与上一条相同，SPEC 要求写 `stopped`，当前实现对账写 `crashed`；这里不断言
+/// 最终状态名（`VER-RUNTIME-012` 仍是 `pending`）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mid_stopping_kill_completes_the_cleanup_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+    let dead_pid = 4_000_000_u32;
+    seed(
+        &root,
+        "rt-mid-stop",
+        Path::new("/nonexistent/mien-kernel"),
+        dead_pid,
+        "stopping",
+    );
+
+    let supervisor = RuntimeSupervisor::new(&root);
+    let outcomes = supervisor.reconcile().await.expect("reconcile");
+    let rows: Vec<_> = outcomes
+        .iter()
+        .filter(|row| row.runtime_id == "rt-mid-stop")
+        .collect();
+    assert_eq!(
+        rows.len(),
+        1,
+        "a duplicate settlement would release the binding twice"
+    );
+    let row = rows[0];
+    assert_ne!(
+        row.state,
+        RuntimeState::Running,
+        "an interrupted stop must never become a phantom running row"
+    );
+    assert!(
+        row.state.is_terminal(),
+        "the interrupted row must settle, got {:?}",
+        row.state
+    );
+    assert_eq!(row.pid, None, "a settled row must drop its pid");
+    assert_eq!(row.pgid, None, "a settled row must drop its pgid");
+    assert_eq!(
+        row.proxy_port,
+        Some(41400),
+        "the snapshot must carry the lease to the caller that releases it"
+    );
+    assert!(
+        !root.join("rt-mid-stop").join("runtime.json").exists(),
+        "settled metadata must be removed"
+    );
+    assert!(!process_alive(dead_pid));
+    assert_no_kernel_process("rt-mid-stop").await;
+
+    let again = supervisor.reconcile().await.expect("second reconcile");
+    assert!(
+        again.iter().all(|row| row.runtime_id != "rt-mid-stop"),
+        "a settled row must not be reconciled twice"
+    );
+    let _ = std::fs::remove_dir_all(root);
 }
 
 // ---------------------------------------------------------------------------
@@ -1185,6 +1311,7 @@ async fn a_dead_kernel_settles_while_the_engine_stays_live() {
     );
 }
 
+// VER-RUNTIME-012
 // VER-PROXY-023
 /// PID 复用：记录里的 PID 已属于别的进程，既不能认作当前运行时，也不能误杀；
 /// 无法确认退出时保留 `stopping`、端口与绑定，不产生第二颗内核。
@@ -1256,6 +1383,97 @@ async fn a_reused_pid_is_neither_claimed_nor_killed() {
     );
 }
 
+// VER-RUNTIME-012
+/// PID 复用的第二种形态：命令行里有内核路径，但 runtime id 属于别的运行时。
+///
+/// 归属必须同时匹配内核路径与本应用 runtime id；只匹配路径时进程可能属于另一
+/// 个运行时，也可能只是用户自己启动了同一个内核。两种都不能认领、不能误杀。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reused_pid_with_a_foreign_runtime_id_is_not_claimed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("data");
+    std::fs::create_dir_all(&root).expect("data root");
+    let holder = script(
+        &root,
+        "other-runtime.sh",
+        "#!/bin/sh\nwhile :; do sleep 1; done\n",
+    );
+    // 命令行同时带内核路径（`/bin/sh`）与另一个 runtime id。
+    let mut other = std::process::Command::new("/bin/sh")
+        .args([
+            holder.display().to_string(),
+            "/bin/sh".into(),
+            "--mien-runtime-id=rt-other".into(),
+        ])
+        .process_group(0)
+        .spawn()
+        .expect("process of another runtime");
+    let reused_pid = other.id();
+    seed(
+        &root,
+        "rt-alien",
+        Path::new("/bin/sh"),
+        reused_pid,
+        "running",
+    );
+    assert!(process_alive(reused_pid), "the reused PID must be live");
+    assert!(
+        !mien_core::runtime::probe::process_belongs_to(
+            reused_pid,
+            Path::new("/bin/sh"),
+            "rt-alien"
+        ),
+        "the runtime id must not match"
+    );
+
+    let supervisor = RuntimeSupervisor::new(&root);
+    let outcomes = supervisor.reconcile().await.expect("reconcile");
+    let row = outcomes
+        .iter()
+        .find(|row| row.runtime_id == "rt-alien")
+        .expect("reconciled row");
+    assert_eq!(
+        row.state,
+        RuntimeState::Stopping,
+        "a process owned by another runtime is not a confirmed exit"
+    );
+    assert_eq!(
+        row.pid,
+        Some(reused_pid),
+        "the evidence is kept for a retry"
+    );
+    assert!(
+        process_alive(reused_pid),
+        "a process this app cannot claim must survive"
+    );
+    assert!(
+        root.join("rt-alien").join("runtime.json").exists(),
+        "an unconfirmed owner keeps its metadata"
+    );
+    // 没有重复内核：没有任何进程带本运行时的命令行。
+    let duplicate = std::process::Command::new("pgrep")
+        .args(["-f", "--", "--mien-runtime-id=rt-alien"])
+        .output()
+        .expect("pgrep");
+    assert!(
+        String::from_utf8_lossy(&duplicate.stdout).trim().is_empty(),
+        "another runtime's PID must not be claimed as this runtime's kernel"
+    );
+
+    let _ = other.kill();
+    let _ = other.wait();
+    let settled = supervisor.reconcile().await.expect("second reconcile");
+    assert!(
+        settled
+            .iter()
+            .find(|row| row.runtime_id == "rt-alien")
+            .is_some_and(|row| row.state.is_terminal()),
+        "once the reused PID is gone the row settles"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// VER-RUNTIME-012
 // VER-PROXY-023
 /// 归属未知：记录 PID 已消失但进程组仍有活成员，无法确认旧内核退出；保留
 /// `stopping`、端口与绑定，确认退出后才结算。
