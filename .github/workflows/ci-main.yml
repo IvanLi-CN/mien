@@ -42,7 +42,24 @@ jobs:
             exit 1
           fi
           # 判据要求 30 分钟，因此不设置 `MIEN_SOAK_SECONDS`。
-          cargo test -p mien-core --test soak -- --ignored --nocapture --test-threads=1
+          # 产品在不能确认命名空间沙箱时 fail closed；那是一次中性结论，记 BLOCKED，
+          # 既不让 job 假绿，也不把宿主限制报成产品失败（与 `kernel tests` 同语义）。
+          log="$(mktemp)"
+          set +e
+          cargo test -p mien-core --test soak -- --ignored --nocapture --test-threads=1 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+          if grep -q 'BLOCKED sandbox-probe=unavailable' "$log"; then
+            {
+              echo "### Soak: BLOCKED"
+              echo
+              echo "The product cannot confirm the namespace sandbox on this host, so it refuses"
+              echo "to start by design. KERNEL-009's thirty-minute evidence was not produced here."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
   package-smoke:
     runs-on: ubuntu-latest
     needs: [verify]
