@@ -552,7 +552,7 @@ const MAX_FILTER_PAGES: usize = 20;
 pub struct AppState {
     data_root: PathBuf,
     repository: SqliteProfileRepository,
-    supervisor: RuntimeSupervisor,
+    supervisor: Arc<RuntimeSupervisor>,
     manifest: CapabilityManifest,
     schema_version: u32,
     kernel_bin: Option<PathBuf>,
@@ -593,7 +593,7 @@ impl AppState {
         let pool = open_and_migrate(&data_root.join("mien.db"))?;
         let schema_version = mien_core::storage::current_version(&pool)?;
         let repository = SqliteProfileRepository::new(pool, &data_root)?;
-        let supervisor = RuntimeSupervisor::new(&data_root);
+        let supervisor = Arc::new(RuntimeSupervisor::new(&data_root));
         let manifest = load_pinned_manifest()?;
         let (xray_bin, xray_sha256) = xray_bin(&data_root);
         let check_url = std::env::var(PROXY_CHECK_URL_ENV)
@@ -662,6 +662,11 @@ impl AppState {
     #[allow(dead_code)]
     pub fn pool(&self) -> &mien_core::storage::profile::SqlitePool {
         self.repository.pool()
+    }
+
+    /// 运行时监督器；退出钩子与集成测试需要驱动同一实例。
+    pub fn supervisor(&self) -> &Arc<RuntimeSupervisor> {
+        &self.supervisor
     }
 
     pub fn schema_version(&self) -> u32 {

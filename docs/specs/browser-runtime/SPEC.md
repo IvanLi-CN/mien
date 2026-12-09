@@ -59,7 +59,7 @@
 
 - The system MUST support headful launch on macOS by executing the kernel binary directly and using the host display.
 - Inputs: macOS 宿主、有头模式、窗口尺寸。
-- Outputs: 可见浏览器窗口；不使用 `open -a` 等丢失参数的方式；应用退出时受监督进程被停止或明确转为孤儿清理。
+- Outputs: 有头启动成功；内核二进制直接执行且 `argv` 完整，不使用 `open -a` 等丢失参数的方式；自动化开启时回环 CDP 端点可连接；应用退出时受监督进程被停止或明确转为孤儿清理，退出钩子使用有界预算。
 
 ### REQ-RUNTIME-007
 
@@ -187,9 +187,9 @@
 
 ### VER-RUNTIME-006
 
-- Method: 在 macOS Apple Silicon 上通过桌面应用启动有头档案。
+- Method: 用真实内核以有头模式启动档案并连接 CDP 端点；再退出桌面应用（或驱动 `RunEvent::ExitRequested`/`Exit` 调用的同一退出函数），检查受监督进程与运行时记录。
 - covers: `REQ-RUNTIME-006`
-- Pass condition: 浏览器窗口出现；进程参数完整；退出应用后进程被停止或进入可清理状态。
+- Pass condition: 有头启动成功，真实进程命令行含内核路径与完整参数且不含 `--headless`（因此不经过 `open -a` 这类丢失参数的路径）；自动化开启时回环 CDP 端点可连接；退出钩子在有界预算内停止全部受监督内核，进程组消失、记录不再处于 `running`，未停干净的记录保留真实状态等待对账。
 
 ### VER-RUNTIME-007
 

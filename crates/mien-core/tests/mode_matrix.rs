@@ -226,6 +226,16 @@ async fn three_modes_launch_with_explicit_guarantees() {
             mode.as_str()
         );
 
+        // 有头 + 自动化：CDP 必须是真实监听的服务，而不只是状态里的一个数字。
+        // `REQ-RUNTIME-006` 的“CDP 可达”由这条断言在 `kernel tests` job 里回答。
+        if mode == ProfileMode::Headful {
+            let port = started.snapshot.cdp_port.expect("headful CDP port");
+            assert!(
+                std::net::TcpStream::connect(("127.0.0.1", port)).is_ok(),
+                "headful CDP must accept connections on 127.0.0.1:{port}"
+            );
+        }
+
         // 宿主交互必须被压住：任何模式都不得弹钥匙串或默认浏览器对话框。
         for flag in mien_core::runtime::supervisor::LAUNCHER_FLAGS {
             assert!(

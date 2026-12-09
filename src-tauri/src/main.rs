@@ -15,6 +15,7 @@ compile_error!(
 );
 
 mod commands;
+mod lifecycle;
 mod state;
 
 use tauri::Manager;
@@ -27,7 +28,7 @@ fn main() {
         )
         .init();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .setup(|app| {
             let state = state::AppState::open()?;
             // Reconciliation must run before the first start request: only rows
@@ -86,6 +87,21 @@ fn main() {
             commands::profile_logs,
             commands::audit_events,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("mien-desktop 启动失败");
+
+    // 退出时必须停掉受监督内核（REQ-RUNTIME-006）：`ExitRequested` 与 `Exit`
+    // 都可能到达，一次性闸门保证只跑一遍关闭。预算在启动时读一次，退出路径
+    // 不再解析环境变量。
+    let budget = mien_server::shutdown::shutdown_budget();
+    let shutdown = lifecycle::ExitShutdown::new();
+    app.run(move |handle, event| {
+        if matches!(
+            event,
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+        ) {
+            let state = handle.state::<state::AppState>();
+            shutdown.sweep(state.inner(), budget);
+        }
+    });
 }

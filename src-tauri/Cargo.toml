@@ -11,6 +11,10 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 mien-core = { path = "../crates/mien-core" }
+# 桌面退出路径复用服务端的关闭实现（`mien_server::shutdown`），不在宿主里再写
+# 一份“停掉全部受监督内核”的逻辑：REQ-RUNTIME-006 要求应用退出时停止这些进程，
+# 两份实现会各自漂移。
+mien-server = { path = "../crates/mien-server" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # tauri 的 build script 用 `dev = !custom-protocol` 选择页面来源：启用时嵌入
