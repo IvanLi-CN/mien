@@ -2253,7 +2253,7 @@ async fn persist_rows_without_metadata(pool: &SqlitePool, covered: &[&str]) -> R
         }
         tracing::warn!(
             profile_id = %profile_id,
-            "runtime row has no runtime metadata after restart; settling it as crashed"
+            "runtime row has no runtime metadata after restart; settling it as stopped"
         );
         let mut transaction = pool.begin().await.map_err(|error| {
             tracing::warn!(%error, %profile_id, "cannot open the reconcile transaction");
@@ -2268,7 +2268,7 @@ async fn persist_rows_without_metadata(pool: &SqlitePool, covered: &[&str]) -> R
                 );
             })?;
         sqlx::query(
-            "UPDATE runtimes SET state='crashed', pid=NULL, pgid=NULL, updated_at=?1 \
+            "UPDATE runtimes SET state='stopped', pid=NULL, pgid=NULL, updated_at=?1 \
              WHERE profile_id=?2",
         )
         .bind(mien_server_timestamp())

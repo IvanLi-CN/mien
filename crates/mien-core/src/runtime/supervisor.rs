@@ -1286,13 +1286,14 @@ impl RuntimeSupervisor {
             }
         }
         // 终态行不该被对账改写。正常停止会删掉 `runtime.json`，所以走到这里
-        // 说明文件是异常残留；把它改成 `crashed` 等于凭空造一次崩溃，而原先
-        // 记下的 `stopped`/`failed` 才是真实结论。非终态行没有内核可归属时
-        // 才结算为 `crashed`。
+        // 说明文件是异常残留；原先记下的 `stopped`/`failed` 才是真实结论。
+        // 非终态行（`starting`/`stopping` 中断行，或内核已退出、不能安全接管的
+        // `running` 行）按 REQ-RUNTIME-012 经 `stopping` 执行同一 teardown 后
+        // 写 `stopped`；`crashed` 只属于监控器实时看到的意外退出（REQ-RUNTIME-010）。
         let settled = if metadata.state.is_terminal() {
             metadata.state
         } else {
-            RuntimeState::Crashed
+            RuntimeState::Stopped
         };
         reconciled_snapshot(metadata, settled)
     }
