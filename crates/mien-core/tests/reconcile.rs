@@ -186,11 +186,11 @@ async fn reconcile_kills_only_attributable_leftovers() {
 
     assert_eq!(
         by_id("rt-left").map(|row| row.state),
-        Some(RuntimeState::Crashed)
+        Some(RuntimeState::Stopped)
     );
     assert_eq!(
         by_id("rt-left-dup").map(|row| row.state),
-        Some(RuntimeState::Crashed)
+        Some(RuntimeState::Stopped)
     );
     assert!(
         !mien_core::runtime::probe::process_group_has_live(left_pid as i32),
@@ -225,7 +225,7 @@ async fn reconcile_kills_only_attributable_leftovers() {
     );
     assert_eq!(
         by_id("rt-gone").map(|row| row.state),
-        Some(RuntimeState::Crashed)
+        Some(RuntimeState::Stopped)
     );
     assert!(!root.join("rt-gone").join("runtime.json").exists());
 
@@ -1281,8 +1281,8 @@ async fn a_dead_kernel_settles_while_the_engine_stays_live() {
         .expect("reconciled row");
     assert_eq!(
         row.state,
-        RuntimeState::Crashed,
-        "a dead kernel must settle"
+        RuntimeState::Stopped,
+        "a dead kernel must settle through stopping, not as a live crash"
     );
     assert_eq!(row.pid, None);
     assert_eq!(row.pgid, None);
