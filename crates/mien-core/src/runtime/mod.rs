@@ -17,5 +17,5 @@ pub use starter::{ProxyAttach, ProxyAttachment, StartProfile, StartedProfile};
 pub use state::{Isolation, RuntimeState};
 pub use supervisor::{
     RestartPolicy, RuntimeEvent, RuntimeEventPayload, RuntimeOptions, RuntimeSnapshot,
-    RuntimeSupervisor, StopOutcome,
+    RuntimeSupervisor, RuntimeTransition, RuntimeTransitionSink, StopOutcome, TransitionSource,
 };

@@ -357,7 +357,6 @@ impl AppState {
         let profiles = db
             .as_ref()
             .and_then(|pool| SqliteProfileRepository::new(pool.clone(), &data_root).ok());
-        let supervisor = Arc::new(RuntimeSupervisor::new(&data_root));
         Self::build(
             data_root,
             db_path,
@@ -366,7 +365,6 @@ impl AppState {
             Arc::new(AuthState::default()),
             None,
             profiles,
-            supervisor,
             std::env::var_os(KERNEL_BIN_ENV).map(PathBuf::from),
             allow_direct_egress_from_env(),
         )
@@ -381,7 +379,6 @@ impl AppState {
         auth: Arc<AuthState>,
         tokens: Option<Arc<crate::tokens::store::TokenStore>>,
         profiles: Option<SqliteProfileRepository>,
-        supervisor: Arc<RuntimeSupervisor>,
         kernel_bin: Option<PathBuf>,
         allow_direct_egress: bool,
     ) -> Self {
@@ -389,6 +386,14 @@ impl AppState {
         let containment: Arc<dyn mien_core::runtime::ContainmentProbe> = Arc::new(
             crate::profiles::containment::ServerContainment::new(&data_root),
         );
+        // 运行时转移订阅：有数据库时每条转移写入事件流，监视循环的终态写回
+        // `runtimes`（REQ-RUNTIME-002）。没有数据库时监督器保持无订阅者。
+        let supervisor = Arc::new(match db.as_ref() {
+            Some(pool) => {
+                crate::runtime_events::install(RuntimeSupervisor::new(&data_root), pool.clone())
+            }
+            None => RuntimeSupervisor::new(&data_root),
+        });
         Self {
             inner: Arc::new(Inner {
                 data_root,
@@ -525,7 +530,6 @@ impl AppState {
 
         let repository = SqliteProfileRepository::new(pool.clone(), data_root)
             .map_err(|_| CoreError::Storage)?;
-        let supervisor = Arc::new(RuntimeSupervisor::new(data_root));
         let state = Self::build(
             data_root.to_path_buf(),
             data_root.join(DATABASE_FILE),
@@ -534,7 +538,6 @@ impl AppState {
             Arc::new(auth),
             token_store(token_pool, data_root),
             Some(repository),
-            supervisor,
             std::env::var_os(KERNEL_BIN_ENV).map(PathBuf::from),
             allow_direct_egress_from_env(),
         )

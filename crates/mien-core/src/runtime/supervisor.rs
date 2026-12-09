@@ -360,6 +360,42 @@ pub struct RuntimeSnapshot {
     pub error_code: Option<String>,
 }
 
+/// 转移的发起方。
+///
+/// 控制面路径（启动/停止请求）在同一个请求里自己把终态写回 `runtimes`，并负责
+/// 删除代理资源与递减引用；监视循环、有界重启与引擎故障结算产生的终态没有请求
+/// 在等，只能由订阅者落库。两者都必须出现在事件流里（`REQ-RUNTIME-002`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransitionSource {
+    /// 请求处理路径；调用方自己写回终态行。
+    ControlPlane,
+    /// 监督器内部；终态行由订阅者写回。
+    Monitor,
+}
+
+/// 一次被接受的状态转移。
+///
+/// `snapshot` 是转移后的完整快照（含退出码与本次隔离结论），`detail` 已经脱敏，
+/// `ts` 与同一条 `runtime.<state>` 事件的时间戳相同。订阅者据此追加事件并在需要
+/// 时写回 `runtimes`。
+#[derive(Debug, Clone)]
+pub struct RuntimeTransition {
+    pub previous: RuntimeState,
+    pub snapshot: RuntimeSnapshot,
+    pub detail: Option<String>,
+    pub ts: String,
+    pub source: TransitionSource,
+}
+
+/// 状态转移订阅者。
+///
+/// `publish` 在监督器的工作线程上同步调用，可能持有该运行时的状态锁：实现必须
+/// 快速返回、不得回调监督器，需要 I/O 时交给自己的消费者。没有订阅者时监督器
+/// 照常工作（测试与桌面宿主直接构造它）。
+pub trait RuntimeTransitionSink: Send + Sync {
+    fn publish(&self, transition: &RuntimeTransition);
+}
+
 /// How a supervised process group came to rest.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StopOutcome {
@@ -410,6 +446,8 @@ pub(crate) struct RuntimeRecord {
     events: Arc<Mutex<Vec<RuntimeEvent>>>,
     /// 关闭闸门；与监督器共享，落下后不再拉起内核。
     shutting_down: Arc<AtomicBool>,
+    /// 转移订阅者；`None` 时只保留进程内事件，不写库。
+    sink: Option<Arc<dyn RuntimeTransitionSink>>,
 }
 
 #[derive(Debug, Clone)]
@@ -429,6 +467,7 @@ impl RuntimeRecord {
         events: Arc<Mutex<Vec<RuntimeEvent>>>,
         mode_args: ModeArgs,
         shutting_down: Arc<AtomicBool>,
+        sink: Option<Arc<dyn RuntimeTransitionSink>>,
     ) -> Result<Self, CoreError> {
         let logs = Arc::new(
             RuntimeLogs::new(options.data_dir.join("logs"))
@@ -458,6 +497,7 @@ impl RuntimeRecord {
             saw_renderers: std::sync::atomic::AtomicBool::new(false),
             events,
             shutting_down,
+            sink,
         })
     }
 
@@ -466,23 +506,38 @@ impl RuntimeRecord {
         target: RuntimeState,
         error_code: Option<String>,
         detail: Option<String>,
+        source: TransitionSource,
     ) -> Result<(), CoreError> {
         let mut state = self.state.lock().expect("runtime state lock");
+        let previous = state.state;
         // Re-entering the same state is a no-op: `stop` and the crash monitor
         // both observe terminal transitions, and the state machine must emit
         // each lifecycle event exactly once.
-        if state.state == target {
+        if previous == target {
             return Ok(());
         }
-        if !state::valid_transition(state.state, target) {
+        if !state::valid_transition(previous, target) {
             return Err(CoreError::InvalidTransition);
         }
         state.state = target;
         if error_code.is_some() {
             state.error_code = error_code.clone();
         }
+        // 发布发生在状态锁内：订阅者的通道发送不会回调监督器，而把入队与状态
+        // 更新串行化保证观察者看到的转移顺序就是状态机的顺序。文件租约写入
+        // 仍在锁外。
+        let snapshot = self.snapshot_of(&state);
+        let event = self.emit(&snapshot, error_code, detail);
+        if let Some(sink) = &self.sink {
+            sink.publish(&RuntimeTransition {
+                previous,
+                snapshot,
+                detail: event.payload.detail.clone(),
+                ts: event.ts.clone(),
+                source,
+            });
+        }
         drop(state);
-        self.emit(target, error_code, detail);
         self.persist_metadata();
         Ok(())
     }
@@ -493,40 +548,52 @@ impl RuntimeRecord {
         target: RuntimeState,
         error_code: Option<String>,
         detail: Option<String>,
+        source: TransitionSource,
     ) -> Result<(), CoreError> {
-        self.transition(target, error_code, detail)
+        self.transition(target, error_code, detail, source)
     }
 
-    fn emit(&self, state: RuntimeState, error_code: Option<String>, detail: Option<String>) {
-        let snapshot = self.snapshot();
+    fn emit(
+        &self,
+        snapshot: &RuntimeSnapshot,
+        error_code: Option<String>,
+        detail: Option<String>,
+    ) -> RuntimeEvent {
         let mut events = self.events.lock().expect("event lock");
         let sequence = events.len() as u64 + 1;
-        events.push(RuntimeEvent {
+        let event = RuntimeEvent {
             schema_version: "1".into(),
             id: format!("{}-{sequence}", self.options.runtime_id),
             sequence,
-            kind: state.event_name().into(),
+            kind: snapshot.state.event_name().into(),
             ts: crate::storage::now_utc(),
             request_id: None,
             payload: RuntimeEventPayload {
-                runtime_id: snapshot.runtime_id,
-                profile_id: snapshot.profile_id,
-                state,
+                runtime_id: snapshot.runtime_id.clone(),
+                profile_id: snapshot.profile_id.clone(),
+                state: snapshot.state,
                 mode: snapshot.mode,
                 isolation: snapshot.isolation,
                 direct: snapshot.direct,
                 reduced_assurance: snapshot.reduced_assurance,
-                ua_scope: snapshot.ua_scope,
+                ua_scope: snapshot.ua_scope.clone(),
                 proxy_port: snapshot.proxy_port,
                 exit_code: snapshot.exit_code,
-                error_code: error_code.or(snapshot.error_code),
+                error_code: error_code.or_else(|| snapshot.error_code.clone()),
                 detail: detail.map(|value| super::logs::redact(&value)),
             },
-        });
+        };
+        events.push(event.clone());
+        event
     }
 
     pub(crate) fn snapshot(&self) -> RuntimeSnapshot {
-        let state = self.state.lock().expect("runtime state lock").clone();
+        let state = self.state.lock().expect("runtime state lock");
+        self.snapshot_of(&state)
+    }
+
+    /// Build a snapshot from an already-locked state.
+    fn snapshot_of(&self, state: &RecordState) -> RuntimeSnapshot {
         RuntimeSnapshot {
             runtime_id: self.options.runtime_id.clone(),
             profile_id: self.options.profile_id.0.clone(),
@@ -546,7 +613,7 @@ impl RuntimeRecord {
             cdp_port: state.cdp_port,
             proxy_port: self.options.proxy_port,
             exit_code: state.exit_code,
-            error_code: state.error_code,
+            error_code: state.error_code.clone(),
         }
     }
 
@@ -672,12 +739,18 @@ impl RuntimeRecord {
             self.persistable_state(),
             RuntimeState::Starting | RuntimeState::Running | RuntimeState::Crashed
         ) {
-            let _ = self.transition(RuntimeState::Stopping, None, None);
+            let _ = self.transition(
+                RuntimeState::Stopping,
+                None,
+                None,
+                TransitionSource::Monitor,
+            );
         }
         let _ = self.transition(
             RuntimeState::Failed,
             Some(ErrorCode::ProxyEngineCrashed.as_str().to_owned()),
             Some("shared proxy engine rebuild window exhausted".into()),
+            TransitionSource::Monitor,
         );
         self.release_permit();
         true
@@ -964,6 +1037,8 @@ pub struct RuntimeSupervisor {
     admission: Arc<RuntimeAdmission>,
     /// 关闭闸门；与全部记录共享，落下后拒绝新启动。
     shutting_down: Arc<AtomicBool>,
+    /// 转移订阅者；`None` 时监督器不接触存储（测试与桌面宿主）。
+    sink: Option<Arc<dyn RuntimeTransitionSink>>,
 }
 
 impl RuntimeSupervisor {
@@ -974,6 +1049,7 @@ impl RuntimeSupervisor {
             root: root.into(),
             admission: RuntimeAdmission::default_limit(),
             shutting_down: Arc::new(AtomicBool::new(false)),
+            sink: None,
         }
     }
 
@@ -981,6 +1057,16 @@ impl RuntimeSupervisor {
     #[must_use]
     pub fn with_admission(mut self, admission: Arc<RuntimeAdmission>) -> Self {
         self.admission = admission;
+        self
+    }
+
+    /// 订阅每次被接受的状态转移。
+    ///
+    /// 订阅者同步执行，必须快速返回；控制面宿主用它把转移写回 `runtimes` 并
+    /// 追加事件（`REQ-RUNTIME-002`）。
+    #[must_use]
+    pub fn with_sink(mut self, sink: Arc<dyn RuntimeTransitionSink>) -> Self {
+        self.sink = Some(sink);
         self
     }
 
@@ -1074,6 +1160,7 @@ impl RuntimeSupervisor {
             self.events.clone(),
             mode_args,
             self.shutting_down.clone(),
+            self.sink.clone(),
         )?);
         {
             let mut records = self.records.lock().expect("records lock");
@@ -1086,11 +1173,21 @@ impl RuntimeSupervisor {
             *record.permit.lock().expect("permit lock") = Some(permit);
             records.insert(record.options.runtime_id.clone(), record.clone());
         }
-        record.transition(RuntimeState::Starting, None, None)?;
+        record.transition(
+            RuntimeState::Starting,
+            None,
+            None,
+            TransitionSource::ControlPlane,
+        )?;
         match record.start_inner(&admission).await {
             Ok(()) => {
                 *record.started_at.lock().expect("started_at lock") = Some(Instant::now());
-                record.transition(RuntimeState::Running, None, None)?;
+                record.transition(
+                    RuntimeState::Running,
+                    None,
+                    None,
+                    TransitionSource::ControlPlane,
+                )?;
                 spawn_monitor_record(record.clone());
                 Ok(record.snapshot())
             }
@@ -1106,13 +1203,18 @@ impl RuntimeSupervisor {
                     // exited on its own before readiness is a crash, not a
                     // launch failure (SPEC REQ-RUNTIME-002).
                     if !failure.kernel_spawned && record.options.proxy_port.is_none() {
-                        let _ =
-                            record.transition(RuntimeState::Failed, Some(error_code), Some(detail));
+                        let _ = record.transition(
+                            RuntimeState::Failed,
+                            Some(error_code),
+                            Some(detail),
+                            TransitionSource::ControlPlane,
+                        );
                     } else {
                         let _ = record.transition(
                             RuntimeState::Stopping,
                             Some(error_code.clone()),
                             None,
+                            TransitionSource::ControlPlane,
                         );
                         let _ = record.stop_process(record.options.stop_timeout).await;
                         let target = if failure.kernel_exited {
@@ -1120,7 +1222,12 @@ impl RuntimeSupervisor {
                         } else {
                             RuntimeState::Failed
                         };
-                        let _ = record.transition(target, Some(error_code), Some(detail));
+                        let _ = record.transition(
+                            target,
+                            Some(error_code),
+                            Some(detail),
+                            TransitionSource::ControlPlane,
+                        );
                     }
                     record.release_permit();
                 }
@@ -1316,12 +1423,17 @@ where
 {
     // Recorded before the transition so the monitor observes a user stop.
     record.mark_stop_requested();
-    record.transition(target, None, None)?;
+    record.transition(target, None, None, TransitionSource::ControlPlane)?;
     let outcome = teardown().await?;
     // 真实 teardown 自己会清；这里再清一次，保证注入的 teardown 不会把
     // pid/pgid 留在已 `stopped` 的记录上（`clear_process` 幂等）。
     record.clear_process();
-    record.transition(RuntimeState::Stopped, None, None)?;
+    record.transition(
+        RuntimeState::Stopped,
+        None,
+        None,
+        TransitionSource::ControlPlane,
+    )?;
     record.release_permit();
     Ok((record.snapshot(), outcome))
 }
@@ -1364,11 +1476,16 @@ async fn respawn(record: Arc<RuntimeRecord>, delay: Duration) {
     if record.persistable_state() != RuntimeState::Crashed {
         return;
     }
-    let _ = record.transition(RuntimeState::Starting, None, None);
+    let _ = record.transition(
+        RuntimeState::Starting,
+        None,
+        None,
+        TransitionSource::Monitor,
+    );
     match record.respawn_once().await {
         Ok(()) => {
             *record.started_at.lock().expect("started_at lock") = Some(Instant::now());
-            let _ = record.transition(RuntimeState::Running, None, None);
+            let _ = record.transition(RuntimeState::Running, None, None, TransitionSource::Monitor);
             spawn_monitor_record(record);
         }
         Err(error) => {
@@ -1377,6 +1494,7 @@ async fn respawn(record: Arc<RuntimeRecord>, delay: Duration) {
                 RuntimeState::Stopping,
                 Some(code.clone()),
                 Some(error.to_string()),
+                TransitionSource::Monitor,
             );
             let _ = record.stop_process(record.options.stop_timeout).await;
             match record.next_restart_delay() {
@@ -1385,6 +1503,7 @@ async fn respawn(record: Arc<RuntimeRecord>, delay: Duration) {
                         RuntimeState::Crashed,
                         Some(code),
                         Some(format!("restarting in {next:?}")),
+                        TransitionSource::Monitor,
                     );
                     Box::pin(respawn(record, next)).await;
                 }
@@ -1393,6 +1512,7 @@ async fn respawn(record: Arc<RuntimeRecord>, delay: Duration) {
                         RuntimeState::Failed,
                         Some(code),
                         Some(record.exhausted_detail()),
+                        TransitionSource::Monitor,
                     );
                     record.release_permit();
                 }
@@ -1434,9 +1554,15 @@ fn spawn_monitor_record(record: Arc<RuntimeRecord>) {
                                 RuntimeState::Stopping,
                                 None,
                                 Some("the last window was closed".into()),
+                                TransitionSource::Monitor,
                             );
                             let _ = record.stop_process(record.options.stop_timeout).await;
-                            let _ = record.transition(RuntimeState::Stopped, None, None);
+                            let _ = record.transition(
+                                RuntimeState::Stopped,
+                                None,
+                                None,
+                                TransitionSource::Monitor,
+                            );
                             record.release_permit();
                             return;
                         }
@@ -1456,18 +1582,29 @@ fn spawn_monitor_record(record: Arc<RuntimeRecord>) {
                         RuntimeState::Stopping,
                         None,
                         Some("kernel exited".into()),
+                        TransitionSource::Monitor,
                     );
                     // A clean exit means the user closed the window; a crash
                     // means the kernel died on its own. Restarting the former
                     // reopens a window the user just dismissed.
                     if record.stop_requested() || record.exited_cleanly() {
-                        let _ = record.transition(RuntimeState::Stopped, None, None);
+                        let _ = record.transition(
+                            RuntimeState::Stopped,
+                            None,
+                            None,
+                            TransitionSource::Monitor,
+                        );
                         record.release_permit();
                         return;
                     }
                     // Default policy is no auto restart: a crash stays `crashed`.
                     if !record.options.restart.is_enabled() {
-                        let _ = record.transition(RuntimeState::Crashed, None, None);
+                        let _ = record.transition(
+                            RuntimeState::Crashed,
+                            None,
+                            None,
+                            TransitionSource::Monitor,
+                        );
                         record.release_permit();
                         return;
                     }
@@ -1477,6 +1614,7 @@ fn spawn_monitor_record(record: Arc<RuntimeRecord>) {
                                 RuntimeState::Crashed,
                                 Some(record.crash_error_code().to_owned()),
                                 Some(format!("restarting in {delay:?}")),
+                                TransitionSource::Monitor,
                             );
                             tokio::spawn(respawn(record.clone(), delay));
                         }
@@ -1487,6 +1625,7 @@ fn spawn_monitor_record(record: Arc<RuntimeRecord>) {
                                 RuntimeState::Failed,
                                 Some(record.crash_error_code().to_owned()),
                                 Some(record.exhausted_detail()),
+                                TransitionSource::Monitor,
                             );
                             record.release_permit();
                         }
@@ -1502,7 +1641,7 @@ fn spawn_monitor_record(record: Arc<RuntimeRecord>) {
                     } else {
                         RuntimeState::Crashed
                     };
-                    let _ = record.transition(target, None, None);
+                    let _ = record.transition(target, None, None, TransitionSource::Monitor);
                     record.release_permit();
                 }
                 _ => {}
@@ -1801,6 +1940,7 @@ mod tests {
                 events,
                 ModeArgs::resolve(ProfileMode::Headful, false).expect("mode args"),
                 Arc::new(AtomicBool::new(false)),
+                None,
             )
             .expect("record"),
         );
@@ -1879,10 +2019,15 @@ mod tests {
             let record = record_with_retained_process(dir.path(), events.clone());
             record.set_isolation(isolation);
             record
-                .transition_check(RuntimeState::Stopping, None, None)
+                .transition_check(
+                    RuntimeState::Stopping,
+                    None,
+                    None,
+                    TransitionSource::Monitor,
+                )
                 .expect("stopping");
             record
-                .transition_check(RuntimeState::Stopped, None, None)
+                .transition_check(RuntimeState::Stopped, None, None, TransitionSource::Monitor)
                 .expect("stopped");
 
             assert_eq!(
