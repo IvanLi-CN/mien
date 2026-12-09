@@ -14,6 +14,7 @@ pub mod profiles;
 pub mod proxies;
 pub mod query;
 pub mod routes;
+pub mod runtime_events;
 pub mod settings;
 pub mod shutdown;
 pub mod state;

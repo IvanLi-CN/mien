@@ -22,7 +22,9 @@ use crate::proxy::gateway::proxy_server_arg;
 
 use super::sandbox::{self, SandboxAdmission, SandboxGate};
 use super::state::RuntimeState;
-use super::supervisor::{RestartPolicy, RuntimeOptions, RuntimeSnapshot, RuntimeSupervisor};
+use super::supervisor::{
+    RestartPolicy, RuntimeOptions, RuntimeSnapshot, RuntimeSupervisor, TransitionSource,
+};
 
 /// Proxy attachment returned by the shared engine for one runtime.
 #[derive(Clone, PartialEq, Eq)]
@@ -290,12 +292,29 @@ impl StartProfile<'_> {
         if record.persistable_state() == RuntimeState::Crashed {
             // Repeated crashes still sit on this same runtime id.
             record
-                .transition_check(RuntimeState::Starting, None, None)
-                .or_else(|_| record.transition_check(RuntimeState::Stopping, None, None))?;
+                .transition_check(
+                    RuntimeState::Starting,
+                    None,
+                    None,
+                    TransitionSource::ControlPlane,
+                )
+                .or_else(|_| {
+                    record.transition_check(
+                        RuntimeState::Stopping,
+                        None,
+                        None,
+                        TransitionSource::ControlPlane,
+                    )
+                })?;
         }
         if record.persistable_state() != RuntimeState::Stopping {
             record.mark_stop_requested();
-            record.transition_check(RuntimeState::Stopping, None, None)?;
+            record.transition_check(
+                RuntimeState::Stopping,
+                None,
+                None,
+                TransitionSource::ControlPlane,
+            )?;
         } else {
             record.mark_stop_requested();
         }
@@ -310,6 +329,7 @@ impl StartProfile<'_> {
             RuntimeState::Failed,
             Some(ErrorCode::ProxyEngineCrashed.as_str().to_owned()),
             Some("shared proxy engine rebuild window exhausted".into()),
+            TransitionSource::ControlPlane,
         )?;
         record.release_permit();
         Ok(record.snapshot())

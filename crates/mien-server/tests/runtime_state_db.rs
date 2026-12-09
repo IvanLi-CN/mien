@@ -4,8 +4,8 @@
 //! （脚本无法沙箱，Linux 的命名空间探针会拒绝它），非 macOS 宿主打印显式跳过
 //! 原因。启动失败路径不拉起内核，因此在所有宿主上都执行。
 //!
-//! `crashed` 由监督器的监视循环产生，控制面目前不把它写回行——这条缺口记在
-//! `docs/specs/browser-runtime/IMPLEMENTATION.md`。
+//! `crashed` 由监督器的监视循环产生；运行时转移订阅者把它写回行并追加到
+//! `event_log`，因此没有控制面重启也能从行与事件流重建同一结论。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -65,6 +65,25 @@ fn db_state(pool: &SqlitePool, profile_id: &str) -> String {
                 .await
         })
         .expect("runtime row")
+}
+
+/// 某档案的运行时事件，按 `event_log.sequence` 排序。
+fn runtime_events(pool: &SqlitePool, profile_id: &str) -> Vec<(String, serde_json::Value)> {
+    runtime().block_on(async {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT type, payload_json FROM event_log ORDER BY sequence")
+                .fetch_all(pool)
+                .await
+                .expect("event rows");
+        rows.into_iter()
+            .filter(|(kind, _)| kind.starts_with("runtime."))
+            .filter_map(|(kind, payload)| {
+                let payload: serde_json::Value =
+                    serde_json::from_str(&payload).expect("payload json");
+                (payload["profile_id"].as_str() == Some(profile_id)).then_some((kind, payload))
+            })
+            .collect()
+    })
 }
 
 /// 控制面读到的最终状态（优先取进程内快照，否则回退到行）。
@@ -162,6 +181,146 @@ fn a_readiness_exit_is_persisted_as_crashed() {
         kernel_processes(&format!("rt-{profile_id}")).is_empty(),
         "a crashed-before-ready runtime must not leave a kernel process"
     );
+}
+
+// VER-RUNTIME-002
+/// 内核在监视循环运行期间退出：`running -> stopping -> crashed` 必须写回
+/// `runtimes`（含退出码），并出现在外部观察者读取的事件流里，无需控制面重启。
+#[test]
+fn a_monitor_observed_crash_reaches_the_row_and_the_event_stream() {
+    if !cfg!(target_os = "macos") {
+        eprintln!(
+            "skipped: the seatbelt gate only confirms on macOS; a script kernel cannot sandbox on Linux"
+        );
+        return;
+    }
+    let (_directory, root, pool, profile_id, _kernel) = fixture("db-crash");
+    let dying = root.join("dies.sh");
+    std::fs::write(&dying, "#!/bin/sh\nsleep 1\nexit 3\n").expect("write");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dying, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let app = state(&root, pool.clone(), Some(dying));
+    let rt = runtime();
+
+    let started = rt
+        .block_on(profiles::start(&app, &profile_id))
+        .expect("start");
+    assert_eq!(started.state, RuntimeState::Running);
+    assert_eq!(db_state(&pool, &profile_id), "running");
+
+    // 终态行不得保留代理绑定或仍计数的引用（REQ-RUNTIME-011 invariant）。
+    // 订阅者用停止路径的同一个助手写回终态，所以这里预置一份绑定，验证
+    // 监视循环产生的 `crashed` 也会递减并清空它们。
+    rt.block_on(async {
+        sqlx::query(
+            "UPDATE runtimes SET proxy_port=34567, proxy_inbound_tag=?2, \
+             proxy_outbound_key=?3, proxy_rule_tag=?4 WHERE profile_id=?1",
+        )
+        .bind(&profile_id)
+        .bind(format!("rt:{profile_id}:in"))
+        .bind("out:crash")
+        .bind(format!("rt:{profile_id}:rule"))
+        .execute(&pool)
+        .await
+        .expect("seed proxy bindings");
+        sqlx::query(
+            "INSERT INTO proxy_outbounds (outbound_key,route_key_json,ref_count,created_at,updated_at) \
+             VALUES (?1,'{}',1,'2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')",
+        )
+        .bind("out:crash")
+        .execute(&pool)
+        .await
+        .expect("seed outbound reference");
+    });
+
+    // 监视循环发现内核以 3 退出；没有 stop 请求，也没有重启策略。
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while db_state(&pool, &profile_id) != "crashed" {
+        assert!(
+            Instant::now() < deadline,
+            "the row never reached crashed: {}",
+            db_state(&pool, &profile_id)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (state, exit_code, pid, pgid): (String, Option<i64>, Option<i64>, Option<i64>) = rt
+        .block_on(async {
+            sqlx::query_as("SELECT state,exit_code,pid,pgid FROM runtimes WHERE profile_id=?1")
+                .bind(&profile_id)
+                .fetch_one(&pool)
+                .await
+        })
+        .expect("runtime row");
+    assert_eq!(state, "crashed");
+    assert_eq!(
+        exit_code,
+        Some(3),
+        "the monitor must record the kernel exit code"
+    );
+    assert_eq!(pid, None, "a crashed runtime keeps no process lease");
+    assert_eq!(pgid, None, "a crashed runtime keeps no process lease");
+    assert_eq!(final_state(&app, &profile_id), RuntimeState::Crashed);
+    let (proxy_port, inbound_tag, outbound_key, rule_tag): (
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = rt
+        .block_on(async {
+            sqlx::query_as(
+                "SELECT proxy_port,proxy_inbound_tag,proxy_outbound_key,proxy_rule_tag \
+                 FROM runtimes WHERE profile_id=?1",
+            )
+            .bind(&profile_id)
+            .fetch_one(&pool)
+            .await
+        })
+        .expect("runtime row");
+    assert_eq!(proxy_port, None, "a terminal row keeps no proxy port");
+    assert_eq!(inbound_tag, None, "a terminal row keeps no inbound tag");
+    assert_eq!(outbound_key, None, "a terminal row keeps no outbound key");
+    assert_eq!(rule_tag, None, "a terminal row keeps no rule tag");
+    let ref_count: Option<i64> = rt
+        .block_on(async {
+            sqlx::query_scalar("SELECT ref_count FROM proxy_outbounds WHERE outbound_key=?1")
+                .bind("out:crash")
+                .fetch_optional(&pool)
+                .await
+        })
+        .expect("outbound refcount");
+    assert_eq!(
+        ref_count,
+        Some(0),
+        "the crashed runtime must release its outbound reference"
+    );
+    assert!(
+        kernel_processes(&format!("rt-{profile_id}")).is_empty(),
+        "a crashed runtime must not leave a kernel process"
+    );
+
+    // 外部观察者读的是 `event_log`：转移顺序可重放，终态事件带退出码。
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut events = runtime_events(&pool, &profile_id);
+    while events.len() < 4 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        events = runtime_events(&pool, &profile_id);
+    }
+    let kinds: Vec<&str> = events.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "runtime.starting",
+            "runtime.running",
+            "runtime.stopping",
+            "runtime.crashed"
+        ]
+    );
+    let crashed = &events.last().expect("crashed event").1;
+    assert_eq!(crashed["state"], "crashed");
+    assert_eq!(crashed["exit_code"], 3);
 }
 
 // VER-RUNTIME-002
