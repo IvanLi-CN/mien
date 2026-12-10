@@ -18,7 +18,6 @@ use std::{
 };
 
 /// 内核可执行文件的 sha256，与 T4 解包记录一致。
-const KERNEL_SHA256: &str = "d918c691ce56648bc555f8f399c29fc83eb02224165a086491688d01707170cb";
 /// 未配置内核时必须打印的跳过原因。
 const SKIP_MESSAGE: &str = "skipped: MIEN_KERNEL_BIN not set";
 
@@ -47,12 +46,22 @@ fn kernel() -> Option<PathBuf> {
     }
 }
 
+/// 内核摘要必须来自本次运行的二进制本身。写死 macOS 构建的摘要会让 Linux
+/// 上真实启动在 `KERNEL_CHECKSUM_MISMATCH` 处失败，而那不是产品缺陷。
+fn digest(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "{:x}",
+        Sha256::digest(std::fs::read(path).expect("kernel readable"))
+    )
+}
+
 fn options(binary: &Path, root: &Path, runtime_id: &str) -> RuntimeOptions {
     let mut options = RuntimeOptions::new(
         runtime_id,
         ProfileId::new(),
         binary,
-        KERNEL_SHA256,
+        &digest(binary),
         root.join(runtime_id),
     );
     // 真实内核在 CI 的 Linux 容器里无法确认命名空间沙箱；显式走服务端无沙箱
