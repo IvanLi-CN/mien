@@ -15,6 +15,8 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::Response;
 use mien_core::ports::proxy::ProxyRepository;
+use mien_core::{CoreError, ErrorCode};
+use mien_server::profiles::ApiError;
 use mien_server::router;
 use mien_server::state::{AppState, AuthState, SecuritySettings};
 use serde_json::{Value, json};
@@ -759,17 +761,20 @@ fn starting_a_direct_profile_requires_the_server_direct_egress_switch() {
 }
 
 // REQ-RUNTIME-014
-/// Linux 上无法确认命名空间沙箱时，服务端在创建代理资源与子进程之前拒绝。
+/// 宿主无法确认清单声明的沙箱机制时，服务端在创建代理资源与子进程之前拒绝。
 ///
-/// 钉住的内核清单声明 `seatbelt`，Linux 宿主无法确认它，因此这里是
-/// `SANDBOX_UNAVAILABLE`。这条路径需要真实的 Linux 宿主（macOS 能确认
-/// seatbelt），所以非 Linux 打印显式跳过原因而不是静默通过。
+/// 触发条件只来自钉住的内核清单声明与平台规则，不读运行中的 `seccomp` 或
+/// `unshare`：声明 `seatbelt` 时只有 macOS 能确认它，声明 `namespace` 时
+/// Linux 会去读真实内核，结论随 runner 漂移。后一种按「可能确认」处理并
+/// 打印显式跳过原因；与宿主无关的顺序断言在
+/// `mien-core` 的 `runtime::starter::a_sandbox_refusal_creates_no_proxy_resource_and_no_child`。
 #[test]
 fn an_unconfirmable_sandbox_refuses_before_any_proxy_resource() {
     use std::os::unix::fs::PermissionsExt;
 
-    if !cfg!(target_os = "linux") {
-        eprintln!("skipped: needs a Linux host to make the sandbox unconfirmable");
+    let declared = AppState::manifest().expect("manifest").sandbox_kind.clone();
+    if mechanism_may_be_confirmed_here(&declared) {
+        eprintln!("skipped: this host may confirm the pinned manifest's `{declared}` sandbox");
         return;
     }
 
@@ -790,7 +795,10 @@ fn an_unconfirmable_sandbox_refuses_before_any_proxy_resource() {
     rt.block_on(async move {
         let app = router(state.clone());
         let session = login(app.clone()).await;
-        let created = create_profile(app.clone(), &session, "unconfirmable").await;
+        // 这里的主语是沙箱门禁；画像必须与宿主对齐，否则人格门禁会先返回
+        // `FINGERPRINT_INVALID`。
+        let created =
+            create_profile_with(app.clone(), &session, "unconfirmable", host_fingerprint()).await;
         let id = created["id"].as_str().expect("id").to_owned();
 
         let start = Call::new(Method::POST, format!("/api/v1/profiles/{id}/start"))
@@ -830,6 +838,31 @@ fn an_unconfirmable_sandbox_refuses_before_any_proxy_resource() {
         assert_eq!(audits, 0, "a refused launch is not a running runtime");
         assert!(!marker.exists(), "the kernel must not be spawned");
     });
+}
+
+/// 钉住清单声明的机制在本平台是否可能被确认。
+///
+/// 只看平台规则，不调用探针：Linux 的 `namespace` 结论来自真实内核，无法在
+/// 这里预判，因此按「可能确认」处理。
+fn mechanism_may_be_confirmed_here(kind: &str) -> bool {
+    (kind == "seatbelt" && cfg!(target_os = "macos"))
+        || (kind == "namespace" && cfg!(target_os = "linux"))
+}
+
+// REQ-RUNTIME-014
+/// `SANDBOX_UNAVAILABLE` 在 HTTP 上固定是 500（`docs/ERROR-CODES.md`）。
+///
+/// 启动路径上没有一条所有宿主都确定无法确认的机制，所以映射单独钉住；它
+/// 既不依赖内核探针，也不依赖宿主平台。
+#[test]
+fn a_sandbox_refusal_maps_to_500_sandbox_unavailable() {
+    let error = ApiError::from_core(CoreError::validation(
+        ErrorCode::SandboxUnavailable,
+        "the manifest declares `seatbelt`, which is not the Linux namespace sandbox",
+    ));
+    assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(error.code, ErrorCode::SandboxUnavailable);
+    assert!(!error.retryable, "a sandbox verdict is not retryable");
 }
 
 // ---------------------------------------------------------------------------
