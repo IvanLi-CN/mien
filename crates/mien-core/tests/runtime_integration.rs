@@ -61,7 +61,7 @@ fn options(binary: &Path, root: &Path, runtime_id: &str) -> RuntimeOptions {
         runtime_id,
         ProfileId::new(),
         binary,
-        &digest(binary),
+        digest(binary),
         root.join(runtime_id),
     );
     // 真实内核在 CI 的 Linux 容器里无法确认命名空间沙箱；显式走服务端无沙箱
