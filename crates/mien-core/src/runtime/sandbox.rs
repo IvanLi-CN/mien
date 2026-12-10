@@ -255,6 +255,15 @@ mod tests {
         })
     }
 
+    /// KERNEL-008 / RT-011：只有清单自己声明 `none` 才跳过机制确认。
+    /// 声明了一个本机不认识的机制时，走的是同一拒绝路径，而不是当作无沙箱放行。
+    #[test]
+    fn only_a_declared_none_manifest_skips_sandbox_verification() {
+        let gate = SandboxGate::server(false, Some(passing()));
+        let error = admit("not-a-sandbox", &gate, "rt-unknown").unwrap_err();
+        assert_eq!(error.code(), ErrorCode::SandboxUnavailable);
+    }
+
     /// REQ-RUNTIME-014：`sandbox_kind=none` 在桌面端没有例外。
     #[test]
     fn a_none_manifest_is_refused_on_desktop() {
