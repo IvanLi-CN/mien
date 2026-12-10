@@ -1756,6 +1756,16 @@ mod tests {
             ["runtime.stopping"],
             "no terminal state may be written"
         );
+        // 持久化的运行时元数据也必须停在 `stopping`：控制面重启后对账读的是它，
+        // 提前写成终态会让仍有进程的运行时看起来已经收尾。
+        let persisted: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(record.options.data_dir.join("runtime.json"))
+                .expect("a retained process must keep its metadata lease"),
+        )
+        .expect("metadata is JSON");
+        assert_eq!(persisted["state"], "stopping", "{persisted}");
+        assert_eq!(persisted["pid"], 4242, "{persisted}");
+        assert_eq!(persisted["pgid"], 4242, "{persisted}");
     }
 
     // VER-PROXY-022
