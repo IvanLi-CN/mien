@@ -43,6 +43,7 @@ use super::{
 };
 use crate::RequestId;
 use crate::auth::{AuditEvent, Principal, record_audit};
+use crate::request::require_scope;
 use crate::state::AppState;
 
 /// 单次导入的档案上限：防止一次事务拖垮服务。
@@ -842,14 +843,4 @@ fn redacted_body(body: &[u8]) -> Vec<u8> {
         object.remove("passphrase");
     }
     serde_json::to_vec(&value).unwrap_or_default()
-}
-
-fn require_scope(principal: &Principal, scope: &str) -> Result<(), ApiError> {
-    principal.require_scope(scope).map_err(|error| ApiError {
-        status: error.status,
-        code: error.code,
-        message: error.message.to_owned(),
-        retryable: error.retryable,
-        details: error.details,
-    })
 }

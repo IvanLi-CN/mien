@@ -54,6 +54,7 @@ use serde_json::Value;
 use sqlx::{Row, SqlitePool};
 
 use crate::RequestId;
+use crate::cursor::Cursor;
 use crate::state::{AppState, XRAY_BIN_ENV};
 
 /// 列表页大小上限（`docs/contracts/openapi.yaml#/components/parameters/Limit`）。
@@ -491,17 +492,6 @@ pub struct ListQuery {
     pub cursor: Option<Cursor>,
 }
 
-/// 游标：上一页最后一行的排序键与档案标识。
-#[derive(Debug, Clone)]
-pub struct Cursor {
-    pub key: String,
-    pub id: String,
-}
-
-const CURSOR_SEPARATOR: u8 = 0x1f;
-/// 游标原文上限，防止任意超长输入参与解码。
-const CURSOR_MAX_LEN: usize = 512;
-
 /// 解析查询串；未知参数与非法枚举一律 422（`REQ-API-009`）。
 ///
 /// # Errors
@@ -666,30 +656,11 @@ pub(crate) fn hex_decode(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn encode_cursor(key: &str, id: &str) -> String {
-    let mut bytes = Vec::with_capacity(key.len() + id.len() + 1);
-    bytes.extend_from_slice(key.as_bytes());
-    bytes.push(CURSOR_SEPARATOR);
-    bytes.extend_from_slice(id.as_bytes());
-    hex_encode(&bytes)
-}
-
 fn decode_cursor(text: &str) -> Result<Cursor, ApiError> {
-    if text.is_empty() || text.len() > CURSOR_MAX_LEN {
-        return Err(ApiError::validation("cursor", "is not a valid page cursor"));
-    }
-    let bytes = hex_decode(text)
+    let cursor = Cursor::decode(text)
         .ok_or_else(|| ApiError::validation("cursor", "is not a valid page cursor"))?;
-    let text = String::from_utf8(bytes)
-        .map_err(|_| ApiError::validation("cursor", "is not a valid page cursor"))?;
-    let (key, id) = text
-        .split_once(CURSOR_SEPARATOR as char)
-        .ok_or_else(|| ApiError::validation("cursor", "is not a valid page cursor"))?;
-    validate_ulid(id, "cursor")?;
-    Ok(Cursor {
-        key: key.to_owned(),
-        id: id.to_owned(),
-    })
+    validate_ulid(&cursor.id, "cursor")?;
+    Ok(cursor)
 }
 
 // ---------------------------------------------------------------------------
@@ -788,7 +759,13 @@ pub async fn list(state: &AppState, query: ListQuery) -> Result<view::ProfilePag
     let has_more = rows.len() > query.limit as usize;
     let rows: Vec<(String, String)> = rows.into_iter().take(query.limit as usize).collect();
     let next_cursor = if has_more {
-        rows.last().map(|(id, key)| encode_cursor(key, id))
+        rows.last().map(|(id, key)| {
+            Cursor {
+                key: key.clone(),
+                id: id.clone(),
+            }
+            .encode()
+        })
     } else {
         None
     };

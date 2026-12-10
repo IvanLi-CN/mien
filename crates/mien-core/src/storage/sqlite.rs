@@ -349,7 +349,7 @@ fn invalid_profile_id() -> CoreError {
     )
 }
 
-fn map_sqlx_error(error: sqlx::Error) -> CoreError {
+pub(crate) fn map_sqlx_error(error: sqlx::Error) -> CoreError {
     match &error {
         sqlx::Error::Database(db) if matches!(db.code().as_deref(), Some("5") | Some("6")) => {
             CoreError::StorageBusy
