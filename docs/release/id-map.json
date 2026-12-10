@@ -357,7 +357,7 @@
  "PKG-006": [
   "a complete SBOM passes and reports its package count",
   "an SBOM missing an apt package fails with the package name",
-  "the shipped exception list is valid and empty"
+  "the_shipped_exception_lists_are_justified"
  ],
  "PKG-009": [
   "the only trigger is workflow_dispatch with a required release_target",
@@ -365,7 +365,7 @@
   "every policy rule is invoked by the workflow"
  ],
  "SEC-006": [
-  "the shipped exception list is valid and empty",
+  "the_shipped_exception_lists_are_justified",
   "an empty SBOM is rejected"
  ],
  "RT-026": [

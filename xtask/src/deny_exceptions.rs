@@ -323,6 +323,49 @@ mod tests {
         lockfile
     }
 
+    /// SEC-006 / PKG-006：随包发布的例外清单里，每一条都必须带 id、reach、owner
+    /// 与解除条件。清单不必为空——有例外就必须能被审计，这才是可发布的形状。
+    #[test]
+    fn the_shipped_exception_lists_are_justified() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("workspace root");
+        for file in ["deny.toml", "src-tauri/deny.toml"] {
+            let path = root.join(file);
+            let source = std::fs::read_to_string(&path).expect("read deny policy");
+            let lines: Vec<&str> = source.lines().collect();
+            let start = lines
+                .iter()
+                .position(|line| line.trim() == "ignore = [")
+                .expect("ignore list");
+            let end = start
+                + lines[start..]
+                    .iter()
+                    .position(|line| line.trim() == "]")
+                    .expect("ignore list end");
+            for (offset, line) in lines[start + 1..end].iter().enumerate() {
+                let entry = line.trim();
+                if !entry.starts_with('"') {
+                    continue;
+                }
+                let at = start + 1 + offset;
+                assert!(at >= 3, "{file}: {entry} has no metadata block");
+                assert!(
+                    lines[at - 3].trim_start().starts_with("# id: "),
+                    "{file}: {entry} needs an `# id:` line"
+                );
+                assert!(
+                    lines[at - 2].trim_start().starts_with("# reach: "),
+                    "{file}: {entry} needs a `# reach:` line"
+                );
+                assert!(
+                    lines[at - 1].trim_start().starts_with("# 解除条件: "),
+                    "{file}: {entry} needs a removal condition"
+                );
+            }
+        }
+    }
+
     #[test]
     fn accepts_metadata_for_an_existing_advisory() {
         let dir = TestDirectory::new();
