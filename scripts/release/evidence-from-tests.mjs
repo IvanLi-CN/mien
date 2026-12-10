@@ -54,6 +54,13 @@ function readSource(file) {
 function record(name, evidence) {
   passed.add(name);
   if (!sourceOf.has(name)) sourceOf.set(name, evidence);
+  // libtest 打印的是限定名（`storage::sqlite::tests::the_test`），而映射写的是
+  // 裸名。模块前缀不影响「这个测试跑过且通过」的事实，因此同时记最后一个段。
+  const bare = name.split("::").pop();
+  if (bare !== name) {
+    passed.add(bare);
+    if (!sourceOf.has(bare)) sourceOf.set(bare, evidence);
+  }
 }
 
 /** `test name ... ok`（libtest）→ Set(name) */
