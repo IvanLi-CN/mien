@@ -534,6 +534,7 @@ mod tests {
             proxy: Some(&proxy),
             stop_timeout: Duration::from_secs(1),
             restart: RestartPolicy::none(),
+            persona_confirmed: true,
         };
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let supervisor = RuntimeSupervisor::new(dir.path());
@@ -580,6 +581,7 @@ mod tests {
             proxy: None,
             stop_timeout: Duration::from_secs(2),
             restart: RestartPolicy::none(),
+            persona_confirmed: true,
         };
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let supervisor = RuntimeSupervisor::new(dir.path());
@@ -766,6 +768,7 @@ mod tests {
             manifest: &manifest,
             data_root: dir.path().to_path_buf(),
             sandbox_kind: "none".into(),
+            sandbox: unsandboxed_server_gate(),
             proxy: None,
             stop_timeout: Duration::from_secs(1),
             restart: RestartPolicy::none(),
@@ -800,6 +803,7 @@ mod tests {
             manifest: &manifest,
             data_root: dir.path().to_path_buf(),
             sandbox_kind: "none".into(),
+            sandbox: unsandboxed_server_gate(),
             proxy: None,
             stop_timeout: Duration::from_secs(2),
             restart: RestartPolicy::none(),
@@ -842,9 +846,11 @@ mod tests {
             manifest: &manifest,
             data_root: dir.path().to_path_buf(),
             sandbox_kind: "none".into(),
+            sandbox: unsandboxed_server_gate(),
             proxy: Some(&proxy),
             stop_timeout: Duration::from_secs(2),
             restart: RestartPolicy::none(),
+            persona_confirmed: true,
         };
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let supervisor = RuntimeSupervisor::new(dir.path());

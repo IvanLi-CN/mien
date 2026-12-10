@@ -519,9 +519,12 @@ mod tests {
         rt.block_on(async {
             seed_profile(&pool, "live").await;
             seed_profile(&pool, "leftover").await;
+            seed_profile(&pool, "direct").await;
             seed_runtime(&pool, "live", "running", Some("out:shared")).await;
             // 历史/迁移残留：终态行仍带着 key，但计数只统计非终态行。
             seed_runtime(&pool, "leftover", "stopped", Some("out:shared")).await;
+            // 非终态但没有 key 的直连运行时：不带 key 的行不得计入引用。
+            seed_runtime(&pool, "direct", "running", None).await;
             seed_outbound(&pool, "out:shared", 1).await;
 
             let release = release_proxy_bindings(&pool, "leftover")
@@ -544,6 +547,17 @@ mod tests {
             .await
             .expect("count");
             assert_eq!(non_terminal, 1);
+            let keyed_non_terminal: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM runtimes WHERE proxy_outbound_key IS NOT NULL \
+                 AND state NOT IN ('stopped','crashed','failed')",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("keyed count");
+            assert_eq!(
+                keyed_non_terminal, 1,
+                "a keyless non-terminal row must not be counted"
+            );
             assert_eq!(
                 outbound_ref_count(&pool, "out:shared").await.unwrap(),
                 Some(non_terminal),

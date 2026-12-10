@@ -47,6 +47,16 @@ pub struct OutboundRef {
     pub ref_count: usize,
     pub orphaned: bool,
 }
+
+/// What a control-plane takeover removed from, and repaired in, the shared engine
+/// (REQ-PROXY-013 / REQ-PROXY-023).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Takeover {
+    /// Leftover `chk:` inbounds, rules and outbounds removed from the engine.
+    pub checks_removed: usize,
+    /// Held bindings whose outbound, inbound and rule were re-ensured.
+    pub bindings_repaired: usize,
+}
 #[derive(Debug, Default)]
 struct State {
     outbounds: BTreeMap<OutboundKey, OutboundRef>,
@@ -399,6 +409,11 @@ async fn stop_child(c: &mut Child, g: i32, d: Duration) {
 fn err(code: ErrorCode, message: &str) -> CoreError {
     CoreError::validation(code, message)
 }
+
+/// Check resources carry `chk:<check_id>:`; runtime resources carry `rt:`.
+fn is_check_tag(tag: &str) -> bool {
+    tag.starts_with("chk:")
+}
 pub struct EngineController<A: api::XrayApi> {
     api: Arc<A>,
     state: Mutex<State>,
@@ -741,7 +756,7 @@ impl<A: api::XrayApi> EngineController<A> {
                 return Err(error);
             }
         };
-        if let Err(error) = self.replay(&bindings, &process) {
+        if let Err(error) = self.replay(&bindings, &*process.api()) {
             let mut process = process;
             let _ = process.stop(Duration::from_secs(1)).await;
             self.fail_closed();
@@ -751,24 +766,77 @@ impl<A: api::XrayApi> EngineController<A> {
         self.set_state(EngineState::Running);
         Ok(())
     }
+
+    /// Control-plane restart takeover (REQ-PROXY-013 / REQ-PROXY-023).
+    ///
+    /// A check's `chk:<check_id>:*` resources live in the engine, not in this
+    /// process, so a control-plane crash leaves them behind. This control plane
+    /// holds no in-flight check at takeover, so every `chk:` resource is an
+    /// orphan and is removed: rules first, then inbounds, then outbounds.
+    ///
+    /// `rt:` resources are kept. They belong to runtimes, and their ownership is
+    /// decided by the runtime reconcile; for every binding this control plane
+    /// still holds, a missing outbound, inbound or rule is re-created on its
+    /// original tag and port.
+    ///
+    /// # Errors
+    /// `PROXY_ENGINE_API_UNAVAILABLE` when the management API cannot be listed;
+    /// `PROXY_OUTBOUND_REFCOUNT_MISMATCH` when a held binding cannot be replayed.
+    pub fn take_over(&self) -> Result<Takeover, CoreError> {
+        let mut checks_removed = 0usize;
+        for rule in self.api.list_rules().map_err(api::api_error)? {
+            if is_check_tag(&rule.tag) {
+                api::remove_rule(&*self.api, &rule.tag)?;
+                checks_removed += 1;
+            }
+        }
+        for inbound in self.api.list_inbounds().map_err(api::api_error)? {
+            if is_check_tag(&inbound.tag) {
+                api::remove_inbound(&*self.api, &inbound.tag)?;
+                checks_removed += 1;
+            }
+        }
+        for outbound in self.api.list_outbounds().map_err(api::api_error)? {
+            if is_check_tag(&outbound.tag) {
+                api::remove_outbound(&*self.api, &outbound.tag)?;
+                checks_removed += 1;
+            }
+        }
+        let bindings: Vec<RuntimeBinding> = self
+            .state
+            .lock()
+            .expect("state lock")
+            .bindings
+            .values()
+            .cloned()
+            .collect();
+        let bindings_repaired = self.replay(&bindings, &*self.api)?;
+        Ok(Takeover {
+            checks_removed,
+            bindings_repaired,
+        })
+    }
 }
 
 impl<A: api::XrayApi> EngineController<A> {
     /// Re-creates outbound, inbound and rule for every still-held binding.
+    ///
+    /// Returns how many bindings had a spec to restore. Bindings without one
+    /// cannot be replayed: the credentials only live in this process.
     fn replay(
         &self,
         bindings: &[RuntimeBinding],
-        process: &EngineProcess,
-    ) -> Result<(), CoreError> {
-        let fresh = process.api();
+        api: &dyn api::XrayApi,
+    ) -> Result<usize, CoreError> {
         let specs = self.specs.lock().expect("specs lock");
         let mut st = self.state.lock().expect("state lock");
+        let mut restored = 0usize;
         for b in bindings {
             let Some((outbound, inbound)) = specs.get(&b.runtime_id) else {
                 continue;
             };
             api::ensure_outbound(
-                &*fresh,
+                api,
                 api::Outbound {
                     tag: outbound.tag.clone(),
                     protocol: outbound.protocol.clone(),
@@ -779,7 +847,7 @@ impl<A: api::XrayApi> EngineController<A> {
                 },
             )?;
             api::ensure_inbound(
-                &*fresh,
+                api,
                 api::Inbound {
                     tag: b.inbound_tag.clone(),
                     listen: inbound.listen.clone(),
@@ -789,16 +857,17 @@ impl<A: api::XrayApi> EngineController<A> {
                 },
             )?;
             api::ensure_rule(
-                &*fresh,
+                api,
                 api::Rule {
                     tag: b.rule_tag.clone(),
                     inbound_tag: b.inbound_tag.clone(),
                     outbound_tag: b.outbound_key.to_string(),
                 },
             )?;
+            restored += 1;
         }
         st.outbounds.values_mut().for_each(|r| r.orphaned = false);
-        Ok(())
+        Ok(restored)
     }
 }
 #[cfg(test)]
@@ -1373,5 +1442,116 @@ mod tests {
             assert!(!arg.contains("user"));
             assert!(!arg.contains("auth"));
         }
+    }
+
+    // VER-PROXY-023
+    /// 控制面崩溃时检查的 `chk:*` 资源留在引擎里；接管必须删掉它们，并保留
+    /// 运行档案自己的 `rt:*` 资源。规则先于入站、入站先于出站删除，重复接管
+    /// 是空操作。
+    #[test]
+    fn take_over_clears_check_orphans_and_keeps_runtime_resources() {
+        let (a, c, s) = setup();
+        c.acquire(b("live", s.key.clone()), &s).unwrap();
+        // 上一次检查留下的三项资源，外加第二个检查的规则。
+        for id in ["c1", "c2"] {
+            a.ins.lock().unwrap().push(api::Inbound {
+                tag: format!("chk:{id}:in"),
+                listen: "127.0.0.1".into(),
+                port: 40100,
+                protocol: "http".into(),
+                settings: Value::Null,
+            });
+            a.outs.lock().unwrap().push(api::Outbound {
+                tag: format!("chk:{id}:out"),
+                protocol: "vless".into(),
+                mux: Default::default(),
+                transport: super::super::keys::Transport::Tcp,
+                settings: Value::Null,
+                stream_settings: Value::Null,
+            });
+            a.rules.lock().unwrap().push(api::Rule {
+                tag: format!("chk:{id}:rule"),
+                inbound_tag: format!("chk:{id}:in"),
+                outbound_tag: format!("chk:{id}:out"),
+            });
+        }
+
+        let report = c.take_over().expect("takeover");
+        assert_eq!(report.checks_removed, 6, "two checks, three resources each");
+        assert_eq!(
+            report.bindings_repaired, 1,
+            "the live binding is re-ensured"
+        );
+        assert!(
+            a.ins
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|x| !x.tag.starts_with("chk:")),
+            "a leftover check inbound survived"
+        );
+        assert!(
+            a.outs
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|x| !x.tag.starts_with("chk:")),
+            "a leftover check outbound survived"
+        );
+        assert!(
+            a.rules
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|x| !x.tag.starts_with("chk:")),
+            "a leftover check rule survived"
+        );
+        let inbounds = a.ins.lock().unwrap();
+        assert!(inbounds.iter().any(|x| x.tag == "rt:live:in"));
+        let rules = a.rules.lock().unwrap();
+        assert!(rules.iter().any(|x| x.tag == "rt:live:rule"));
+        drop((inbounds, rules));
+        assert_eq!(a.outs.lock().unwrap().len(), 1, "one runtime outbound");
+        assert_eq!(c.ref_count(&s.key), 1, "the runtime reference survives");
+
+        // 第二次接管没有孤儿可删，也不重复创建运行档案资源。
+        let again = c.take_over().expect("second takeover");
+        assert_eq!(again.checks_removed, 0);
+        assert_eq!(again.bindings_repaired, 1);
+        assert_eq!(a.ins.lock().unwrap().len(), 1);
+        assert_eq!(a.rules.lock().unwrap().len(), 1);
+        assert_eq!(a.outs.lock().unwrap().len(), 1);
+    }
+
+    // VER-PROXY-023
+    /// 活内核/活引擎下资源缺项：接管按原 tag 与原端口重建出站、入站和规则，
+    /// 引用计数不变，也不产生重复出站。
+    #[test]
+    fn take_over_repairs_a_missing_runtime_resource() {
+        let (a, c, s) = setup();
+        c.acquire(b("live", s.key.clone()), &s).unwrap();
+        a.ins.lock().unwrap().clear();
+        a.outs.lock().unwrap().clear();
+        a.rules.lock().unwrap().clear();
+
+        let report = c.take_over().expect("takeover");
+        assert_eq!(report.checks_removed, 0);
+        assert_eq!(report.bindings_repaired, 1);
+        let inbounds = a.ins.lock().unwrap();
+        assert_eq!(inbounds.len(), 1, "exactly one inbound is restored");
+        assert_eq!(inbounds[0].tag, "rt:live:in");
+        assert_eq!(inbounds[0].listen, "127.0.0.1");
+        assert_eq!(inbounds[0].port, 40000, "the original port is reused");
+        drop(inbounds);
+        let rules = a.rules.lock().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].tag, "rt:live:rule");
+        drop(rules);
+        let outs = a.outs.lock().unwrap();
+        assert_eq!(outs.len(), 1, "no duplicate outbound");
+        assert_eq!(outs[0].tag, s.tag);
+        drop(outs);
+        assert_eq!(c.ref_count(&s.key), 1);
+        assert_eq!(c.binding("live").expect("binding").proxy_port, 40000);
     }
 }

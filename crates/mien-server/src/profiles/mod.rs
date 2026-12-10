@@ -1724,6 +1724,11 @@ pub struct SharedEngine {
 }
 
 impl SharedEngine {
+    /// 共享引擎的控制器；检查资源接管与 `chk:*` 清理需要在同一把锁下调用。
+    pub(crate) fn controller(&self) -> &Arc<EngineController<GrpcXrayApi>> {
+        &self.controller
+    }
+
     /// 为一个代理配置构造出站适配器；不复用其他档案的出站规格。
     pub fn attach(&self, spec: OutboundSpec) -> Arc<GatewayAttach<GrpcXrayApi>> {
         let attach = Arc::new(GatewayAttach::new(self.controller.clone(), spec));
@@ -1847,6 +1852,14 @@ pub(crate) async fn ensure_engine(state: &AppState) -> Result<Arc<SharedEngine>,
         binary,
         sha256,
     });
+    // 接管：上一个控制面崩溃时检查留下的 `chk:*` 资源只存在于引擎里。这里在
+    // 引擎槽位锁内完成；检查路径必须等 `ensure_engine` 返回后才会创建新资源。
+    if crate::proxies::take_over_check_resources(&shared)
+        .await
+        .is_err()
+    {
+        return Err(proxy_not_ready());
+    }
     *slot = Some(shared.clone());
     Ok(shared)
 }
