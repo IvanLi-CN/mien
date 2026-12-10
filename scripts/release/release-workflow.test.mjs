@@ -147,7 +147,9 @@ test("gate-release consumes the CI Main report instead of depending on stage-pol
   assert.ok(!needs.includes("stage-policy"), "gate-release must not depend on stage-policy");
 
   const downloads = gate.steps.filter((step) => step.uses?.startsWith("actions/download-artifact"));
-  const report = downloads.find((step) => String(step.with?.name ?? "").startsWith("release-gate-"));
+  const report = downloads.find((step) =>
+    String(step.with?.name ?? "").startsWith("release-gate-"),
+  );
   assert.ok(report, "gate-release must download the release-gate report artifact");
   assert.ok(
     report.with.name.includes("needs.resolve-target.outputs.source_sha"),
