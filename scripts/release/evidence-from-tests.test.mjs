@@ -19,6 +19,48 @@ const SOURCE_SHA = "0123456789abcdef0123456789abcdef01234567";
 
 const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
+test("a qualified libtest name satisfies a bare mapping", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "mien-evidence-"));
+  try {
+    const libtest = path.join(directory, "libtest.txt");
+    writeFileSync(
+      libtest,
+      "test storage::sqlite::tests::a_new_profile_downloads_directory_is_owner_only ... ok\n",
+    );
+    const map = path.join(directory, "map.json");
+    writeFileSync(
+      map,
+      JSON.stringify({ "RT-018": ["a_new_profile_downloads_directory_is_owner_only"] }),
+    );
+    const skeleton = path.join(directory, "skeleton.json");
+    writeFileSync(skeleton, JSON.stringify(buildSkeleton({ sourceSha: SOURCE_SHA })));
+    const out = path.join(directory, "release-gate.json");
+
+    execFileSync(
+      process.execPath,
+      [
+        GENERATOR,
+        "--map",
+        map,
+        "--skeleton",
+        skeleton,
+        "--results",
+        libtest,
+        "--source-sha",
+        SOURCE_SHA,
+        "--out",
+        out,
+      ],
+      { stdio: ["ignore", "ignore", "ignore"] },
+    );
+
+    const document = JSON.parse(readFileSync(out, "utf8"));
+    assert.equal(document.entries.find((entry) => entry.id === "RT-018").status, "pass");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("the report is schema-valid and binds evidence to the runner output bytes", () => {
   const directory = mkdtempSync(path.join(tmpdir(), "mien-evidence-"));
   try {
