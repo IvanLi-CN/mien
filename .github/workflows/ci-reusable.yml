@@ -497,12 +497,17 @@ jobs:
       - name: Build the desktop bundle
         shell: bash
         run: cargo run -q -p xtask -- desktop-build
-      # `REQ-RUNTIME-006` 的退出路径只在桌面宿主 crate 里可测；`rust` job 跑的是
-      # workspace，不包含 `src-tauri`。这里跑退出钩子用例：应用退出时受监督内核
-      # 被停掉，且没有残留进程。假内核是脚本，不需要真实 Chromium。
-      - name: Host exit-path tests (REQ-RUNTIME-006)
+      # 桌面宿主 crate 的用例只在 macOS 上可测；`rust` job 跑的是 workspace，
+      # 不包含 `src-tauri`。这里跑全部套件而不是只跑 `exit`：`command_acceptance`
+      # 与 `ipc` 里的用例是 RT-001/009、KERNEL-007、API-014/015、SEC-009 与
+      # PRD-ACC-001 的唯一来源。假内核是脚本，不需要真实 Chromium。
+      - name: Host suites (REQ-RUNTIME-006 and the command/IPC contracts)
         shell: bash
-        run: cargo test --manifest-path src-tauri/Cargo.toml --test exit --locked
+        run: |
+          set -euo pipefail
+          mkdir -p gate-evidence
+          cargo test --manifest-path src-tauri/Cargo.toml --tests --locked \
+            2>&1 | tee gate-evidence/libtest-desktop.txt
       - name: PERF-001 cold start
         shell: bash
         run: |
