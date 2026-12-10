@@ -6,8 +6,12 @@
  * 的，如实写成 `missing`/`fail`，不靠"有映射就算过"。
  *
  * 用法：
+ *   bun scripts/release/gate.mjs --init --out skeleton.json --source-sha "$SHA"
  *   node scripts/release/evidence-from-tests.mjs \
- *     --map id-map.json --results rust-results.txt --out release-gate.json
+ *     --map docs/release/id-map.json --skeleton skeleton.json \
+ *     --results libtest.txt --node-results tap.txt \
+ *     --ui-results vitest.json --shell-results shell.txt \
+ *     --source-sha "$SHA" --out release-gate.json
  *
  * 可选的结果源（可叠加，来源会记进条目的 command）：
  *   --results         libtest 输出（`test name ... ok`）
@@ -15,6 +19,7 @@
  *   --ui-results      vitest `--reporter=json`
  *   --shell-results   容器验收脚本的 `PASS <name>` 行（见 `RT-005`）
  */
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 
 const args = Object.fromEntries(
@@ -31,39 +36,60 @@ const outPath = args.out ?? "release-gate.json";
 // `fullName` 分段），按来源分别记录，写进条目的 `command` 便于复核。
 const sources = [];
 
-/** `test name ... ok`（libtest）→ Set(name) */
+// 证据不是测试名，而是产出这些 `ok` 行的文件本身：`release-gate.schema.json`
+// 要求 `{path, sha256}`，sha256 必须对得上被审查的字节。因此每个源只读一次，
+// 同一份字节既用来解析也用来算摘要。
 const passed = new Set();
+const sourceOf = new Map();
+
+function readSource(file) {
+  const bytes = readFileSync(file);
+  return {
+    text: bytes.toString("utf8"),
+    evidence: { path: file, sha256: createHash("sha256").update(bytes).digest("hex") },
+  };
+}
+
+function record(name, evidence) {
+  passed.add(name);
+  if (!sourceOf.has(name)) sourceOf.set(name, evidence);
+}
+
+/** `test name ... ok`（libtest）→ Set(name) */
 if (args.results) {
-  for (const line of readFileSync(args.results, "utf8").split("\n")) {
+  const { text, evidence } = readSource(args.results);
+  for (const line of text.split("\n")) {
     const match = line.match(/^test (\S+) \.\.\. ok$/);
-    if (match) passed.add(match[1]);
+    if (match) record(match[1], evidence);
   }
-  sources.push("cargo test --workspace --no-fail-fast (src-tauri included)");
+  sources.push("cargo test (libtest) across workspace, real-kernel, proxy e2e and soak runs");
 }
 
 // `node --test --test-reporter=tap`: `ok 1 - test name`, suite names prefixed
 // with the file. The mapping uses the bare test name.
 if (args["node-results"]) {
-  for (const line of readFileSync(args["node-results"], "utf8").split("\n")) {
+  const { text, evidence } = readSource(args["node-results"]);
+  for (const line of text.split("\n")) {
     const match = line.match(/^ok \d+ - (.+)$/);
     if (!match) continue;
-    passed.add(match[1].trim());
-    passed.add(match[1].trim().split(" > ").pop());
+    record(match[1].trim(), evidence);
+    record(match[1].trim().split(" > ").pop(), evidence);
   }
-  sources.push("node --test scripts/release/*.test.mjs");
+  sources.push("node --test (TAP) across the scripts/release and scripts/contracts suites");
 }
 
 // Vitest reports `suite > test` as `fullName`; the mapping uses the test's own
 // name, so index the last segment too.
 if (args["ui-results"]) {
-  const ui = JSON.parse(readFileSync(args["ui-results"], "utf8"));
+  const { text, evidence } = readSource(args["ui-results"]);
+  const ui = JSON.parse(text);
   for (const file of ui.testResults ?? []) {
     for (const assertion of file.assertionResults ?? []) {
       if (assertion.status !== "passed") continue;
       const full = assertion.fullName ?? assertion.title ?? "";
-      passed.add(full);
-      passed.add(full.split(" > ").pop());
-      passed.add(assertion.title);
+      record(full, evidence);
+      record(full.split(" > ").pop(), evidence);
+      record(assertion.title, evidence);
     }
   }
   sources.push("vitest run src/ui");
@@ -74,11 +100,12 @@ if (args["ui-results"]) {
 // （`RT-005`）靠这个源取证。只有 `PASS` 开头才算通过，`FAIL`/`BLOCKED` 不会
 // 被算进去，所以它不会比脚本本身宽松。
 if (args["shell-results"]) {
-  for (const line of readFileSync(args["shell-results"], "utf8").split("\n")) {
+  const { text, evidence } = readSource(args["shell-results"]);
+  for (const line of text.split("\n")) {
     const match = line.match(/^PASS (.+)$/);
-    if (match) passed.add(match[1].trim());
+    if (match) record(match[1].trim(), evidence);
   }
-  sources.push("deploy/docker/verify-server.sh (container acceptance)");
+  sources.push("PASS lines from verify-server.sh, selftest.sh and verify-gatekeeper.sh");
 }
 
 const generatedAt = new Date().toISOString();
@@ -87,6 +114,17 @@ const command = sources.join(" + ");
 const skeleton = JSON.parse(readFileSync(args.skeleton, "utf8"));
 // GATE-001 要求报告绑定目标提交；没有 --source-sha 时沿用骨架里的值。
 if (args["source-sha"]) skeleton.source_sha = args["source-sha"];
+
+/** 一个条目通过时，列出真正产出这些 `ok` 行的源文件。 */
+function evidenceFor(tests) {
+  const used = new Map();
+  for (const name of tests) {
+    const evidence = sourceOf.get(name);
+    if (evidence && !used.has(evidence.path)) used.set(evidence.path, evidence);
+  }
+  return [...used.values()];
+}
+
 const entries = skeleton.entries.map((entry) => {
   const tests = map[entry.id];
   if (!tests || tests.length === 0) {
@@ -94,19 +132,14 @@ const entries = skeleton.entries.map((entry) => {
   }
   const missing = tests.filter((name) => !passed.has(name));
   if (missing.length > 0) {
-    return {
-      ...entry,
-      status: "fail",
-      evidence: tests.map((name) => `test:${name}`),
-      ran_at: generatedAt,
-      command,
-      note: `not passing in this run: ${missing.join(", ")}`,
-    };
+    // schema 不允许附加字段，失败原因只能进日志：报告本身保持契约形状。
+    console.error(`evidence: ${entry.id} fail (not passing in this run: ${missing.join(", ")})`);
+    return { ...entry, status: "fail", evidence: [], ran_at: generatedAt, command };
   }
   return {
     ...entry,
     status: "pass",
-    evidence: tests.map((name) => `test:${name}`),
+    evidence: evidenceFor(tests),
     ran_at: generatedAt,
     command,
   };

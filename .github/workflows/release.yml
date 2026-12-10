@@ -233,23 +233,65 @@ jobs:
             --attestation artifacts/attestation.json \
             --report artifacts/attestation-check.json
 
-  # GATE-001 stays the release gate (`docs/CI.md` §8). It has no report to check
-  # because no build or test run produces one yet, so it fails closed: that is the
-  # expected state, not an omission, and there is no skip branch.
+  # GATE-001 的判定在这里，证据不在这里：`CI Main` 的 `gate-evidence` job 用该
+  # 提交的真实测试输出生成 `release-gate.json`，并按 `release-gate-<sha>` 上传。
+  # 本 job 只读地取回它，断言 artifact 属于 dispatch 的 source SHA，再跑
+  # `xtask release-gate --check`。它不依赖 `stage-policy`：产物/attestation 证据
+  # 仍未实现，但那不该决定测试报告能不能被校验。缺报告、SHA 不符或 `--check`
+  # 不通过都会让这里失败，`publish` 保持 fail-closed。
   gate-release:
     name: gate-release (GATE-001)
-    needs: [stage-policy]
+    needs: [resolve-target]
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      # 从同一提交的 `CI Main` run 下载 artifact 需要 actions: read。
+      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.resolve-target.outputs.source_sha }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
-      - name: GATE-001 (no report yet, fails closed)
-        run: cargo run -q -p xtask -- release-gate --check release-gate.json --report gate-release-report.json
+      - name: Download resolution
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-resolution-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts
+      - name: Locate the CI Main run for this commit
+        id: main
+        run: |
+          set -euo pipefail
+          sha="${{ needs.resolve-target.outputs.source_sha }}"
+          run_id="$(jq -r '.ci_main.run_id // empty' artifacts/main.json)"
+          if [[ -z "$run_id" ]]; then
+            echo "no successful CI Main run is recorded for $sha" >&2
+            exit 1
+          fi
+          if ! jq -e --arg sha "$sha" '.ci_main.head_sha == $sha' artifacts/main.json >/dev/null; then
+            echo "artifacts/main.json describes CI Main for another commit, not $sha" >&2
+            exit 1
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+      - name: Download the GATE-001 report from CI Main
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-gate-${{ needs.resolve-target.outputs.source_sha }}
+          path: gate
+          run-id: ${{ steps.main.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Assert the report belongs to the dispatched commit
+        run: |
+          set -euo pipefail
+          sha="${{ needs.resolve-target.outputs.source_sha }}"
+          if ! jq -e --arg sha "$sha" '.source_sha == $sha' gate/release-gate.json >/dev/null; then
+            echo "release-gate.json was generated for another commit, not $sha" >&2
+            exit 1
+          fi
+      - name: GATE-001
+        run: cargo run -q -p xtask -- release-gate --check gate/release-gate.json --report gate-release-report.json
       - name: Upload gate conclusion
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
