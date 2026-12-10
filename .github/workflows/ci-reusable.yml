@@ -20,6 +20,10 @@ jobs:
     name: lint
     runs-on: ubuntu-latest
     continue-on-error: false
+    env:
+      # GATE-001 的 TAP 源：Node 24 起默认 reporter 是 spec，即使 stdout 是管道
+      # 也一样；显式指定 tap，`evidence-from-tests.mjs` 才认得出 `ok N - name`。
+      NODE_OPTIONS: --test-reporter=tap
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
@@ -45,23 +49,56 @@ jobs:
       - name: Frontend license policy
         run: bun run license:check
       - name: Biome
-        run: bunx biome check scripts/contracts/check.mjs scripts/license-check.mjs scripts/release/gate.mjs scripts/release/gate.test.mjs scripts/release/gate-coverage.mjs scripts/release/dockerfile.mjs scripts/release/dockerfile.test.mjs scripts/release/scan-report.mjs scripts/release/scan-report.test.mjs scripts/release/build-context.test.mjs scripts/release/repro-compare.mjs scripts/release/repro-compare.test.mjs scripts/release/release-notes.mjs scripts/release/release-notes.test.mjs scripts/release/updater-signature.mjs scripts/release/updater-signature.test.mjs scripts/release/release-policy.mjs scripts/release/release-policy.test.mjs scripts/release/release-policy-plumbing.test.mjs scripts/release/rehearsal.mjs scripts/release/github-facts.mjs scripts/release/release-manifest.mjs scripts/release/release-workflow.test.mjs --formatter-enabled=false
+        run: bunx biome check scripts/contracts/check.mjs scripts/license-check.mjs scripts/release/gate.mjs scripts/release/gate.test.mjs scripts/release/gate-coverage.mjs scripts/release/dockerfile.mjs scripts/release/dockerfile.test.mjs scripts/release/scan-report.mjs scripts/release/scan-report.test.mjs scripts/release/build-context.test.mjs scripts/release/repro-compare.mjs scripts/release/repro-compare.test.mjs scripts/release/release-notes.mjs scripts/release/release-notes.test.mjs scripts/release/updater-signature.mjs scripts/release/updater-signature.test.mjs scripts/release/release-policy.mjs scripts/release/release-policy.test.mjs scripts/release/release-policy-plumbing.test.mjs scripts/release/rehearsal.mjs scripts/release/github-facts.mjs scripts/release/release-manifest.mjs scripts/release/release-workflow.test.mjs scripts/release/evidence-from-tests.mjs scripts/release/evidence-from-tests.test.mjs --formatter-enabled=false
       - name: Release gate checker tests
-        run: bun run test:release-gate
+        shell: bash
+        # TAP 是 `evidence-from-tests.mjs --node-results` 的唯一输入（job 级
+        # `NODE_OPTIONS` 已固定 reporter）。tee 让同一份真实输出既进日志也进
+        # 证据，失败由 pipefail 原样传播。
+        run: |
+          set -o pipefail
+          mkdir -p gate-evidence
+          bun run test:release-gate 2>&1 | tee -a gate-evidence/tap-lint.txt
       - name: Container contract and SBOM report tests
-        run: bun run test:container
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p gate-evidence
+          bun run test:container 2>&1 | tee -a gate-evidence/tap-lint.txt
       - name: Dockerfile contract
         run: node scripts/release/dockerfile.mjs check
       - name: Known limitations coverage (PKG-008)
-        run: bun run test:release-notes && bun run notes:check
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p gate-evidence
+          bun run test:release-notes 2>&1 | tee -a gate-evidence/tap-lint.txt
+          bun run notes:check
       - name: Updater manifest signature tests (PKG-003)
-        run: bun run test:updater
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p gate-evidence
+          bun run test:updater 2>&1 | tee -a gate-evidence/tap-lint.txt
       - name: Reproducibility comparison tests
-        run: bun run test:repro-compare
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p gate-evidence
+          bun run test:repro-compare 2>&1 | tee -a gate-evidence/tap-lint.txt
       - name: Release policy rules and rehearsal (PKG-009)
-        run: bun run test:release-policy && bun run test:release-policy-plumbing
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p gate-evidence
+          bun run test:release-policy 2>&1 | tee -a gate-evidence/tap-lint.txt
+          bun run test:release-policy-plumbing 2>&1 | tee -a gate-evidence/tap-lint.txt
       - name: Release workflow wiring (PKG-009)
-        run: bun run test:release-workflow
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p gate-evidence
+          bun run test:release-workflow 2>&1 | tee -a gate-evidence/tap-lint.txt
       - name: Release rehearsal over fixtures (PKG-009)
         run: node scripts/release/rehearsal.mjs
       - name: macOS signing manifest and entitlement guardrails (PKG-001)
@@ -71,7 +108,10 @@ jobs:
         # 所以这里只取结构性判据的证据；`PASS` 行写进 `signing-acceptance.txt`。
         run: |
           set -o pipefail
-          bash scripts/release/selftest.sh | tee "$GITHUB_WORKSPACE/signing-acceptance.txt"
+          mkdir -p gate-evidence
+          # `PASS` 行同时进签名产物与 GATE-001 的 shell 源（PKG-001）。
+          bash scripts/release/selftest.sh \
+            | tee "$GITHUB_WORKSPACE/signing-acceptance.txt" gate-evidence/shell-lint.txt
       - name: Upload signing guardrail log
         if: always() && hashFiles('signing-acceptance.txt') != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -89,6 +129,16 @@ jobs:
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           "$(go env GOPATH)/bin/actionlint" .github/workflows/*.yml
+      # GATE-001 的证据按来源命名，由 `ci-main.yml` 的 `gate-evidence` 合并；
+      # 名字不带 run id，聚合端才可以用固定 pattern 下载。
+      - name: Upload GATE-001 evidence (node TAP and signing PASS lines)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gate-evidence-lint
+          path: gate-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
   rust:
     if: inputs.job == 'all' || inputs.job == 'rust'
     name: rust
@@ -98,23 +148,24 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      - name: Rust tests (skip until workspace exists)
+      # GATE-001 的 libtest 源只认 `test <name> ... ok` 行，nextest 不输出这种格式。
+      # 这里跑 `cargo test`（与 nextest 相同的 lib/bins/tests/examples 范围，不跑
+      # doctest），把真实输出 tee 进证据文件；`--no-fail-fast` 让所有用例都留下
+      # 结论，失败仍由 pipefail 传播。
+      - name: Rust tests
         shell: bash
         run: |
-          if [[ -f Cargo.toml ]]; then cargo install cargo-nextest@0.9.100 --locked && cargo nextest run --workspace --profile ci; else echo 'SKIP cargo nextest: Cargo.toml not present (T2 scaffold pending)'; fi
-      - name: Upload nextest JUnit report
-        if: always() && hashFiles('target/nextest/ci/junit.xml') != ''
+          set -o pipefail
+          mkdir -p gate-evidence
+          cargo test --workspace --no-fail-fast --lib --bins --tests --examples \
+            2>&1 | tee gate-evidence/libtest-rust.txt
+      - name: Upload GATE-001 evidence (libtest)
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: nextest-junit-${{ github.run_id }}-${{ github.run_attempt }}
-          path: target/nextest/ci/junit.xml
-          retention-days: 14
-      - name: Upload nextest test log
-        if: always() && hashFiles('target/nextest/ci/test-list.json') != ''
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: nextest-logs-${{ github.run_id }}-${{ github.run_attempt }}
-          path: target/nextest/ci/
+          name: gate-evidence-rust
+          path: gate-evidence/
+          if-no-files-found: ignore
           retention-days: 14
   web:
     if: inputs.job == 'all' || inputs.job == 'web'
@@ -132,13 +183,27 @@ jobs:
           test -f package.json
           bun install --frozen-lockfile
           bun run typecheck
-          bun run test
+          mkdir -p gate-evidence
+          # vitest 的 JSON reporter 是 `evidence-from-tests.mjs --ui-results` 的
+          # 唯一输入；它与 `bun run test`（`vitest run`）是同一个运行，不是第二套。
+          bunx vitest run --reporter=json --outputFile=gate-evidence/ui-web.json
           bun run build
+      - name: Upload GATE-001 evidence (vitest JSON)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gate-evidence-web
+          path: gate-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
   contracts:
     if: inputs.job == 'all' || inputs.job == 'contracts'
     name: contracts
     runs-on: ubuntu-latest
     continue-on-error: false
+    env:
+      # 同上：契约测试的 TAP 是 GATE-001 的第二个 node 证据源。
+      NODE_OPTIONS: --test-reporter=tap
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
@@ -151,11 +216,29 @@ jobs:
       - name: Gate coverage document is current
         run: bun scripts/release/gate-coverage.mjs --check
       - name: Contract field parity tests
-        run: bun run test:field-parity
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p gate-evidence
+          bun run test:field-parity 2>&1 | tee -a gate-evidence/tap-contracts.txt
       - name: PRD coverage ledger tests
-        run: bun run test:prd-coverage
+        shell: bash
+        run: |
+          set -o pipefail
+          bun run test:prd-coverage 2>&1 | tee -a gate-evidence/tap-contracts.txt
       - name: i18n parity tests (PRD-FR-055)
-        run: bun run test:i18n
+        shell: bash
+        run: |
+          set -o pipefail
+          bun run test:i18n 2>&1 | tee -a gate-evidence/tap-contracts.txt
+      - name: Upload GATE-001 evidence (node TAP)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gate-evidence-contracts
+          path: gate-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
   integration:
     name: integration
     runs-on: ubuntu-latest
@@ -349,6 +432,26 @@ jobs:
             container-acceptance.txt
             container-screen-custom.txt
           retention-days: 14
+      # `PASS <name>` 行是 `evidence-from-tests.mjs --shell-results` 的输入
+      # （RT-005、PRD-ACC-002 等只在真实容器里成立的门禁）。BLOCKED 行也会
+      # 被原样带进证据文件：它们不是 pass，生成器不会把它们算成通过。
+      - name: Collect GATE-001 shell evidence
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p gate-evidence
+          : > gate-evidence/shell-e2e-smoke.txt
+          for log in container-acceptance.txt container-screen-custom.txt; do
+            if [[ -f "$log" ]]; then cat "$log" >> gate-evidence/shell-e2e-smoke.txt; fi
+          done
+      - name: Upload GATE-001 evidence (container PASS lines)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gate-evidence-e2e-smoke
+          path: gate-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Upload failed Playwright traces
         if: failure() && hashFiles('ui/test-results/**') != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -397,8 +500,17 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          mkdir -p gate-evidence
           bash scripts/release/verify-gatekeeper.sh \
-            | tee "$GITHUB_WORKSPACE/gatekeeper.txt"
+            | tee "$GITHUB_WORKSPACE/gatekeeper.txt" gate-evidence/shell-macos-desktop.txt
+      - name: Upload GATE-001 evidence (Gatekeeper PASS lines)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gate-evidence-macos-desktop
+          path: gate-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Upload the measurements
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -431,6 +543,8 @@ jobs:
           MIEN_XRAY_BIN: ${{ github.workspace }}/target/kernel-assets/xray/xray
         run: |
           set -euo pipefail
+          mkdir -p gate-evidence
+          : > gate-evidence/libtest-kernel-tests.txt
           # 产品在 Ubuntu 24.04 上默认读不到沙箱状态并 fail closed（这是设计），
           # 而 runner 允许 sudo。先放开宿主开关，让探测真的能判定沙箱生效；
           # 若仍不可用，下面会显式报告 BLOCKED 而不是假装通过。
@@ -455,7 +569,8 @@ jobs:
             # 因为探针要真的读到 WebGL。
             cargo test -p mien-core --test admission --test reconcile --test mode_matrix \
               --test network_canary --test runtime_integration --test kernel_probe \
-              -- --nocapture --test-threads=1
+              -- --nocapture --test-threads=1 \
+              2>&1 | tee -a gate-evidence/libtest-kernel-tests.txt
           else
             # 中性结论：既不通过也不失败。写成绿会让门禁以为证据存在，
             # 写成红会把宿主限制报成产品缺陷。两者都不诚实。
@@ -473,6 +588,14 @@ jobs:
               echo "Run this job on a host where \`/proc/self/ns/user\` is readable to get real evidence."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Upload GATE-001 evidence (libtest)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gate-evidence-kernel-tests
+          path: gate-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
 
   # 代理门禁需要真实的 Xray 二进制：`proxy_e2e` 在没有 `MIEN_XRAY_BIN` 时会
   # 打印 skip 并直接返回，所以这些用例此前从未在 CI 里真正执行过，
@@ -513,7 +636,9 @@ jobs:
         run: |
           set -euo pipefail
           # 不走 skip 分支：变量已设置，任何 skip 都是配置错误。
-          cargo test -p mien-core --test proxy_e2e -- --nocapture --test-threads=1
+          mkdir -p gate-evidence
+          cargo test -p mien-core --test proxy_e2e -- --nocapture --test-threads=1 \
+            2>&1 | tee gate-evidence/libtest-proxy-e2e.txt
       # VER-PROXY-017: 服务端无沙箱包含性探针必须面对真实引擎管理 API。
       # 只读机密文件不足以证明管理面隔离，因此这里单独跑服务端探针。
       - name: Server containment management-API probe
@@ -522,7 +647,9 @@ jobs:
           MIEN_XRAY_BIN: ${{ github.workspace }}/target/proxy-assets/xray/xray
         run: |
           set -euo pipefail
-          cargo test -p mien-server --test containment_api -- --nocapture --test-threads=1
+          mkdir -p gate-evidence
+          cargo test -p mien-server --test containment_api -- --nocapture --test-threads=1 \
+            2>&1 | tee gate-evidence/libtest-containment.txt
       # VER-FP-017 / VER-PROXY-011: a proxied profile must reach an IPv6-only
       # target through the shared engine and make no direct IPv6 connection.
       # The script enables Docker IPv6 (disposable runner), builds the harness
@@ -534,6 +661,15 @@ jobs:
           MIEN_XRAY_BIN: ${{ github.workspace }}/target/proxy-assets/xray/xray
         run: |
           set -euo pipefail
+          mkdir -p gate-evidence
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends tcpdump
-          bash fixtures/network/ipv6/run.sh
+          bash fixtures/network/ipv6/run.sh 2>&1 | tee gate-evidence/shell-ipv6.txt
+      - name: Upload GATE-001 evidence (libtest, shell)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gate-evidence-proxy-e2e
+          path: gate-evidence/
+          if-no-files-found: ignore
+          retention-days: 14

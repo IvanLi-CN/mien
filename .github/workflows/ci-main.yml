@@ -32,6 +32,8 @@ jobs:
           MIEN_XRAY_BIN: ${{ github.workspace }}/target/kernel-assets/xray/xray
         run: |
           set -euo pipefail
+          mkdir -p gate-evidence
+          : > gate-evidence/libtest-soak.txt
           # 与 `kernel tests` 同一套宿主开关：产品在不能判定沙箱时 fail closed，
           # 这是设计，不是缺陷。这里放开宿主侧开关让它能判定。
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
@@ -44,7 +46,8 @@ jobs:
           # 判据要求 30 分钟，因此不设置 `MIEN_SOAK_SECONDS`。
           # 产品在不能确认命名空间沙箱时 fail closed；那是一次中性结论，记 BLOCKED，
           # 既不让 job 假绿，也不把宿主限制报成产品失败（与 `kernel tests` 同语义）。
-          log="$(mktemp)"
+          mkdir -p gate-evidence
+          log=gate-evidence/libtest-soak.txt
           set +e
           cargo test -p mien-core --test soak -- --ignored --nocapture --test-threads=1 2>&1 | tee "$log"
           status=${PIPESTATUS[0]}
@@ -60,6 +63,14 @@ jobs:
               echo "to start by design. KERNEL-009's thirty-minute evidence was not produced here."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Upload GATE-001 evidence (libtest)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gate-evidence-soak
+          path: gate-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
   package-smoke:
     runs-on: ubuntu-latest
     needs: [verify]
@@ -87,3 +98,80 @@ jobs:
         uses: ./.github/actions/container-evidence
         with:
           retention-days: "14"
+
+  # GATE-001 的报告在这里产出，而不是在 release 里现造。每个跑测试的 job 把
+  # runner 输出上传成 `gate-evidence-<job>`（libtest 文本、node TAP、vitest
+  # JSON、`PASS` 行），本 job 合并四类来源并调用 `evidence-from-tests.mjs`。
+  # 某个来源缺证据时对应 ID 就是 `missing`/`fail`，这里不补默认值，也不判定
+  # 通过：判定在 `release.yml` 的 `gate-release` 里由 `--check` 做。
+  gate-evidence:
+    name: gate evidence (GATE-001)
+    runs-on: ubuntu-latest
+    needs: [verify, soak]
+    if: always()
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+      - name: Download the test runner outputs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: gate-evidence-*
+          path: gate-evidence
+          merge-multiple: true
+      - name: Build release-gate.json from the four result sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          : > evidence/libtest.txt
+          : > evidence/tap.txt
+          : > evidence/shell.txt
+          shopt -s nullglob
+          for file in gate-evidence/libtest-*.txt; do cat "$file" >> evidence/libtest.txt; done
+          for file in gate-evidence/tap-*.txt; do cat "$file" >> evidence/tap.txt; done
+          for file in gate-evidence/shell-*.txt; do cat "$file" >> evidence/shell.txt; done
+          if [[ -f gate-evidence/ui-web.json ]]; then
+            cp gate-evidence/ui-web.json evidence/ui.json
+          else
+            # 没跑 vitest 就没有 UI 断言；空结果如实表示零条通过，而不是伪造。
+            printf '{"testResults":[]}\n' > evidence/ui.json
+          fi
+
+          # 有内容却认不出任何一条结果，说明格式漂移了；静默丢掉会让报告
+          # 把所有条目写成 missing 而没人发现，因此这里直接失败。
+          require_parseable() {
+            local file=$1 pattern=$2 label=$3
+            if [[ -s "$file" ]] && ! grep -Eq "$pattern" "$file"; then
+              echo "$label evidence has content but no parseable lines; refusing to drop it silently" >&2
+              exit 1
+            fi
+          }
+          require_parseable evidence/libtest.txt '^test [^ ]+ \.\.\. ok$' libtest
+          require_parseable evidence/tap.txt '^ok [0-9]+ - ' TAP
+          require_parseable evidence/shell.txt '^PASS .+' shell
+
+          bun scripts/release/gate.mjs --init --out evidence/skeleton.json --source-sha "$GITHUB_SHA"
+          node scripts/release/evidence-from-tests.mjs \
+            --map docs/release/id-map.json \
+            --skeleton evidence/skeleton.json \
+            --results evidence/libtest.txt \
+            --node-results evidence/tap.txt \
+            --ui-results evidence/ui.json \
+            --shell-results evidence/shell.txt \
+            --source-sha "$GITHUB_SHA" \
+            --out release-gate.json
+          jq -e --arg sha "$GITHUB_SHA" '.source_sha == $sha' release-gate.json >/dev/null
+      - name: Upload the GATE-001 report for the release gate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          # 名字带 source SHA：release 端按同一个 SHA 取 artifact，取错提交就失败。
+          name: release-gate-${{ github.sha }}
+          path: |
+            release-gate.json
+            evidence/
+          if-no-files-found: error
+          retention-days: 14
