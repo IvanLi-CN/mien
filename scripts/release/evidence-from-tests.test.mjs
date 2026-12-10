@@ -3,9 +3,9 @@
 // 测试名字符串，而契约要求 `{path, sha256}`；这样的报告连 `--check` 的 schema 校验
 // 都过不了，CI 里也就永远无法用它判定门禁。
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -25,15 +25,18 @@ test("the report is schema-valid and binds evidence to the runner output bytes",
     const libtest = path.join(directory, "libtest.txt");
     writeFileSync(
       libtest,
-      "test create_start_status_stop_start_through_the_command_layer ... ok\n",
+      "test create_start_status_stop_start_through_the_command_layer ... ok\n" +
+        "test fingerprint::spoofing::tests::closing_audio_moves_only_the_audio_probe ... ok\n",
     );
     const map = path.join(directory, "map.json");
     writeFileSync(
       map,
       JSON.stringify({
+        "FP-006": ["fingerprint::spoofing::tests::closing_audio_moves_only_the_audio_probe"],
         "RT-001": ["create_start_status_stop_start_through_the_command_layer"],
         // 映射了但这次运行里没有的测试：必须 fail，且不能靠附加字段解释。
         "RT-003": ["bounded_restart_escalates_then_fails"],
+        "PRD-ACC-001": ["desktop_acceptance_not_run"],
       }),
     );
     const skeleton = path.join(directory, "skeleton.json");
@@ -64,21 +67,112 @@ test("the report is schema-valid and binds evidence to the runner output bytes",
     const passed = document.entries.find((entry) => entry.id === "RT-001");
     assert.equal(passed.status, "pass");
     assert.deepEqual(passed.evidence, [{ path: libtest, sha256: sha256(libtest) }]);
+    assert.equal(document.entries.find((entry) => entry.id === "FP-006").status, "pass");
 
     const failed = document.entries.find((entry) => entry.id === "RT-003");
     assert.equal(failed.status, "fail");
     assert.deepEqual(failed.evidence, []);
     assert.ok(!Object.hasOwn(failed, "note"), "the schema rejects fields outside the contract");
 
-    // 整份报告不会通过 schema：PRD-ACC 未全部 pass 本身就是设计的门禁失败。
-    // 这里只断言生成器写出的条目形状合法（曾经它写测试名字符串和 `note` 字段）。
+    // 缺失或失败的验收证据必须能如实写进报告，但不能通过发布门禁。
     const result = validateGate(document, { sourceSha: SOURCE_SHA });
-    const indexOf = (id) => document.entries.findIndex((entry) => entry.id === id);
-    const shapeErrors = result.errors.filter((error) =>
-      ["RT-001", "RT-003"].some((id) => error.startsWith(`schema/entries/${indexOf(id)}`)),
-    );
+    const shapeErrors = result.errors.filter((error) => error.startsWith("schema/"));
     assert.deepEqual(shapeErrors, [], "generated entries must satisfy the contract shape");
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.includes("PRD-ACC-001: status=fail blocks release"));
+    assert.ok(result.errors.includes("PRD-ACC-006: status=missing blocks release"));
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+function playwrightFixture(t, mapping, report) {
+  const directory = mkdtempSync(path.join(tmpdir(), "mien-playwright-evidence-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const map = path.join(directory, "map.json");
+  const skeleton = path.join(directory, "skeleton.json");
+  const results = path.join(directory, "ui-e2e.json");
+  const out = path.join(directory, "release-gate.json");
+  writeFileSync(map, JSON.stringify(mapping));
+  writeFileSync(skeleton, JSON.stringify(buildSkeleton({ sourceSha: SOURCE_SHA })));
+  if (report) writeFileSync(results, JSON.stringify(report));
+  const processResult = spawnSync(
+    process.execPath,
+    [
+      GENERATOR,
+      "--map",
+      map,
+      "--skeleton",
+      skeleton,
+      "--playwright-results",
+      results,
+      "--out",
+      out,
+    ],
+    { encoding: "utf8" },
+  );
+  return { processResult, results, out };
+}
+
+test("Playwright indexes passing spec titles inside nested suites", (t) => {
+  const title = "1440×900 首屏结构完整且关键字段无需 hover";
+  const pass = { expectedStatus: "passed", status: "expected", results: [{ status: "passed" }] };
+  const badSpecs = [
+    {
+      title: "expected failure",
+      ok: true,
+      tests: [{ expectedStatus: "failed", status: "expected", results: [{ status: "failed" }] }],
+    },
+    {
+      title: "skipped test",
+      ok: true,
+      tests: [{ expectedStatus: "skipped", status: "skipped", results: [] }],
+    },
+    {
+      title: "failure in a second project",
+      tests: [pass, { ...pass, status: "unexpected", results: [{ status: "failed" }] }],
+    },
+    {
+      title: "retry-only pass",
+      ok: true,
+      tests: [{ ...pass, status: "flaky", results: [{ status: "failed" }, { status: "passed" }] }],
+    },
+    { title: "no project result", ok: true, tests: [] },
+  ];
+  const ids = ["UI-002", "UI-004", "UI-005", "UI-007", "UI-015"];
+  const mapping = {
+    "UI-001": [title],
+    ...Object.fromEntries(badSpecs.map((spec, index) => [ids[index], [spec.title]])),
+  };
+  const { processResult, results, out } = playwrightFixture(t, mapping, {
+    suites: [
+      {
+        title: "responsive.spec.ts",
+        specs: badSpecs,
+        suites: [{ title: "layout", specs: [{ title, ok: true, tests: [pass] }] }],
+      },
+    ],
+  });
+  assert.equal(processResult.status, 0, processResult.stderr);
+  const { entries } = JSON.parse(readFileSync(out, "utf8"));
+  const passed = entries.find((entry) => entry.id === "UI-001");
+  assert.equal(passed.status, "pass");
+  assert.deepEqual(passed.evidence, [{ path: results, sha256: sha256(results) }]);
+  for (const id of ids) assert.equal(entries.find((entry) => entry.id === id).status, "fail", id);
+});
+
+test("an explicitly supplied missing Playwright file fails without emitting a report", (t) => {
+  const { processResult, out } = playwrightFixture(t, {});
+  assert.equal(processResult.status, 1);
+  assert.match(processResult.stderr, /ENOENT:.*ui-e2e\.json/);
+  assert.equal(existsSync(out), false);
+});
+
+test("an empty Playwright report provides no passing evidence", (t) => {
+  const { processResult, out } = playwrightFixture(t, { "UI-001": ["layout"] }, { suites: [] });
+  assert.equal(processResult.status, 0, processResult.stderr);
+  const { entries } = JSON.parse(readFileSync(out, "utf8"));
+  const entry = entries.find(({ id }) => id === "UI-001");
+  assert.equal(entry.status, "fail");
+  assert.deepEqual(entry.evidence, []);
 });

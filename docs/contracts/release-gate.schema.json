@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://mien.local/contracts/release-gate.schema.json",
   "title": "Mien release gate report",
-  "description": "Machine-readable GATE-001 report described by docs/TEST-PLAN.md and docs/CI.md. The fixed required ID set lives in the checker (scripts/release/gate.mjs); this schema only constrains shape. PRD-ACC-001..010 may only be `pass`, and `accepted` always needs a P1 waiver with blocking_class=false, an unexpired expires_at, a named acceptor, a scope and a fix plan. A `pass` entry without evidence is invalid. Tooling must also reject P0 waivers, expired waivers, unknown IDs and a source_sha that does not match the target commit; those rules are semantic and live in the checker.",
+  "description": "Machine-readable GATE-001 report described by docs/TEST-PLAN.md and docs/CI.md. The fixed required ID set lives in the checker (scripts/release/gate.mjs). PRD-ACC-001..010 must pass to release, but the report can record failed or missing acceptance evidence. An `accepted` entry always needs a P1 waiver with blocking_class=false, an unexpired expires_at, a named acceptor, a scope and a fix plan. A `pass` entry without evidence is invalid. Tooling must also reject P0 waivers, expired waivers, unknown IDs and a source_sha that does not match the target commit; those rules are semantic and live in the checker.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "source_sha", "generated_at", "entries", "waivers"],
@@ -79,7 +79,7 @@
       "required": ["id", "status", "evidence", "ran_at", "command"],
       "allOf": [
         {
-          "description": "PRD-ACC-001..010 admit only `pass`; `accepted` and every other status are schema violations, so no waiver can route around acceptance.",
+          "description": "PRD-ACC-001..010 have no waiver or skip path. A report may record fail or missing; either blocks release.",
           "if": {
             "required": ["id"],
             "properties": {
@@ -91,7 +91,7 @@
           "then": {
             "properties": {
               "status": {
-                "const": "pass"
+                "enum": ["pass", "fail", "missing"]
               }
             }
           }

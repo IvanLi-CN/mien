@@ -100,8 +100,8 @@ jobs:
           retention-days: "14"
 
   # GATE-001 的报告在这里产出，而不是在 release 里现造。每个跑测试的 job 把
-  # runner 输出上传成 `gate-evidence-<job>`（libtest 文本、node TAP、vitest
-  # JSON、`PASS` 行），本 job 合并四类来源并调用 `evidence-from-tests.mjs`。
+  # runner 输出上传成 `gate-evidence-<job>`（libtest 文本、node TAP、vitest 与
+  # Playwright JSON、`PASS` 行），本 job 合并这些来源并调用 `evidence-from-tests.mjs`。
   # 某个来源缺证据时对应 ID 就是 `missing`/`fail`，这里不补默认值，也不判定
   # 通过：判定在 `release.yml` 的 `gate-release` 里由 `--check` 做。
   gate-evidence:
@@ -122,7 +122,7 @@ jobs:
           pattern: gate-evidence-*
           path: gate-evidence
           merge-multiple: true
-      - name: Build release-gate.json from the four result sources
+      - name: Build release-gate.json from test runner outputs
         shell: bash
         run: |
           set -euo pipefail
@@ -139,6 +139,11 @@ jobs:
           else
             # 没跑 vitest 就没有 UI 断言；空结果如实表示零条通过，而不是伪造。
             printf '{"testResults":[]}\n' > evidence/ui.json
+          fi
+          playwright_args=()
+          if [[ -f gate-evidence/ui-e2e.json ]]; then
+            cp gate-evidence/ui-e2e.json evidence/ui-e2e.json
+            playwright_args=(--playwright-results evidence/ui-e2e.json)
           fi
 
           # 有内容却认不出任何一条结果，说明格式漂移了；静默丢掉会让报告
@@ -161,6 +166,7 @@ jobs:
             --results evidence/libtest.txt \
             --node-results evidence/tap.txt \
             --ui-results evidence/ui.json \
+            "${playwright_args[@]}" \
             --shell-results evidence/shell.txt \
             --source-sha "$GITHUB_SHA" \
             --out release-gate.json

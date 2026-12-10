@@ -180,6 +180,7 @@ test("CI Main produces the release-gate artifact that release.yml downloads", ()
     "--results",
     "--node-results",
     "--ui-results",
+    "--playwright-results",
     "--shell-results",
   ]) {
     assert.ok(scripts.includes(flag), `the evidence job never passes ${flag}`);
