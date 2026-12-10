@@ -1697,13 +1697,16 @@ mod tests {
     ) -> Arc<RuntimeRecord> {
         let data_dir = root.join("rt-settle");
         std::fs::create_dir_all(&data_dir).expect("data dir");
-        let options = RuntimeOptions::new(
+        let mut options = RuntimeOptions::new(
             "rt-settle",
             ProfileId::new(),
             "/bin/true",
             "unused",
             &data_dir,
         );
+        // An engine-recovery teardown must keep the port lease while it cannot
+        // confirm the process group is gone (REQ-RUNTIME-019).
+        options.proxy_port = Some(34567);
         let record = Arc::new(
             RuntimeRecord::new(
                 options,
@@ -1745,6 +1748,11 @@ mod tests {
             Some(4242),
             "resources must stay attributable"
         );
+        assert_eq!(
+            snapshot.proxy_port,
+            Some(34567),
+            "an unfinished cleanup keeps the port lease"
+        );
         let kinds: Vec<_> = events
             .lock()
             .expect("event lock")
@@ -1756,6 +1764,49 @@ mod tests {
             ["runtime.stopping"],
             "no terminal state may be written"
         );
+    }
+
+    // VER-RUNTIME-018
+    /// 运行时事件只携带本次启动的隔离结论。`last_known_isolation` 是档案侧的
+    /// 历史值，运行时记录没有第二份历史可读；事件里的 `reduced_assurance`
+    /// 也必须从同一结论推导。
+    #[test]
+    fn runtime_events_report_the_run_isolation() {
+        for (isolation, reduced) in [
+            (Isolation::Unsandboxed, true),
+            (Isolation::Enforced, false),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let record = record_with_retained_process(dir.path(), events.clone());
+            record.set_isolation(isolation);
+            record
+                .transition_check(RuntimeState::Stopping, None, None)
+                .expect("stopping");
+            record
+                .transition_check(RuntimeState::Stopped, None, None)
+                .expect("stopped");
+
+            assert_eq!(
+                record.snapshot().isolation,
+                isolation,
+                "the runtime uses this run's isolation"
+            );
+            let events = events.lock().expect("event lock");
+            assert!(!events.is_empty(), "a transition must emit an event");
+            for event in events.iter() {
+                assert_eq!(
+                    event.payload.isolation, isolation,
+                    "event {} must carry this run's isolation",
+                    event.kind
+                );
+                assert_eq!(
+                    event.payload.reduced_assurance, reduced,
+                    "event {} must derive reduced_assurance from the run isolation",
+                    event.kind
+                );
+            }
+        }
     }
 
     // VER-PROXY-022

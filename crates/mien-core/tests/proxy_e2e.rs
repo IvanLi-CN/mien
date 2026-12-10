@@ -1176,9 +1176,18 @@ async fn live_xray_rebuild_restores_a_live_kernel_on_its_original_port() {
         manifest: &manifest,
         data_root: root.clone(),
         sandbox_kind: "none".into(),
+        // The stub kernel cannot sandbox; the server exception is the only
+        // portable way to admit it on every host (REQ-RUNTIME-014).
+        sandbox: mien_core::runtime::SandboxGate::server(
+            true,
+            Some(std::sync::Arc::new(|_: &str| {
+                Ok::<(), mien_core::CoreError>(())
+            })),
+        ),
         proxy: Some(&attach),
         stop_timeout: Duration::from_secs(2),
         restart: RestartPolicy::none(),
+        persona_confirmed: true,
     };
     let started = request
         .start(&supervisor, &runtime_id)
