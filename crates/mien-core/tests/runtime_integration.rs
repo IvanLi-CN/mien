@@ -1,9 +1,10 @@
-//! 真实 macOS 有头内核的生命周期、强杀与重复循环。
+//! 真实有头内核的生命周期、强杀与重复循环。
 //!
 //! 需要真实解包内核：设置 `MIEN_KERNEL_BIN` 才会执行；未设置时显式跳过并打印原因，
-//! 不允许静默通过。
-
-#![cfg(target_os = "macos")]
+//! 不允许静默通过。内核与监督器都不含平台专属 API，Linux 上只要有显示（`Xvfb`）
+//! 就能跑同一组用例，因此这里不再按平台声明——否则 Ubuntu 上的 `kernel tests`
+//! job 会把它编译成空，`RT-002`、`KERNEL-009`、`PERF-002/003`、`PRD-ACC-006`
+//! 永远拿不到证据。
 
 use mien_core::domain::profile::ProfileId;
 use mien_core::runtime::probe::process_group_alive;
@@ -124,7 +125,6 @@ fn unset_kernel_env_reports_explicit_skip() {
 // PRD-NFR-004
 // PRD-NFR-002
 // PRD-FR-025
-#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_kernel_lifecycle_crash_and_hundred_cycles() {
     let Some(binary) = kernel() else { return };
