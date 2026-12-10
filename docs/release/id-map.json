@@ -345,11 +345,11 @@
   "disables submit and sends only one command while saving"
  ],
  "FP-011": [
-  "network_ipv6_reports_a_blocked_attempt",
-  "network_doh_needs_the_lookups_too_when_the_config_reads_off"
+  "network::tests::network_ipv6_reports_a_blocked_attempt",
+  "network::tests::network_doh_needs_the_lookups_too_when_the_config_reads_off"
  ],
  "ENGINE-004": [
-  "network_classify_dns_accepts_unrelated_queries_as_not_leaked"
+  "network::tests::network_classify_dns_accepts_unrelated_queries_as_not_leaked"
  ],
  "KERNEL-008": [
   "only_a_declared_none_manifest_skips_sandbox_verification"
@@ -438,8 +438,8 @@
   "restart_container_retains_data_without_orphans"
  ],
  "ENGINE-006": [
-  "the_engine_argv_is_only_the_config_path",
-  "credentials_never_serialize",
+  "proxy::engine::tests::the_engine_argv_is_only_the_config_path",
+  "proxy::keys::tests::credentials_never_serialize",
   "access_log_redacts_the_ticket_query_parameter",
   "passphrase_never_reaches_logs_audits_or_events",
   "credentials_and_urls_never_reach_the_client",
@@ -537,29 +537,29 @@
   "network_canary_control_inverts_doh_state"
  ],
  "FP-013": [
-  "the_shipped_manifest_classifies_plugin_fields_as_host_bound",
-  "plugins_never_count_toward_the_seed_difference_rate",
+  "fingerprint::classify::tests::the_shipped_manifest_classifies_plugin_fields_as_host_bound",
+  "fingerprint::classify::tests::plugins_never_count_toward_the_seed_difference_rate",
   "are never described as following the seed or persona",
   "are still disclosed as host-bound in both locales"
  ],
  "FP-007": [
-  "the_spike_evidence_records_the_four_host_bound_fields",
-  "probe_output_is_split_into_the_three_classes",
+  "fingerprint::classify::tests::the_spike_evidence_records_the_four_host_bound_fields",
+  "fingerprint::classify::tests::probe_output_is_split_into_the_three_classes",
   "explains host-bound screen, font and cross-system limits in place"
  ],
  "FP-010": [
   "device_memory_records_what_the_kernel_actually_reported"
  ],
  "FP-009": [
-  "canvas_sub_region_difference_is_recorded_not_hidden",
-  "webgl_readback_is_compared_separately_from_canvas",
-  "an_unreadable_probe_is_not_mistaken_for_a_comparison"
+  "fingerprint::readback::tests::canvas_sub_region_difference_is_recorded_not_hidden",
+  "fingerprint::readback::tests::webgl_readback_is_compared_separately_from_canvas",
+  "fingerprint::readback::tests::an_unreadable_probe_is_not_mistaken_for_a_comparison"
  ],
  "FP-006": [
-  "closing_audio_moves_only_the_audio_probe",
-  "closing_gpu_moves_only_gpu_and_its_derived_bucket",
-  "closing_canvas_touches_the_shared_measurement_layer_only",
-  "unverified_categories_are_reported_truthfully"
+  "fingerprint::spoofing::tests::closing_audio_moves_only_the_audio_probe",
+  "fingerprint::spoofing::tests::closing_gpu_moves_only_gpu_and_its_derived_bucket",
+  "fingerprint::spoofing::tests::closing_canvas_touches_the_shared_measurement_layer_only",
+  "fingerprint::spoofing::tests::unverified_categories_are_reported_truthfully"
  ],
  "PROXY-024": [
   "real_kernel_start_reports_running_and_stops_cleanly",
@@ -570,8 +570,8 @@
   "real_kernel_lifecycle_crash_and_hundred_cycles"
  ],
  "RT-011": [
-  "a_sandboxed_proxied_start_writes_no_audit",
-  "an_unsandboxed_start_writes_an_audit_row",
+  "profiles::routes::tests::a_sandboxed_proxied_start_writes_no_audit",
+  "profiles::routes::tests::an_unsandboxed_start_writes_an_audit_row",
   "real_kernel_start_reports_running_and_stops_cleanly",
   "only_a_declared_none_manifest_skips_sandbox_verification"
  ],
@@ -597,8 +597,8 @@
   "continuous_browsing_for_thirty_minutes_does_not_crash"
  ],
  "PROXY-003": [
-  "reality_requires_server_name_and_short_id",
-  "ws_and_grpc_transports_are_named_in_stream_settings",
+  "proxy::keys::tests::reality_requires_server_name_and_short_id",
+  "proxy::keys::tests::ws_and_grpc_transports_are_named_in_stream_settings",
   "vless_traffic_traverses_shared_engine"
  ],
  "KERNEL-002": [

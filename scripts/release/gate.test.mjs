@@ -102,10 +102,10 @@ test("the schema alone rejects PRD-ACC accepted", () => {
   const document = passingGate();
   entryOf(document, "PRD-ACC-002").status = "accepted";
   const errors = check(document).errors;
+  const index = document.entries.findIndex((entry) => entry.id === "PRD-ACC-002");
+  const invalidStatus = `schema/entries/${index}/status: must be equal to one of the allowed values`;
   assert.ok(
-    errors.some(
-      (error) => error.includes("/entries/") && error.includes("must be equal to constant"),
-    ),
+    errors.includes(invalidStatus),
     `expected a schema violation, got:\n${errors.join("\n")}`,
   );
   assert.ok(errors.some((error) => /^PRD-ACC-002: PRD-ACC-001\.\.010 must be pass/.test(error)));

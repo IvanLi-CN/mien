@@ -254,12 +254,22 @@ jobs:
       - name: Integrate core, migrations, contracts and web build
         shell: bash
         run: |
+          set -o pipefail
           if [[ -f Cargo.toml ]]; then
             bun install --frozen-lockfile
-            cargo run -q -p xtask -- check --skip-host
+            mkdir -p gate-evidence
+            cargo run -q -p xtask -- check --skip-host 2>&1 | tee gate-evidence/libtest-integration.txt
           else
             echo 'blocked: Cargo.toml missing'; exit 1
           fi
+      - name: Upload GATE-001 evidence (integration libtest)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gate-evidence-integration
+          path: gate-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
   e2e-smoke:
     name: e2e smoke
     runs-on: ubuntu-latest
@@ -271,6 +281,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
       - name: Web shell smoke (headless)
         shell: bash
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ github.workspace }}/gate-evidence/ui-e2e.json
         run: |
           if [[ -f package.json ]]; then
             bun install --frozen-lockfile
@@ -289,7 +301,8 @@ jobs:
               echo "playwright install failed (attempt $attempt), retrying"
               sleep 15
             done
-            bun run test:e2e
+            mkdir -p gate-evidence
+            bun run test:e2e --reporter=list,json
           else
             echo 'blocked: package.json missing'; exit 1
           fi
@@ -444,7 +457,7 @@ jobs:
           for log in container-acceptance.txt container-screen-custom.txt; do
             if [[ -f "$log" ]]; then cat "$log" >> gate-evidence/shell-e2e-smoke.txt; fi
           done
-      - name: Upload GATE-001 evidence (container PASS lines)
+      - name: Upload GATE-001 evidence (Playwright JSON and container PASS lines)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

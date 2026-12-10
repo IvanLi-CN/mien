@@ -10,14 +10,15 @@
  *   node scripts/release/evidence-from-tests.mjs \
  *     --map docs/release/id-map.json --skeleton skeleton.json \
  *     --results libtest.txt --node-results tap.txt \
- *     --ui-results vitest.json --shell-results shell.txt \
+ *     --ui-results vitest.json --playwright-results ui-e2e.json --shell-results shell.txt \
  *     --source-sha "$SHA" --out release-gate.json
  *
  * 可选的结果源（可叠加，来源会记进条目的 command）：
- *   --results         libtest 输出（`test name ... ok`）
- *   --node-results    `node --test --test-reporter=tap`
- *   --ui-results      vitest `--reporter=json`
- *   --shell-results   容器验收脚本的 `PASS <name>` 行（见 `RT-005`）
+ *   --results             libtest 输出（`test name ... ok`）
+ *   --node-results        `node --test --test-reporter=tap`
+ *   --ui-results          vitest `--reporter=json`
+ *   --playwright-results  Playwright `--reporter=json`
+ *   --shell-results       容器验收脚本的 `PASS <name>` 行（见 `RT-005`）
  */
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -93,6 +94,34 @@ if (args["ui-results"]) {
     }
   }
   sources.push("vitest run src/ui");
+}
+
+function* playwrightSpecs(suites) {
+  for (const suite of suites) {
+    yield* suite.specs;
+    if (suite.suites) yield* playwrightSpecs(suite.suites);
+  }
+}
+
+if (args["playwright-results"]) {
+  const { text, evidence } = readSource(args["playwright-results"]);
+  const report = JSON.parse(text);
+  for (const spec of playwrightSpecs(report.suites)) {
+    // `spec.ok` also accepts expected failures and skips; require an actual
+    // non-flaky pass in every reported project for this spec.
+    if (
+      spec.tests.length > 0 &&
+      spec.tests.every(
+        (run) =>
+          run.status === "expected" &&
+          run.expectedStatus === "passed" &&
+          run.results.at(-1)?.status === "passed",
+      )
+    ) {
+      record(spec.title, evidence);
+    }
+  }
+  sources.push("bun run test:e2e --reporter=list,json");
 }
 
 // 容器验收脚本（`deploy/docker/verify-server.sh`）不是测试框架，但它的每条

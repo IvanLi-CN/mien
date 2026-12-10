@@ -188,7 +188,7 @@ fork PR 不获得任何 release secret；不使用 `pull_request_target` 执行�
 
 tag 保护使用两套目标为 v* 的 ruleset：创建规则只启用 Restrict creations，bypass 仅含受保护 release environment 签发的 release App；不可变规则只启用 Restrict updates 与 Restrict deletions，bypass 列表为空（包括 App、管理员与 GITHUB_TOKEN）。bypass 是 ruleset 级别，不能在同一套规则里声称只绕过 creations；release job 只能新建 tag 或验证已有 peeled commit，不能改写/删除。
 
-GATE-001 的测试证据由 `CI Main` 产出，而不是由发布时现造：`lint`、`rust`、`web`、`contracts`、`e2e-smoke`、`kernel-tests`、`proxy-e2e`、`macos-desktop` 与 `soak` 各自把 runner 的真实输出上传成 `gate-evidence-<job>`（libtest 文本、`node --test` TAP、vitest JSON、`PASS <name>` 行），`ci-main.yml` 的 `gate-evidence` job 按固定 pattern 取回并合并四类来源，用 `--map docs/release/id-map.json` 调用 `scripts/release/evidence-from-tests.mjs`，把报告上传为 `release-gate-<sha>`。某个来源没跑或没有对应断言时，条目如实是 `missing`/`fail`，生成器不补默认值；有内容却解析不出结果会让 `gate-evidence` 直接失败，而不是静默产出全 `missing` 的报告。
+GATE-001 的测试证据由 `CI Main` 产出，而不是由发布时现造：`lint`、`rust`、`web`、`contracts`、`integration`、`e2e-smoke`、`kernel-tests`、`proxy-e2e`、`macos-desktop` 与 `soak` 各自把 runner 的真实输出上传成 `gate-evidence-<job>`（libtest 文本、`node --test` TAP、vitest 与 Playwright JSON、`PASS <name>` 行），`ci-main.yml` 的 `gate-evidence` job 取回并合并这些来源，用 `--map docs/release/id-map.json` 调用 `scripts/release/evidence-from-tests.mjs`，把报告上传为 `release-gate-<sha>`。某个来源没跑或没有对应断言时，条目如实记录为 `missing`/`fail`，PRD-ACC 也不例外；两种状态都阻断发布。非空文本证据若没有可识别的结果行，或 JSON 报告无法解析，`gate-evidence` 会直接失败。
 
 `release.yml` 的 `gate-release` 不再依赖 `stage-policy`：它从 `artifacts/main.json` 取出该 SHA 的 `CI Main` run id，按该 run 下载 `release-gate-<sha>`，先断言 `ci_main.head_sha` 与报告 `source_sha` 都等于 dispatch 的 source SHA，再只读地执行 `cargo run -q -p xtask -- release-gate --check`。报告缺失、artifact 属于别的提交或校验不通过都会让 job 失败；`publish` 保持 fail-closed。打包产物、attestation 与人工 DMG 测试证据仍未实现，这一步也不会假装它们存在。
 
