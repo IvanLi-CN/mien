@@ -21,7 +21,7 @@
 | --- | --- | --- | --- |
 | `.github/workflows/ci-reusable.yml` | `workflow_call` | 由调用方决定 | 共享 lint、Rust、Web、契约、集成和 e2e smoke |
 | `.github/workflows/ci-pr.yml` | `pull_request` 的 `opened`、`synchronize`、`reopened`、`ready_for_review`；`merge_group` | `ci-pr-${{ github.event.pull_request.number || github.ref }}`，取消过期 candidate | PR candidate gate；`CI PR / required` 是唯一 required check |
-| `.github/workflows/ci-main.yml` | `push` 到 `main` | `ci-main`，不取消在途 run | mainline 完整验证、完整 e2e 与镜像 SBOM/漏洞扫描 smoke |
+| `.github/workflows/ci-main.yml` | `push` 到 `main` | `ci-main`，不取消在途 run | mainline 完整验证、完整 e2e 与镜像 SBOM/漏洞扫描 smoke，并产出绑定该提交的 GATE-001 测试报告 |
 | `.github/workflows/security.yml` | 每周 `schedule` 与 `workflow_dispatch` | `security`，不取消在途 run | 依赖、镜像 SBOM 与已知漏洞复查 |
 | `.github/workflows/release.yml` | `workflow_dispatch`，输入 `release_target` | `release`，不取消 | target 解析、reservation、全量验证、macOS/Docker 构建（Docker 双构建比对）、attestation、镜像提升、tag 与 GitHub Release、发布后验证 |
 | `.github/workflows/reproducibility.yml` | `workflow_dispatch`；`pull_request`，paths 限定 `deploy/docker/**` 与相关脚本/自身 | `docker-repro-${{ github.event.pull_request.number || github.ref }}`，取消过期 candidate | Docker 双构建机制探针：两个独立 runner/独立 builder 构建 `Dockerfile.repro-probe`，比对 OCI manifest digest；**不**构建生产镜像，**不是** required check |
@@ -92,7 +92,7 @@ flowchart TD
 | `docker-amd64` | 先读取 draft identity；已绑定 digest 则复用，否则按 RELEASE §4 固定 SOURCE_DATE_EPOCH、BuildKit exporter 的 rewrite-timestamp=true 与 --provenance=false，隔离缓存独立构建两次 linux/amd64 并比对 digest；相等后只发布第一次产物为 staging tag，生成扫描/SBOM/许可/签名与可复现报告 | digest 不等、扫描失败或 identity 不符均不进入 stage-release |
 | `stage-release` | 在 `release` environment 中汇总产物到 draft，包含宿主侧 seccomp 与 AppArmor 发布物与 `LICENSE`/`NOTICE`/`LICENSES/`，校验 SHA-256/digest，写入 `release-identity.json` | 本次构建 digest 与 identity 已记录 digest 不一致时拒绝；draft 保持未公开，不创建 `v*` tag |
 | `attest` | 对 DMG、内核与 Xray-core 二进制、容器 digest、SBOM、许可包、seccomp 文件和 AppArmor profile 生成 GitHub artifact attestation；无跳过分支 | attestation 失败或缺失则不进入 promote-docker，不公开 release |
-| `gate-release` | 在 attest 后汇总 test、打包/双构建、人工 DMG 测试及全部强制 ID 结果，执行 GATE-001，生成 release-gate.json，绑定 source_sha、reservation_id、全部发布 digest、报告哈希及有效 waiver | 缺失/未通过/旧 digest 证据不产生通过结论；阻断 promote-docker 与公开 Release，metadata-only reservation 可保留 |
+| `gate-release` | 按 dispatch 的 source SHA 读取同一提交 `CI Main` 的 `release-gate-<sha>` artifact，断言 SHA 绑定后只读执行 GATE-001 校验；不依赖 `stage-policy` | 报告缺失、属于别的 SHA 或校验不通过即失败，阻断 publish；打包、attestation 与人工 DMG 测试证据仍未实现 |
 | `promote-docker`（阶段 7） | 重验 gate-release 的完整通过报告和 identity；读取 GHCR vX.Y.Z tag，缺失才创建，存在仅在 source identity 与 digest 均相同时幂等成功，禁止覆盖不同内容；绑定 release environment | 门禁缺失/漂移、registry 无法读取或 tag 冲突时停止，不公开 release |
 | `release`（阶段 8） | 重验 GATE-001 报告、draft identity、DMG 手动测试与 promotion digest 后创建或验证 tag 并公开；绑定 release environment | 缺证据、过期 waiver、source/digest 漂移或门禁失败均拒绝；单独重跑也重验 |
 | `verify-release` | 下载公开资产，校验 checksums、SBOM、`LICENSE`/`NOTICE`/`LICENSES/`、seccomp/AppArmor 发布物、AdHoc 签名、entitlements、更新清单和 identity | 标记 release 无效；不得静默忽略 |
@@ -133,7 +133,7 @@ Tauri 自动更新使用独立的更新签名密钥，和 Apple 签名无关；�
 | Bun 依赖缓存 | 按 `bun.lock` 建立 key；安装仍使用 `--frozen-lockfile` |
 | 内核缓存 | 按发行资产 SHA-256 建立 key；恢复后必须重新校验，不信任缓存内容 |
 | Playwright 浏览器 | 按锁文件和 Playwright 版本建立 key |
-| PR 诊断 | nextest JUnit、失败 e2e 的 trace/screenshot/video，保留 7 至 14 天 |
+| PR 诊断 | GATE-001 证据 artifact（`gate-evidence-*`）、失败 e2e 的 trace/screenshot/video，保留 7 至 14 天 |
 | Release 资产 | DMG、Docker digest、SBOM、`LICENSE`、`NOTICE`、`LICENSES/`、`mien-seccomp-chromium-<version>.json`、`SHA256SUMS`、`release-identity.json`、`entitlements.plist`、更新清单、attestation；随 GitHub Release 长期保留，Actions artifact 保留 90 天 |
 | 可复现构建证据 | 两份 digest、比对日志、source_sha、锁文件、基础镜像/BuildKit/Dockerfile frontend digest、SOURCE_DATE_EPOCH 与完整 exporter/provenance 参数；随 identity 保留 |
 
@@ -152,7 +152,7 @@ PR workflow 默认 `permissions: contents: read`；release workflow 按 job 最�
 | `docker-amd64` | `contents: write`（读取 draft identity 与 recovery digest）、`packages: write`、`id-token: write` |
 | `stage-release` | `contents: write`、`packages: read`（读取 GHCR digest）；绑定 `release` environment |
 | `attest` | `contents: read`、`packages: write`、`attestations: write`、`id-token: write` |
-| `gate-release` | `contents: write`（读取 draft/手动测试并保存门禁报告）、`actions: read`、`packages: read`；不读取签名 secrets |
+| `gate-release` | `contents: read`、`actions: read`（按 source SHA 读取同一提交的 `CI Main` 报告）；不读取 draft、不写门禁报告到远端、不读取签名 secrets |
 | `release` | `contents: write`；绑定 `release` environment |
 | `promote-docker` | `contents: write`、`packages: write`、`id-token: write`；需要读取 draft release 中记录的已验证 digest 并写回 promotion 结果；绑定 `release` environment |
 | `verify-release` | `contents: write`、`issues: write`、`packages: read`（读取 GHCR digest） |
@@ -188,9 +188,13 @@ fork PR 不获得任何 release secret；不使用 `pull_request_target` 执行�
 
 tag 保护使用两套目标为 v* 的 ruleset：创建规则只启用 Restrict creations，bypass 仅含受保护 release environment 签发的 release App；不可变规则只启用 Restrict updates 与 Restrict deletions，bypass 列表为空（包括 App、管理员与 GITHUB_TOKEN）。bypass 是 ruleset 级别，不能在同一套规则里声称只绕过 creations；release job 只能新建 tag 或验证已有 peeled commit，不能改写/删除。
 
-GATE-001 由 gate-release 在产物/attestation/人工测试完成后评估；test 提供测试分报告，打包与人工测试补齐产物证据。metadata-only reserve 不等于准入通过，不受“不得创建资产草稿”的误用约束。promote-docker 与 release 每次（含单独 recovery）读取并重验 release-gate.json；PRD-ACC-001..010 必须 pass，其他允许接受的 P1 才可按 TEST-PLAN 携有效 waiver，P0/阻断 P1 不能 accepted。缺报告、ID、许可、双构建、attestation、有效 waiver 或 source/digest 不匹配均阻断发布。
+GATE-001 的测试证据由 `CI Main` 产出，而不是由发布时现造：`lint`、`rust`、`web`、`contracts`、`e2e-smoke`、`kernel-tests`、`proxy-e2e`、`macos-desktop` 与 `soak` 各自把 runner 的真实输出上传成 `gate-evidence-<job>`（libtest 文本、`node --test` TAP、vitest JSON、`PASS <name>` 行），`ci-main.yml` 的 `gate-evidence` job 按固定 pattern 取回并合并四类来源，用 `--map docs/release/id-map.json` 调用 `scripts/release/evidence-from-tests.mjs`，把报告上传为 `release-gate-<sha>`。某个来源没跑或没有对应断言时，条目如实是 `missing`/`fail`，生成器不补默认值；有内容却解析不出结果会让 `gate-evidence` 直接失败，而不是静默产出全 `missing` 的报告。
 
-GATE-001 的实现是 `scripts/release/gate.mjs`，报告结构见 [`contracts/release-gate.schema.json`](contracts/release-gate.schema.json)，调用入口为 `xtask release-gate --check <path>`（`--init` 只生成全 `missing` 骨架，`--report` 输出机器可读结论），校验器测试为 `bun run test:release-gate`。校验器不访问网络、不读 GitHub API；报告文件不存在即失败，没有 skip 分支。`release.yml` 的 `gate-release` 只调用该入口，在尚无 `release-gate.json` 的骨架阶段保持 fail-closed，PR 门禁不引用它。
+`release.yml` 的 `gate-release` 不再依赖 `stage-policy`：它从 `artifacts/main.json` 取出该 SHA 的 `CI Main` run id，按该 run 下载 `release-gate-<sha>`，先断言 `ci_main.head_sha` 与报告 `source_sha` 都等于 dispatch 的 source SHA，再只读地执行 `cargo run -q -p xtask -- release-gate --check`。报告缺失、artifact 属于别的提交或校验不通过都会让 job 失败；`publish` 保持 fail-closed。打包产物、attestation 与人工 DMG 测试证据仍未实现，这一步也不会假装它们存在。
+
+metadata-only reserve 不等于准入通过，不受“不得创建资产草稿”的误用约束；计划中的 `promote-docker` 与 `release`（均未实现）每次（含单独 recovery）必须重验通过的报告：PRD-ACC-001..010 必须 pass，其他允许接受的 P1 才可按 TEST-PLAN 携有效 waiver，P0/阻断 P1 不能 accepted；缺报告、ID、许可、双构建、attestation、有效 waiver 或 source/digest 不匹配均阻断发布。
+
+GATE-001 的实现是 `scripts/release/gate.mjs`，报告结构见 [`contracts/release-gate.schema.json`](contracts/release-gate.schema.json)，调用入口为 `xtask release-gate --check <path>`（`--init` 只生成全 `missing` 骨架，`--report` 输出机器可读结论），校验器测试为 `bun run test:release-gate`。校验器不访问网络、不读 GitHub API；报告文件不存在即失败，没有 skip 分支。PR 门禁不引用它，PR 上的证据只作为 `gate-evidence-*` artifact 留存。
 
 ## 9. 失败、重跑与回滚
 

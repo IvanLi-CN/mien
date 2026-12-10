@@ -17,6 +17,7 @@ import { parse } from "yaml";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..", "..");
 const WORKFLOW = path.join(ROOT, ".github", "workflows", "release.yml");
+const CI_MAIN = path.join(ROOT, ".github", "workflows", "ci-main.yml");
 
 const workflow = () => parse(readFileSync(WORKFLOW, "utf8"));
 
@@ -131,4 +132,59 @@ test("the publish job exists only to fail closed", () => {
   const body = publish.steps.map((step) => step.run ?? "").join("\n");
   assert.match(body, /exit 1/, "publish must exit non-zero");
   assert.match(body, /not implemented/i);
+});
+
+// GATE-001 evidence is produced by `CI Main` and consumed here. Depending on
+// `stage-policy` (which fails by design for a new identity) would keep the gate
+// from ever running, and reading a report the job did not bind to the dispatched
+// SHA would let one commit's evidence approve another's release.
+test("gate-release consumes the CI Main report instead of depending on stage-policy", () => {
+  const document = workflow();
+  const gate = document.jobs["gate-release"];
+  assert.ok(gate, "gate-release must exist");
+  const needs = Array.isArray(gate.needs) ? gate.needs : [gate.needs];
+  assert.deepEqual(needs, ["resolve-target"], "gate-release must only need the resolved target");
+  assert.ok(!needs.includes("stage-policy"), "gate-release must not depend on stage-policy");
+
+  const downloads = gate.steps.filter((step) => step.uses?.startsWith("actions/download-artifact"));
+  const report = downloads.find((step) => String(step.with?.name ?? "").startsWith("release-gate-"));
+  assert.ok(report, "gate-release must download the release-gate report artifact");
+  assert.ok(
+    report.with.name.includes("needs.resolve-target.outputs.source_sha"),
+    "the artifact name must be pinned to the dispatched source SHA",
+  );
+  assert.ok(
+    String(report.with["run-id"] ?? "").includes("steps.main.outputs.run_id"),
+    "the download must target the CI Main run recorded in artifacts/main.json",
+  );
+
+  const scripts = gate.steps.map((step) => step.run ?? "").join("\n");
+  assert.match(scripts, /\.ci_main\.head_sha == \$sha/, "the CI Main run must be for this SHA");
+  assert.match(scripts, /\.source_sha == \$sha/, "the report must be for this SHA");
+  assert.match(scripts, /release-gate --check/, "the report must be checked by GATE-001");
+});
+
+test("CI Main produces the release-gate artifact that release.yml downloads", () => {
+  const main = parse(readFileSync(CI_MAIN, "utf8"));
+  const job = main.jobs["gate-evidence"];
+  assert.ok(job, "ci-main.yml must have a gate-evidence job");
+  const needs = Array.isArray(job.needs) ? job.needs : [job.needs];
+  assert.deepEqual([...needs].sort(), ["soak", "verify"], "evidence must follow every test job");
+
+  const scripts = (job.steps ?? []).map((step) => step.run ?? "").join("\n");
+  assert.match(scripts, /evidence-from-tests\.mjs/);
+  for (const flag of [
+    "--map docs/release/id-map.json",
+    "--results",
+    "--node-results",
+    "--ui-results",
+    "--shell-results",
+  ]) {
+    assert.ok(scripts.includes(flag), `the evidence job never passes ${flag}`);
+  }
+  assert.match(scripts, /--source-sha "\$GITHUB_SHA"/);
+
+  const upload = (job.steps ?? []).find((step) => step.uses?.startsWith("actions/upload-artifact"));
+  assert.ok(upload, "the evidence job must upload the report");
+  assert.match(upload.with.name, /^release-gate-\$\{\{ github\.sha \}\}$/);
 });
