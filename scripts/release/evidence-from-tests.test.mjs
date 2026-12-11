@@ -61,6 +61,61 @@ test("a qualified libtest name satisfies a bare mapping", () => {
   }
 });
 
+test("a test that prints under --nocapture still counts as passing", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "mien-evidence-"));
+  try {
+    // `--nocapture` 把测试自己的输出插进结果行，libtest 因此把 `ok` 挪到下一行。
+    // KERNEL-009 的浸泡用例正是这个形状；把它读成没跑过，会让一条真跑了 30 分钟
+    // 的判据永远缺证据。
+    const libtest = path.join(directory, "libtest.txt");
+    writeFileSync(
+      libtest,
+      "running 2 tests\n" +
+        "test continuous_browsing_for_thirty_minutes_does_not_crash ... soak: 180 beats over 1800s, no crash\n" +
+        "ok\n" +
+        "\n" +
+        "test a_failing_one ... FAILED\n" +
+        "\n" +
+        "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n",
+    );
+    const map = path.join(directory, "map.json");
+    writeFileSync(
+      map,
+      JSON.stringify({
+        "KERNEL-009": ["continuous_browsing_for_thirty_minutes_does_not_crash"],
+        "RT-003": ["a_failing_one"],
+      }),
+    );
+    const skeleton = path.join(directory, "skeleton.json");
+    writeFileSync(skeleton, JSON.stringify(buildSkeleton({ sourceSha: SOURCE_SHA })));
+    const out = path.join(directory, "release-gate.json");
+
+    execFileSync(
+      process.execPath,
+      [
+        GENERATOR,
+        "--map",
+        map,
+        "--skeleton",
+        skeleton,
+        "--results",
+        libtest,
+        "--source-sha",
+        SOURCE_SHA,
+        "--out",
+        out,
+      ],
+      { stdio: ["ignore", "ignore", "ignore"] },
+    );
+
+    const document = JSON.parse(readFileSync(out, "utf8"));
+    assert.equal(document.entries.find((entry) => entry.id === "KERNEL-009").status, "pass");
+    assert.equal(document.entries.find((entry) => entry.id === "RT-003").status, "fail");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("the report is schema-valid and binds evidence to the runner output bytes", () => {
   const directory = mkdtempSync(path.join(tmpdir(), "mien-evidence-"));
   try {

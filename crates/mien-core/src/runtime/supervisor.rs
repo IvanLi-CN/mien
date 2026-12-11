@@ -470,9 +470,16 @@ impl RuntimeRecord {
         shutting_down: Arc<AtomicBool>,
         sink: Option<Arc<dyn RuntimeTransitionSink>>,
     ) -> Result<Self, CoreError> {
+        // 这里失败是数据目录不可写（磁盘满、inode 耗尽、权限），不是内核
+        // spawn 失败。保持 `RUNTIME_SPAWN_FAILED` 以不改变契约，但把真正的
+        // IO 原因带进消息——否则排查会被引向内核二进制。
         let logs = Arc::new(
-            RuntimeLogs::new(options.data_dir.join("logs"))
-                .map_err(|_| spawn_failed("kernel process could not be created"))?,
+            RuntimeLogs::new(options.data_dir.join("logs")).map_err(|error| {
+                spawn_failed(&format!(
+                    "runtime log directory under {} is not writable: {error}",
+                    options.data_dir.display()
+                ))
+            })?,
         );
         let backoff = Backoff::with_delays(&options.restart.delays);
         Ok(Self {
