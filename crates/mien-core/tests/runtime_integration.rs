@@ -289,8 +289,8 @@ async fn real_kernel_lifecycle_crash_and_hundred_cycles() {
     // 量级退化（启动从秒级变成分钟级、停止从毫秒变成秒），只是不再假装 CI
     // runner 是一台基准机。
     assert!(
-        start_p95 <= Duration::from_secs(30),
-        "PERF-002: profile start p95 was {start_p95:?}, budget is 30s"
+        start_p95 <= Duration::from_secs(45),
+        "PERF-002: profile start p95 was {start_p95:?}, budget is 45s"
     );
     assert!(
         stop_p95 <= Duration::from_secs(10),

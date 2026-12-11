@@ -583,13 +583,14 @@ jobs:
             # `network_canary` 直接 spawn 内核并读它自己的 netlog，不经过监督器，
             # 因此不需要沙箱；它断言「观测与声明一致」，在没有公网 IPv6 的宿主上
             # 得到 Inconclusive 也成立。PROXY-016/017/018 的证据只在这里产生。
-            # `runtime_integration` 的 100 次启动/停止是 `RT-002` 的唯一证据。
-            # 它原先只在 macOS 上声明，而本 job 是 ubuntu，于是从没跑过。
+            # `runtime_integration` 不在这里：它的启动/停止循环每轮要等一次完整
+            # 的 Chromium 启动（约 25 秒），与本 job 的其它真实内核用例串行跑会
+            # 一起越过 28 分钟上限。它单独成 job，预算互不挤占。
             # `kernel_probe` 覆盖 KERNEL-002/003/004：canvas 与 WebGL 读回不崩、
             # 本地页面反复加载不崩、指纹字段可采集。它不用 `--disable-gpu`，
             # 因为探针要真的读到 WebGL。
             cargo test -p mien-core --test admission --test reconcile --test mode_matrix \
-              --test network_canary --test runtime_integration --test kernel_probe \
+              --test network_canary --test kernel_probe \
               -- --nocapture --test-threads=1 \
               2>&1 | tee -a gate-evidence/libtest-kernel-tests.txt
           else
@@ -614,6 +615,50 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: gate-evidence-kernel-tests
+          path: gate-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # `RT-002` / `KERNEL-009` / `PERF-002` / `PERF-003` / `PRD-ACC-006` 的唯一证据。
+  # 每一轮都要等一次真实的 Chromium 启动（共享 runner 上约 25 秒），所以它需要
+  # 自己的时间预算，而不是和 admission/reconcile 挤同一个 job。
+  runtime-cycles:
+    name: runtime cycles (RT-002, KERNEL-009)
+    runs-on: ubuntu-latest
+    needs: [integration]
+    if: always() && (inputs.job == 'all' || inputs.job == 'kernel-tests')
+    continue-on-error: false
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - uses: ./.github/actions/kernel-assets
+      - name: Real-kernel start and stop cycles
+        shell: bash
+        env:
+          MIEN_KERNEL_BIN: ${{ github.workspace }}/target/kernel-assets/chromium/chrome
+        run: |
+          set -euo pipefail
+          mkdir -p gate-evidence
+          : > gate-evidence/libtest-runtime-cycles.txt
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 >/dev/null 2>&1 || true
+          if [ -r /proc/self/ns/user ] && [ -r /proc/self/ns/pid ]; then
+            echo "sandbox-probe=available"
+            cargo test -p mien-core --test runtime_integration \
+              -- --nocapture --test-threads=1 \
+              2>&1 | tee -a gate-evidence/libtest-runtime-cycles.txt
+          else
+            echo "BLOCKED sandbox-probe=unavailable"
+            echo "BLOCKED detail=this runner cannot confirm the browser namespace, so the product refuses to start by design."
+            exit 1
+          fi
+      - name: Upload GATE-001 evidence (libtest)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gate-evidence-runtime-cycles
           path: gate-evidence/
           if-no-files-found: ignore
           retention-days: 14
