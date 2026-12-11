@@ -70,7 +70,9 @@ pub fn run(root: &Path, samples: usize) -> Result<()> {
     if p95 > BUDGET {
         anyhow::bail!("PERF-001: p95 {p95:?} exceeds the {BUDGET:?} budget");
     }
-    println!("PERF-001: PASS");
+    // `evidence-from-tests.mjs` 的 shell 源只认 `PASS <name>` 行；名字必须与
+    // `docs/release/id-map.json` 里 `PERF-001` 的映射一致，否则证据进不了门禁。
+    println!("PASS desktop_cold_start_p95_within_budget");
     Ok(())
 }
 

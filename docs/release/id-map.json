@@ -1,662 +1,662 @@
 {
- "RT-001": [
-  "create_start_status_stop_start_through_the_command_layer"
- ],
- "RT-003": [
-  "bounded_restart_escalates_then_fails"
- ],
- "RT-006": [
-  "the_default_gate_admits_ten_and_refuses_the_eleventh"
- ],
- "RT-007": [
-  "the_default_gate_admits_ten_and_refuses_the_eleventh",
-  "a_stopped_runtime_frees_its_slot"
- ],
- "RT-008": [
-  "shutdown_timeout_is_reported_truthfully_and_does_not_block_other_rows",
-  "shutdown_stops_every_active_runtime_and_writes_stopped"
- ],
- "RT-009": [
-  "automation_api_exposes_a_reachable_cdp_port"
- ],
- "RT-012": [
-  "the_runtime_stage_switches_to_a_non_root_user"
- ],
- "RT-016": [
-  "pseudo_headful_is_refused_without_the_ua_patch_capability"
- ],
- "RT-017": [
-  "the_default_gate_admits_ten_and_refuses_the_eleventh"
- ],
- "RT-019": [
-  "crud_covers_create_read_update_duplicate_archive_restore_and_delete"
- ],
- "RT-020": [
-  "bounded_restart_escalates_then_fails",
-  "a_nonzero_exit_still_counts_as_a_crash"
- ],
- "API-001": [
-  "healthz_is_200_without_any_dependency",
-  "readyz_is_200_when_database_and_kernel_are_available"
- ],
- "API-002": [
-  "crud_covers_create_read_update_duplicate_archive_restore_and_delete"
- ],
- "API-003": [
-  "cursor_pagination_has_no_duplicates_and_no_gaps"
- ],
- "API-004": [
-  "crud_round_trip_returns_only_redacted_views"
- ],
- "API-008": [
-  "login_sets_a_hardened_cookie_and_reports_the_first_login_flag"
- ],
- "API-009": [
-  "scopes_are_enforced_before_existence_and_cannot_escalate"
- ],
- "API-010": [
-  "create_use_revoke_and_fail_closed"
- ],
- "API-011": [
-  "ticket_is_single_use_and_bound_to_a_live_session"
- ],
- "API-012": [
-  "every_row_is_returned_once_across_pages_with_stable_order"
- ],
- "API-013": [
-  "index_is_served_as_html_with_a_strict_csp",
-  "spa_deep_links_fall_back_to_index_for_navigations"
- ],
- "SEC-001": [
-  "wrong_password_and_unknown_account_share_one_code_and_status"
- ],
- "SEC-002": [
-  "create_use_revoke_and_fail_closed"
- ],
- "SEC-003": [
-  "encrypt_decrypt_round_trip_binds_proxy_and_field",
-  "master_key_file_requires_0600_and_reads_hex"
- ],
- "SEC-004": [
-  "the_runtime_stage_switches_to_a_non_root_user"
- ],
- "SEC-005": [
-  "the_image_declares_a_health_check_and_the_data_volume"
- ],
- "EXPORT-001": [
-  "plain_export_matches_the_schema_and_redacts_proxies",
-  "encrypted_round_trip_preserves_the_fingerprint"
- ],
- "EXPORT-002": [
-  "oversized_and_malformed_links_are_rejected_without_panicking"
- ],
- "EXPORT-004": [
-  "a_backup_restores_both_the_profiles_and_the_decryptable_credentials"
- ],
- "ENGINE-001": [
-  "live_xray_gateway_and_refcounts"
- ],
- "ENGINE-002": [
-  "live_xray_crash_then_rebuild_original_api_port"
- ],
- "FP-001": [
-  "fresh_specs_never_repeat_a_seed_within_one_process"
- ],
- "FP-002": [
-  "same_seed_different_explicit_fields_share_derived_traits",
-  "derive_traits_is_a_pure_function_of_the_seed"
- ],
- "FP-003": [
-  "fixture_table_matches_the_parser"
- ],
- "KERNEL-001": [
-  "the_bundle_declares_macos_13_as_the_minimum"
- ],
- "PKG-004": [
-  "the_runtime_stage_switches_to_a_non_root_user",
-  "the_image_declares_a_health_check_and_the_data_volume"
- ],
- "PROXY-002": [
-  "vless_traffic_traverses_shared_engine"
- ],
- "PROXY-004": [
-  "vmess_traffic_traverses_shared_engine",
-  "live_xray_vmess_outbound"
- ],
- "PROXY-005": [
-  "shadowsocks_traffic_traverses_shared_engine",
-  "live_xray_shadowsocks_outbound"
- ],
- "PROXY-006": [
-  "trojan_traffic_traverses_shared_engine",
-  "live_xray_trojan_outbound"
- ],
- "PROXY-009": [
-  "invalid_kind_and_secret_options_are_rejected",
-  "every_supported_protocol_has_accepted_and_missing_field_cases"
- ],
- "PROXY-010": [
-  "import_link_parses_without_saving_or_starting",
-  "base64_decoding_accepts_both_alphabet_and_padding_variants"
- ],
- "PROXY-011": [
-  "live_xray_gateway_and_refcounts",
-  "live_xray_duplicate_tags_and_unknown_remove"
- ],
- "PROXY-013": [
-  "live_xray_gateway_and_refcounts"
- ],
- "PROXY-014": [
-  "live_xray_crash_then_rebuild_original_api_port"
- ],
- "PROXY-015": [
-  "dns_stub_answers_canary_names_and_denies_the_rest"
- ],
- "PROXY-019": [
-  "dead_node_never_reaches_origin",
-  "wrong_credentials_never_reach_origin"
- ],
- "PROXY-020": [
-  "check_reports_a_classified_failure_and_keeps_the_engine_alive"
- ],
- "PROXY-021": [
-  "live_xray_gateway_and_refcounts"
- ],
- "PROXY-022": [
-  "credentials_never_leak_into_debug_or_serialized_draft",
-  "credentials_never_appear_in_database_bytes"
- ],
- "PROXY-023": [
-  "engine_api_is_not_reachable_from_a_lan_address"
- ],
- "PROXY-025": [
-  "oversized_and_malformed_links_are_rejected_without_panicking",
-  "rejected_links_never_echo_secret_values"
- ],
- "PROXY-026": [
-  "crud_round_trip_returns_only_redacted_views",
-  "import_round_trip_for_shadowsocks_keeps_credentials_off_the_wire"
- ],
- "PROXY-027": [
-  "live_xray_gateway_and_refcounts"
- ],
- "PROXY-028": [
-  "live_xray_duplicate_tags_and_unknown_remove"
- ],
- "PROXY-029": [
-  "engine_api_is_not_reachable_from_a_lan_address"
- ],
- "API-005": [
-  "wrong_password_and_unknown_account_share_one_code_and_status"
- ],
- "API-006": [
-  "unknown_routes_use_the_same_envelope_and_headers",
-  "command_errors_carry_the_stable_code"
- ],
- "API-007": [
-  "cursor_pagination_has_no_duplicates_and_no_gaps",
-  "every_row_is_returned_once_across_pages_with_stable_order"
- ],
- "API-014": [
-  "proxy_crud_never_echoes_credentials",
-  "importing_a_vless_link_yields_a_draft_without_persisting"
- ],
- "API-015": [
-  "authorized_commands_create_list_and_report_runtime_state",
-  "proxy_commands_traverse_the_real_ipc_acl",
-  "sends a read as GET with query parameters and no body",
-  "sends the declared body for writes and keeps path keys out of it",
-  "surfaces the contract error code instead of a bare status",
-  "reports desktop-only commands instead of firing a doomed request"
- ],
- "API-016": [
-  "after_boundaries_and_replay_semantics",
-  "ticket_is_single_use_and_bound_to_a_live_session"
- ],
- "API-017": [
-  "changing_the_password_clears_the_flag_and_revokes_other_sessions",
-  "a_write_before_the_password_change_is_403_with_the_required_code"
- ],
- "API-018": [
-  "a_viewer_link_is_single_use_and_stored_only_as_a_hash"
- ],
- "API-019": [
-  "each_filter_narrows_the_page"
- ],
- "API-020": [
-  "retention_prunes_the_oldest_prefix_and_advances_the_floor"
- ],
- "RT-013": [
-  "retention_prunes_the_oldest_prefix_and_advances_the_floor"
- ],
- "RT-014": [
-  "healthz_is_200_without_any_dependency",
-  "readyz_is_200_when_database_and_kernel_are_available"
- ],
- "RT-021": [
-  "live_xray_crash_then_rebuild_original_api_port"
- ],
- "RT-025": [
-  "an_unauthenticated_read_is_401",
-  "an_unknown_profile_is_404_profile_not_found",
-  "a_profile_that_never_ran_is_404_runtime_not_found",
-  "a_limit_outside_the_range_is_422",
-  "an_unknown_query_parameter_is_rejected",
-  "retained_logs_are_returned_newest_last_and_bounded",
-  "credentials_and_urls_never_reach_the_client"
- ],
- "FP-004": [
-  "repeated_launches_of_one_profile_produce_byte_identical_argv"
- ],
- "FP-005": [
-  "repeated_launches_of_one_profile_produce_byte_identical_argv"
- ],
- "FP-012": [
-  "disabling_non_proxied_udp_needs_acknowledgement_and_is_audited"
- ],
- "KERNEL-005": [
-  "fresh_specs_never_repeat_a_seed_within_one_process"
- ],
- "KERNEL-006": [
-  "different_seeds_change_only_the_fingerprint_flag_value"
- ],
- "KERNEL-007": [
-  "profile_filters_and_kernel_capabilities_reach_the_command_payload"
- ],
- "SEC-008": [
-  "engine_api_is_not_reachable_from_a_lan_address"
- ],
- "SEC-009": [
-  "dev_origin_is_authorized_like_the_packaged_origin"
- ],
- "PKG-005": [
-  "the_image_declares_a_health_check_and_the_data_volume"
- ],
- "UI-003": [
-  "keeps unknown isolation visually distinct from stopped runtime"
- ],
- "UI-006": [
-  "explains host-bound screen, font and cross-system limits in place"
- ],
- "UI-009": [
-  "focuses the name field on validation failure and does not render credential values"
- ],
- "UI-014": [
-  "要求二次确认，并说明数据目录会进回收站"
- ],
- "UI-022": [
-  "calls runtime_start and shows running with the direct-mode disclosure",
-  "calls runtime_stop when the runtime is running"
- ],
- "ENGINE-003": [
-  "live_xray_duplicate_tags_and_unknown_remove"
- ],
- "ENGINE-005": [
-  "dead_node_never_reaches_origin",
-  "wrong_credentials_never_reach_origin"
- ],
- "ENGINE-008": [
-  "engine_survives_a_warning_after_the_log_consumer_is_dropped"
- ],
- "ENGINE-009": [
-  "live_xray_gateway_and_refcounts"
- ],
- "EXPORT-003": [
-  "abort_conflicts_before_writing_and_new_id_keeps_the_source"
- ],
- "EXPORT-005": [
-  "startup_reconciliation_removes_only_uncommitted_import_directories",
-  "a_failure_in_a_later_item_rolls_back_every_row_and_directory"
- ],
- "EXPORT-006": [
-  "duplicate_redraws_the_seed_and_drops_derived_traits",
-  "repository_copy_regenerates_the_seed_for_both_copy_modes"
- ],
- "PROXY-008": [
-  "invalid_kind_and_secret_options_are_rejected"
- ],
- "PROXY-012": [
-  "live_xray_vmess_outbound"
- ],
- "RT-022": [
-  "pseudo_headful_is_refused_without_the_ua_patch_capability"
- ],
- "UI-010": [
-  "renders starting with text and a status dot",
-  "renders running with text and a status dot",
-  "renders stopping with text and a status dot",
-  "renders stopped with text and a status dot",
-  "renders crashed with text and a status dot",
-  "renders failed with text and a status dot",
-  "shows all four proof segments without leaving the page",
-  "renders the enforced isolation verdict with its own label",
-  "renders the unsandboxed isolation verdict with its own label",
-  "renders the unknown isolation verdict with its own label",
-  "offers archive for an active profile and restore for an archived one",
-  "swaps archive for restore once the profile is archived"
- ],
- "UI-018": [
-  "surfaces a stable error code instead of pretending the runtime started"
- ],
- "UI-019": [
-  "renders only manifest-declared spoof categories and window sizes"
- ],
- "UI-016": [
-  "disables submit and sends only one command while saving"
- ],
- "FP-011": [
-  "network::tests::network_ipv6_reports_a_blocked_attempt",
-  "network::tests::network_doh_needs_the_lookups_too_when_the_config_reads_off"
- ],
- "ENGINE-004": [
-  "network::tests::network_classify_dns_accepts_unrelated_queries_as_not_leaked"
- ],
- "KERNEL-008": [
-  "only_a_declared_none_manifest_skips_sandbox_verification"
- ],
- "PKG-006": [
-  "a complete SBOM passes and reports its package count",
-  "an SBOM missing an apt package fails with the package name",
-  "the_shipped_exception_lists_are_justified"
- ],
- "PKG-009": [
-  "the only trigger is workflow_dispatch with a required release_target",
-  "the publish job exists only to fail closed",
-  "every policy rule is invoked by the workflow"
- ],
- "SEC-006": [
-  "the_shipped_exception_lists_are_justified",
-  "an empty SBOM is rejected"
- ],
- "RT-026": [
-  "a_missing_target_kernel_leaves_the_binding_untouched",
-  "a_malformed_version_is_rejected_before_preflight",
-  "migrating_to_the_current_version_is_a_no_op",
-  "a_deleted_profile_cannot_migrate"
- ],
- "RT-018": [
-  "a_new_profile_downloads_directory_is_owner_only",
-  "every_launch_pins_the_download_directory_to_the_profile"
- ],
- "UI-001": [
-  "1440×900 首屏结构完整且关键字段无需 hover"
- ],
- "UI-002": [
-  "1024px 首屏不横向溢出且侧轨为 collapsed",
-  "768px 首屏不横向溢出且侧轨为 collapsed",
-  "390px 首屏不横向溢出且侧轨为 hidden",
-  "1440px 首屏不横向溢出且侧轨为 expanded",
-  "卡片不会缩成不可读的多列网格"
- ],
- "UI-004": [
-  "每一条主要操作都能用 Tab 到达且焦点可见",
-  "删除对话框可以完全用键盘完成",
-  "reduced-motion 下抬升与呼吸动画关闭"
- ],
- "UI-007": [
-  "身份渐变只出现在 Space、orb 与 aura 上",
-  "状态色只用于状态，不用于装饰",
-  "没有大面积纯黑或纯白底色",
-  "卡片不是等宽四列墙",
-  "没有玻璃拟态或霓虹阴影"
- ],
- "UI-015": [
-  "profiles passes an axe scan",
-  "profile-new passes an axe scan",
-  "profile-detail passes an axe scan",
-  "profile-edit passes an axe scan",
-  "proxies passes an axe scan",
-  "kernels passes an axe scan",
-  "activity passes an axe scan",
-  "settings passes an axe scan"
- ],
- "UI-005": [
-  "切换语言后布局层级不变且不溢出",
-  "中文标签没有被强制大写或被截断",
-  "档案语言与时区不跟随界面语言",
-  "标识与度量使用等宽字体"
- ],
- "UI-021": [
-  "shows the bounded tail with its limit",
-  "marks a truncated tail",
-  "shows the stable error code and a retry when the endpoint fails"
- ],
- "UI-008": [
-  "offers headful, headless and pseudo-headful",
-  "discloses the reduced assurance for headless",
-  "limits pseudo-headful to the user agent and says so",
-  "refuses pseudo-headful when the manifest lacks the UA patch"
- ],
- "UI-011": [
-  "fills the form from the draft and never persists it"
- ],
- "UI-020": [
-  "never appear in product code",
-  "are never claimed as a pass in the UI"
- ],
- "RT-005": [
-  "restart_container_retains_data_without_orphans"
- ],
- "ENGINE-006": [
-  "proxy::engine::tests::the_engine_argv_is_only_the_config_path",
-  "proxy::keys::tests::credentials_never_serialize",
-  "access_log_redacts_the_ticket_query_parameter",
-  "passphrase_never_reaches_logs_audits_or_events",
-  "credentials_and_urls_never_reach_the_client",
-  "engine_api_is_not_reachable_from_a_lan_address"
- ],
- "RT-010": [
-  "the_viewer_is_closed_until_a_base_url_is_configured",
-  "a_viewer_link_is_single_use_and_stored_only_as_a_hash",
-  "rt010_viewer_closed_by_default",
-  "start1 isolation_matches_proc_evidence"
- ],
- "PKG-003": [
-  "真实格式的签名通过验证",
-  "没有签名直接拒绝",
-  "负载被改动后拒绝",
-  "降级与同版本都拒绝",
-  "key id 不匹配时拒绝",
-  "平台条目缺失时报错而不是静默通过"
- ],
- "PKG-008": [
-  "所需类别与 TEST-PLAN.md:295 的六类一致",
-  "仓库里的两份文档都真的通过检查",
-  "仓库里的发布文档不含禁用表述"
- ],
- "PRD-ACC-002": [
-  "prd_acc_002_docker_first_run_before_restart",
-  "restart_container_retains_data_without_orphans",
-  "no_root_processes_besides_init",
-  "start1 isolation_matches_proc_evidence"
- ],
- "UI-013": [
-  "sends the typed filters to the audit command",
-  "shows an explanation instead of a blank audit list",
-  "appends the next page without repeating rows"
- ],
- "UI-012": [
-  "shows the UA patch, known issues, flags and engine provenance",
-  "hides the engine block when the manifest cannot be read",
-  "asks for confirmation and spells out that bindings stay and the pool resets",
-  "cancels the switch without calling activate"
- ],
- "UI-017": [
-  "shows a loading line before the facts arrive",
-  "offers a retry that recovers from a failed read",
-  "hides every server-only block on a desktop host",
-  "shows the deployment limits and the token panel on a server host",
-  "reveals the plaintext once and revokes a token afterwards"
- ],
- "PERF-004": [
-  "listing_one_hundred_profiles_returns_the_first_page_within_the_budget"
- ],
- "PROXY-001": [
-  "http_auth_traffic_traverses_shared_engine",
-  "wrong_credentials_never_reach_origin"
- ],
- "PERF-005": [
-  "http_auth_traffic_traverses_shared_engine",
-  "vless_traffic_traverses_shared_engine",
-  "vmess_traffic_traverses_shared_engine",
-  "shadowsocks_traffic_traverses_shared_engine",
-  "trojan_traffic_traverses_shared_engine"
- ],
- "RT-024": [
-  "reduced_assurance_truth_table_holds_for_profile_payloads",
-  "reduced_assurance_truth_table"
- ],
- "SEC-007": [
-  "the_pinned_engine_manifest_declares_mpl_and_a_versioned_source",
-  "the_mpl_slot_carries_the_full_licence_text",
-  "the_notice_entry_matches_the_pinned_manifest"
- ],
- "ENGINE-007": [
-  "the_pinned_engine_manifest_declares_mpl_and_a_versioned_source",
-  "the_mpl_slot_carries_the_full_licence_text",
-  "the_notice_entry_matches_the_pinned_manifest"
- ],
- "RT-023": [
-  "non_terminal_rows_settle_without_a_live_kernel",
-  "real_kernel_reconciles_after_control_plane_restart"
- ],
- "RT-004": [
-  "real_kernel_reconciles_after_control_plane_restart"
- ],
- "RT-015": [
-  "three_modes_launch_with_explicit_guarantees"
- ],
- "PROXY-016": [
-  "network_canary_measures_dns_webrtc_ipv6_and_doh"
- ],
- "PROXY-017": [
-  "network_canary_measures_dns_webrtc_ipv6_and_doh"
- ],
- "PROXY-018": [
-  "network_canary_measures_dns_webrtc_ipv6_and_doh",
-  "network_canary_control_inverts_doh_state"
- ],
- "FP-013": [
-  "fingerprint::classify::tests::the_shipped_manifest_classifies_plugin_fields_as_host_bound",
-  "fingerprint::classify::tests::plugins_never_count_toward_the_seed_difference_rate",
-  "are never described as following the seed or persona",
-  "are still disclosed as host-bound in both locales"
- ],
- "FP-007": [
-  "fingerprint::classify::tests::the_spike_evidence_records_the_four_host_bound_fields",
-  "fingerprint::classify::tests::probe_output_is_split_into_the_three_classes",
-  "explains host-bound screen, font and cross-system limits in place"
- ],
- "FP-010": [
-  "device_memory_records_what_the_kernel_actually_reported"
- ],
- "FP-009": [
-  "fingerprint::readback::tests::canvas_sub_region_difference_is_recorded_not_hidden",
-  "fingerprint::readback::tests::webgl_readback_is_compared_separately_from_canvas",
-  "fingerprint::readback::tests::an_unreadable_probe_is_not_mistaken_for_a_comparison"
- ],
- "FP-006": [
-  "fingerprint::spoofing::tests::closing_audio_moves_only_the_audio_probe",
-  "fingerprint::spoofing::tests::closing_gpu_moves_only_gpu_and_its_derived_bucket",
-  "fingerprint::spoofing::tests::closing_canvas_touches_the_shared_measurement_layer_only",
-  "fingerprint::spoofing::tests::unverified_categories_are_reported_truthfully"
- ],
- "PROXY-024": [
-  "real_kernel_start_reports_running_and_stops_cleanly",
-  "starting_a_direct_profile_requires_the_server_direct_egress_switch",
-  "network_canary_measures_dns_webrtc_ipv6_and_doh"
- ],
- "RT-002": [
-  "real_kernel_lifecycle_crash_and_hundred_cycles"
- ],
- "RT-011": [
-  "profiles::routes::tests::a_sandboxed_proxied_start_writes_no_audit",
-  "profiles::routes::tests::an_unsandboxed_start_writes_an_audit_row",
-  "real_kernel_start_reports_running_and_stops_cleanly",
-  "only_a_declared_none_manifest_skips_sandbox_verification"
- ],
- "PERF-002": [
-  "real_kernel_lifecycle_crash_and_hundred_cycles"
- ],
- "PERF-003": [
-  "real_kernel_lifecycle_crash_and_hundred_cycles"
- ],
- "FP-008": [
-  "shows reduced assurance as a badge rather than leaving it API-only",
-  "shows full assurance when the profile keeps its guarantees",
-  "three_modes_launch_with_explicit_guarantees"
- ],
- "PKG-001": [
-  "清单覆盖每个可执行文件，未分类即阻断",
-  "JIT entitlement 只给 JIT 角色，多给即拒绝",
-  "多一个 entitlement 就拒绝签名",
-  "未分类的可执行文件阻断签名"
- ],
- "KERNEL-009": [
-  "real_kernel_lifecycle_crash_and_hundred_cycles",
-  "continuous_browsing_for_thirty_minutes_does_not_crash"
- ],
- "PROXY-003": [
-  "proxy::keys::tests::reality_requires_server_name_and_short_id",
-  "proxy::keys::tests::ws_and_grpc_transports_are_named_in_stream_settings",
-  "vless_traffic_traverses_shared_engine"
- ],
- "KERNEL-002": [
-  "canvas_and_webgl_readback_survive_and_report_their_difference"
- ],
- "KERNEL-003": [
-  "loading_local_pages_repeatedly_keeps_the_renderer_alive"
- ],
- "KERNEL-004": [
-  "every_fingerprint_field_is_collectable"
- ],
- "PERF-001": [
-  "percentile_takes_the_upper_rank"
- ],
- "PKG-002": [
-  "quarantine_attribute_present",
-  "dmg_contains_the_app",
-  "gatekeeper_refuses_quarantined_adhoc_app",
-  "release_notes_explain_checksum_and_manual_release"
- ],
- "KERNEL-010": [
-  "the_148_manifests_register_the_documented_known_issues",
-  "every_148_manifest_keeps_a_platform_sandbox_as_the_mitigation"
- ],
- "PRD-ACC-001": [
-  "create_start_status_stop_start_through_the_command_layer"
- ],
- "PRD-ACC-003": [
-  "golden_consistency_fixture_matches_all_three_launches"
- ],
- "PRD-ACC-004": [
-  "vless_traffic_traverses_shared_engine",
-  "vmess_traffic_traverses_shared_engine",
-  "shadowsocks_traffic_traverses_shared_engine",
-  "trojan_traffic_traverses_shared_engine",
-  "network_canary_measures_dns_webrtc_ipv6_and_doh"
- ],
- "PRD-ACC-005": [
-  "three_modes_launch_with_explicit_guarantees"
- ],
- "PRD-ACC-006": [
-  "real_kernel_reconciles_after_control_plane_restart",
-  "real_kernel_lifecycle_crash_and_hundred_cycles"
- ],
- "PRD-ACC-007": [
-  "encrypted_round_trip_preserves_the_fingerprint",
-  "a_failure_in_a_later_item_rolls_back_every_row_and_directory"
- ],
- "PRD-ACC-008": [
-  "a_cross_origin_cookie_write_is_rejected",
-  "engine_api_is_not_reachable_from_a_lan_address"
- ],
- "PRD-ACC-009": [
-  "management_operations_answer_within_the_local_network_budget",
-  "the_default_gate_admits_ten_and_refuses_the_eleventh"
- ],
- "PRD-ACC-010": [
-  "quarantine_attribute_present",
-  "清单覆盖每个可执行文件，未分类即阻断"
- ]
+  "RT-001": [
+    "create_start_status_stop_start_through_the_command_layer"
+  ],
+  "RT-003": [
+    "bounded_restart_escalates_then_fails"
+  ],
+  "RT-006": [
+    "the_default_gate_admits_ten_and_refuses_the_eleventh"
+  ],
+  "RT-007": [
+    "the_default_gate_admits_ten_and_refuses_the_eleventh",
+    "a_stopped_runtime_frees_its_slot"
+  ],
+  "RT-008": [
+    "shutdown_timeout_is_reported_truthfully_and_does_not_block_other_rows",
+    "shutdown_stops_every_active_runtime_and_writes_stopped"
+  ],
+  "RT-009": [
+    "automation_api_exposes_a_reachable_cdp_port"
+  ],
+  "RT-012": [
+    "the_runtime_stage_switches_to_a_non_root_user"
+  ],
+  "RT-016": [
+    "pseudo_headful_is_refused_without_the_ua_patch_capability"
+  ],
+  "RT-017": [
+    "the_default_gate_admits_ten_and_refuses_the_eleventh"
+  ],
+  "RT-019": [
+    "crud_covers_create_read_update_duplicate_archive_restore_and_delete"
+  ],
+  "RT-020": [
+    "bounded_restart_escalates_then_fails",
+    "a_nonzero_exit_still_counts_as_a_crash"
+  ],
+  "API-001": [
+    "healthz_is_200_without_any_dependency",
+    "readyz_is_200_when_database_and_kernel_are_available"
+  ],
+  "API-002": [
+    "crud_covers_create_read_update_duplicate_archive_restore_and_delete"
+  ],
+  "API-003": [
+    "cursor_pagination_has_no_duplicates_and_no_gaps"
+  ],
+  "API-004": [
+    "crud_round_trip_returns_only_redacted_views"
+  ],
+  "API-008": [
+    "login_sets_a_hardened_cookie_and_reports_the_first_login_flag"
+  ],
+  "API-009": [
+    "scopes_are_enforced_before_existence_and_cannot_escalate"
+  ],
+  "API-010": [
+    "create_use_revoke_and_fail_closed"
+  ],
+  "API-011": [
+    "ticket_is_single_use_and_bound_to_a_live_session"
+  ],
+  "API-012": [
+    "every_row_is_returned_once_across_pages_with_stable_order"
+  ],
+  "API-013": [
+    "index_is_served_as_html_with_a_strict_csp",
+    "spa_deep_links_fall_back_to_index_for_navigations"
+  ],
+  "SEC-001": [
+    "wrong_password_and_unknown_account_share_one_code_and_status"
+  ],
+  "SEC-002": [
+    "create_use_revoke_and_fail_closed"
+  ],
+  "SEC-003": [
+    "encrypt_decrypt_round_trip_binds_proxy_and_field",
+    "master_key_file_requires_0600_and_reads_hex"
+  ],
+  "SEC-004": [
+    "the_runtime_stage_switches_to_a_non_root_user"
+  ],
+  "SEC-005": [
+    "the_image_declares_a_health_check_and_the_data_volume"
+  ],
+  "EXPORT-001": [
+    "plain_export_matches_the_schema_and_redacts_proxies",
+    "encrypted_round_trip_preserves_the_fingerprint"
+  ],
+  "EXPORT-002": [
+    "oversized_and_malformed_links_are_rejected_without_panicking"
+  ],
+  "EXPORT-004": [
+    "a_backup_restores_both_the_profiles_and_the_decryptable_credentials"
+  ],
+  "ENGINE-001": [
+    "live_xray_gateway_and_refcounts"
+  ],
+  "ENGINE-002": [
+    "live_xray_crash_then_rebuild_original_api_port"
+  ],
+  "FP-001": [
+    "fresh_specs_never_repeat_a_seed_within_one_process"
+  ],
+  "FP-002": [
+    "same_seed_different_explicit_fields_share_derived_traits",
+    "derive_traits_is_a_pure_function_of_the_seed"
+  ],
+  "FP-003": [
+    "fixture_table_matches_the_parser"
+  ],
+  "KERNEL-001": [
+    "the_bundle_declares_macos_13_as_the_minimum"
+  ],
+  "PKG-004": [
+    "the_runtime_stage_switches_to_a_non_root_user",
+    "the_image_declares_a_health_check_and_the_data_volume"
+  ],
+  "PROXY-002": [
+    "vless_traffic_traverses_shared_engine"
+  ],
+  "PROXY-004": [
+    "vmess_traffic_traverses_shared_engine",
+    "live_xray_vmess_outbound"
+  ],
+  "PROXY-005": [
+    "shadowsocks_traffic_traverses_shared_engine",
+    "live_xray_shadowsocks_outbound"
+  ],
+  "PROXY-006": [
+    "trojan_traffic_traverses_shared_engine",
+    "live_xray_trojan_outbound"
+  ],
+  "PROXY-009": [
+    "invalid_kind_and_secret_options_are_rejected",
+    "every_supported_protocol_has_accepted_and_missing_field_cases"
+  ],
+  "PROXY-010": [
+    "import_link_parses_without_saving_or_starting",
+    "base64_decoding_accepts_both_alphabet_and_padding_variants"
+  ],
+  "PROXY-011": [
+    "live_xray_gateway_and_refcounts",
+    "live_xray_duplicate_tags_and_unknown_remove"
+  ],
+  "PROXY-013": [
+    "live_xray_gateway_and_refcounts"
+  ],
+  "PROXY-014": [
+    "live_xray_crash_then_rebuild_original_api_port"
+  ],
+  "PROXY-015": [
+    "dns_stub_answers_canary_names_and_denies_the_rest"
+  ],
+  "PROXY-019": [
+    "dead_node_never_reaches_origin",
+    "wrong_credentials_never_reach_origin"
+  ],
+  "PROXY-020": [
+    "check_reports_a_classified_failure_and_keeps_the_engine_alive"
+  ],
+  "PROXY-021": [
+    "live_xray_gateway_and_refcounts"
+  ],
+  "PROXY-022": [
+    "credentials_never_leak_into_debug_or_serialized_draft",
+    "credentials_never_appear_in_database_bytes"
+  ],
+  "PROXY-023": [
+    "engine_api_is_not_reachable_from_a_lan_address"
+  ],
+  "PROXY-025": [
+    "oversized_and_malformed_links_are_rejected_without_panicking",
+    "rejected_links_never_echo_secret_values"
+  ],
+  "PROXY-026": [
+    "crud_round_trip_returns_only_redacted_views",
+    "import_round_trip_for_shadowsocks_keeps_credentials_off_the_wire"
+  ],
+  "PROXY-027": [
+    "live_xray_gateway_and_refcounts"
+  ],
+  "PROXY-028": [
+    "live_xray_duplicate_tags_and_unknown_remove"
+  ],
+  "PROXY-029": [
+    "engine_api_is_not_reachable_from_a_lan_address"
+  ],
+  "API-005": [
+    "wrong_password_and_unknown_account_share_one_code_and_status"
+  ],
+  "API-006": [
+    "unknown_routes_use_the_same_envelope_and_headers",
+    "command_errors_carry_the_stable_code"
+  ],
+  "API-007": [
+    "cursor_pagination_has_no_duplicates_and_no_gaps",
+    "every_row_is_returned_once_across_pages_with_stable_order"
+  ],
+  "API-014": [
+    "proxy_crud_never_echoes_credentials",
+    "importing_a_vless_link_yields_a_draft_without_persisting"
+  ],
+  "API-015": [
+    "authorized_commands_create_list_and_report_runtime_state",
+    "proxy_commands_traverse_the_real_ipc_acl",
+    "sends a read as GET with query parameters and no body",
+    "sends the declared body for writes and keeps path keys out of it",
+    "surfaces the contract error code instead of a bare status",
+    "reports desktop-only commands instead of firing a doomed request"
+  ],
+  "API-016": [
+    "after_boundaries_and_replay_semantics",
+    "ticket_is_single_use_and_bound_to_a_live_session"
+  ],
+  "API-017": [
+    "changing_the_password_clears_the_flag_and_revokes_other_sessions",
+    "a_write_before_the_password_change_is_403_with_the_required_code"
+  ],
+  "API-018": [
+    "a_viewer_link_is_single_use_and_stored_only_as_a_hash"
+  ],
+  "API-019": [
+    "each_filter_narrows_the_page"
+  ],
+  "API-020": [
+    "retention_prunes_the_oldest_prefix_and_advances_the_floor"
+  ],
+  "RT-013": [
+    "retention_prunes_the_oldest_prefix_and_advances_the_floor"
+  ],
+  "RT-014": [
+    "healthz_is_200_without_any_dependency",
+    "readyz_is_200_when_database_and_kernel_are_available"
+  ],
+  "RT-021": [
+    "live_xray_crash_then_rebuild_original_api_port"
+  ],
+  "RT-025": [
+    "an_unauthenticated_read_is_401",
+    "an_unknown_profile_is_404_profile_not_found",
+    "a_profile_that_never_ran_is_404_runtime_not_found",
+    "a_limit_outside_the_range_is_422",
+    "an_unknown_query_parameter_is_rejected",
+    "retained_logs_are_returned_newest_last_and_bounded",
+    "credentials_and_urls_never_reach_the_client"
+  ],
+  "FP-004": [
+    "repeated_launches_of_one_profile_produce_byte_identical_argv"
+  ],
+  "FP-005": [
+    "repeated_launches_of_one_profile_produce_byte_identical_argv"
+  ],
+  "FP-012": [
+    "disabling_non_proxied_udp_needs_acknowledgement_and_is_audited"
+  ],
+  "KERNEL-005": [
+    "fresh_specs_never_repeat_a_seed_within_one_process"
+  ],
+  "KERNEL-006": [
+    "different_seeds_change_only_the_fingerprint_flag_value"
+  ],
+  "KERNEL-007": [
+    "profile_filters_and_kernel_capabilities_reach_the_command_payload"
+  ],
+  "SEC-008": [
+    "engine_api_is_not_reachable_from_a_lan_address"
+  ],
+  "SEC-009": [
+    "dev_origin_is_authorized_like_the_packaged_origin"
+  ],
+  "PKG-005": [
+    "the_image_declares_a_health_check_and_the_data_volume"
+  ],
+  "UI-003": [
+    "keeps unknown isolation visually distinct from stopped runtime"
+  ],
+  "UI-006": [
+    "explains host-bound screen, font and cross-system limits in place"
+  ],
+  "UI-009": [
+    "focuses the name field on validation failure and does not render credential values"
+  ],
+  "UI-014": [
+    "要求二次确认，并说明数据目录会进回收站"
+  ],
+  "UI-022": [
+    "calls runtime_start and shows running with the direct-mode disclosure",
+    "calls runtime_stop when the runtime is running"
+  ],
+  "ENGINE-003": [
+    "live_xray_duplicate_tags_and_unknown_remove"
+  ],
+  "ENGINE-005": [
+    "dead_node_never_reaches_origin",
+    "wrong_credentials_never_reach_origin"
+  ],
+  "ENGINE-008": [
+    "engine_survives_a_warning_after_the_log_consumer_is_dropped"
+  ],
+  "ENGINE-009": [
+    "live_xray_gateway_and_refcounts"
+  ],
+  "EXPORT-003": [
+    "abort_conflicts_before_writing_and_new_id_keeps_the_source"
+  ],
+  "EXPORT-005": [
+    "startup_reconciliation_removes_only_uncommitted_import_directories",
+    "a_failure_in_a_later_item_rolls_back_every_row_and_directory"
+  ],
+  "EXPORT-006": [
+    "duplicate_redraws_the_seed_and_drops_derived_traits",
+    "repository_copy_regenerates_the_seed_for_both_copy_modes"
+  ],
+  "PROXY-008": [
+    "invalid_kind_and_secret_options_are_rejected"
+  ],
+  "PROXY-012": [
+    "live_xray_vmess_outbound"
+  ],
+  "RT-022": [
+    "pseudo_headful_is_refused_without_the_ua_patch_capability"
+  ],
+  "UI-010": [
+    "renders starting with text and a status dot",
+    "renders running with text and a status dot",
+    "renders stopping with text and a status dot",
+    "renders stopped with text and a status dot",
+    "renders crashed with text and a status dot",
+    "renders failed with text and a status dot",
+    "shows all four proof segments without leaving the page",
+    "renders the enforced isolation verdict with its own label",
+    "renders the unsandboxed isolation verdict with its own label",
+    "renders the unknown isolation verdict with its own label",
+    "offers archive for an active profile and restore for an archived one",
+    "swaps archive for restore once the profile is archived"
+  ],
+  "UI-018": [
+    "surfaces a stable error code instead of pretending the runtime started"
+  ],
+  "UI-019": [
+    "renders only manifest-declared spoof categories and window sizes"
+  ],
+  "UI-016": [
+    "disables submit and sends only one command while saving"
+  ],
+  "FP-011": [
+    "network::tests::network_ipv6_reports_a_blocked_attempt",
+    "network::tests::network_doh_needs_the_lookups_too_when_the_config_reads_off"
+  ],
+  "ENGINE-004": [
+    "network::tests::network_classify_dns_accepts_unrelated_queries_as_not_leaked"
+  ],
+  "KERNEL-008": [
+    "only_a_declared_none_manifest_skips_sandbox_verification"
+  ],
+  "PKG-006": [
+    "a complete SBOM passes and reports its package count",
+    "an SBOM missing an apt package fails with the package name",
+    "the_shipped_exception_lists_are_justified"
+  ],
+  "PKG-009": [
+    "the only trigger is workflow_dispatch with a required release_target",
+    "the publish job exists only to fail closed",
+    "every policy rule is invoked by the workflow"
+  ],
+  "SEC-006": [
+    "the_shipped_exception_lists_are_justified",
+    "an empty SBOM is rejected"
+  ],
+  "RT-026": [
+    "a_missing_target_kernel_leaves_the_binding_untouched",
+    "a_malformed_version_is_rejected_before_preflight",
+    "migrating_to_the_current_version_is_a_no_op",
+    "a_deleted_profile_cannot_migrate"
+  ],
+  "RT-018": [
+    "a_new_profile_downloads_directory_is_owner_only",
+    "every_launch_pins_the_download_directory_to_the_profile"
+  ],
+  "UI-001": [
+    "1440×900 首屏结构完整且关键字段无需 hover"
+  ],
+  "UI-002": [
+    "1024px 首屏不横向溢出且侧轨为 collapsed",
+    "768px 首屏不横向溢出且侧轨为 collapsed",
+    "390px 首屏不横向溢出且侧轨为 hidden",
+    "1440px 首屏不横向溢出且侧轨为 expanded",
+    "卡片不会缩成不可读的多列网格"
+  ],
+  "UI-004": [
+    "每一条主要操作都能用 Tab 到达且焦点可见",
+    "删除对话框可以完全用键盘完成",
+    "reduced-motion 下抬升与呼吸动画关闭"
+  ],
+  "UI-007": [
+    "身份渐变只出现在 Space、orb 与 aura 上",
+    "状态色只用于状态，不用于装饰",
+    "没有大面积纯黑或纯白底色",
+    "卡片不是等宽四列墙",
+    "没有玻璃拟态或霓虹阴影"
+  ],
+  "UI-015": [
+    "profiles passes an axe scan",
+    "profile-new passes an axe scan",
+    "profile-detail passes an axe scan",
+    "profile-edit passes an axe scan",
+    "proxies passes an axe scan",
+    "kernels passes an axe scan",
+    "activity passes an axe scan",
+    "settings passes an axe scan"
+  ],
+  "UI-005": [
+    "切换语言后布局层级不变且不溢出",
+    "中文标签没有被强制大写或被截断",
+    "档案语言与时区不跟随界面语言",
+    "标识与度量使用等宽字体"
+  ],
+  "UI-021": [
+    "shows the bounded tail with its limit",
+    "marks a truncated tail",
+    "shows the stable error code and a retry when the endpoint fails"
+  ],
+  "UI-008": [
+    "offers headful, headless and pseudo-headful",
+    "discloses the reduced assurance for headless",
+    "limits pseudo-headful to the user agent and says so",
+    "refuses pseudo-headful when the manifest lacks the UA patch"
+  ],
+  "UI-011": [
+    "fills the form from the draft and never persists it"
+  ],
+  "UI-020": [
+    "never appear in product code",
+    "are never claimed as a pass in the UI"
+  ],
+  "RT-005": [
+    "restart_container_retains_data_without_orphans"
+  ],
+  "ENGINE-006": [
+    "proxy::engine::tests::the_engine_argv_is_only_the_config_path",
+    "proxy::keys::tests::credentials_never_serialize",
+    "access_log_redacts_the_ticket_query_parameter",
+    "passphrase_never_reaches_logs_audits_or_events",
+    "credentials_and_urls_never_reach_the_client",
+    "engine_api_is_not_reachable_from_a_lan_address"
+  ],
+  "RT-010": [
+    "the_viewer_is_closed_until_a_base_url_is_configured",
+    "a_viewer_link_is_single_use_and_stored_only_as_a_hash",
+    "rt010_viewer_closed_by_default",
+    "start1 isolation_matches_proc_evidence"
+  ],
+  "PKG-003": [
+    "真实格式的签名通过验证",
+    "没有签名直接拒绝",
+    "负载被改动后拒绝",
+    "降级与同版本都拒绝",
+    "key id 不匹配时拒绝",
+    "平台条目缺失时报错而不是静默通过"
+  ],
+  "PKG-008": [
+    "所需类别与 TEST-PLAN.md:295 的六类一致",
+    "仓库里的两份文档都真的通过检查",
+    "仓库里的发布文档不含禁用表述"
+  ],
+  "PRD-ACC-002": [
+    "prd_acc_002_docker_first_run_before_restart",
+    "restart_container_retains_data_without_orphans",
+    "no_root_processes_besides_init",
+    "start1 isolation_matches_proc_evidence"
+  ],
+  "UI-013": [
+    "sends the typed filters to the audit command",
+    "shows an explanation instead of a blank audit list",
+    "appends the next page without repeating rows"
+  ],
+  "UI-012": [
+    "shows the UA patch, known issues, flags and engine provenance",
+    "hides the engine block when the manifest cannot be read",
+    "asks for confirmation and spells out that bindings stay and the pool resets",
+    "cancels the switch without calling activate"
+  ],
+  "UI-017": [
+    "shows a loading line before the facts arrive",
+    "offers a retry that recovers from a failed read",
+    "hides every server-only block on a desktop host",
+    "shows the deployment limits and the token panel on a server host",
+    "reveals the plaintext once and revokes a token afterwards"
+  ],
+  "PERF-004": [
+    "listing_one_hundred_profiles_returns_the_first_page_within_the_budget"
+  ],
+  "PROXY-001": [
+    "http_auth_traffic_traverses_shared_engine",
+    "wrong_credentials_never_reach_origin"
+  ],
+  "PERF-005": [
+    "http_auth_traffic_traverses_shared_engine",
+    "vless_traffic_traverses_shared_engine",
+    "vmess_traffic_traverses_shared_engine",
+    "shadowsocks_traffic_traverses_shared_engine",
+    "trojan_traffic_traverses_shared_engine"
+  ],
+  "RT-024": [
+    "reduced_assurance_truth_table_holds_for_profile_payloads",
+    "reduced_assurance_truth_table"
+  ],
+  "SEC-007": [
+    "the_pinned_engine_manifest_declares_mpl_and_a_versioned_source",
+    "the_mpl_slot_carries_the_full_licence_text",
+    "the_notice_entry_matches_the_pinned_manifest"
+  ],
+  "ENGINE-007": [
+    "the_pinned_engine_manifest_declares_mpl_and_a_versioned_source",
+    "the_mpl_slot_carries_the_full_licence_text",
+    "the_notice_entry_matches_the_pinned_manifest"
+  ],
+  "RT-023": [
+    "non_terminal_rows_settle_without_a_live_kernel",
+    "real_kernel_reconciles_after_control_plane_restart"
+  ],
+  "RT-004": [
+    "real_kernel_reconciles_after_control_plane_restart"
+  ],
+  "RT-015": [
+    "three_modes_launch_with_explicit_guarantees"
+  ],
+  "PROXY-016": [
+    "network_canary_measures_dns_webrtc_ipv6_and_doh"
+  ],
+  "PROXY-017": [
+    "network_canary_measures_dns_webrtc_ipv6_and_doh"
+  ],
+  "PROXY-018": [
+    "network_canary_measures_dns_webrtc_ipv6_and_doh",
+    "network_canary_control_inverts_doh_state"
+  ],
+  "FP-013": [
+    "fingerprint::classify::tests::the_shipped_manifest_classifies_plugin_fields_as_host_bound",
+    "fingerprint::classify::tests::plugins_never_count_toward_the_seed_difference_rate",
+    "are never described as following the seed or persona",
+    "are still disclosed as host-bound in both locales"
+  ],
+  "FP-007": [
+    "fingerprint::classify::tests::the_spike_evidence_records_the_four_host_bound_fields",
+    "fingerprint::classify::tests::probe_output_is_split_into_the_three_classes",
+    "explains host-bound screen, font and cross-system limits in place"
+  ],
+  "FP-010": [
+    "device_memory_records_what_the_kernel_actually_reported"
+  ],
+  "FP-009": [
+    "fingerprint::readback::tests::canvas_sub_region_difference_is_recorded_not_hidden",
+    "fingerprint::readback::tests::webgl_readback_is_compared_separately_from_canvas",
+    "fingerprint::readback::tests::an_unreadable_probe_is_not_mistaken_for_a_comparison"
+  ],
+  "FP-006": [
+    "fingerprint::spoofing::tests::closing_audio_moves_only_the_audio_probe",
+    "fingerprint::spoofing::tests::closing_gpu_moves_only_gpu_and_its_derived_bucket",
+    "fingerprint::spoofing::tests::closing_canvas_touches_the_shared_measurement_layer_only",
+    "fingerprint::spoofing::tests::unverified_categories_are_reported_truthfully"
+  ],
+  "PROXY-024": [
+    "real_kernel_start_reports_running_and_stops_cleanly",
+    "starting_a_direct_profile_requires_the_server_direct_egress_switch",
+    "network_canary_measures_dns_webrtc_ipv6_and_doh"
+  ],
+  "RT-002": [
+    "real_kernel_lifecycle_crash_and_hundred_cycles"
+  ],
+  "RT-011": [
+    "profiles::routes::tests::a_sandboxed_proxied_start_writes_no_audit",
+    "profiles::routes::tests::an_unsandboxed_start_writes_an_audit_row",
+    "real_kernel_start_reports_running_and_stops_cleanly",
+    "only_a_declared_none_manifest_skips_sandbox_verification"
+  ],
+  "FP-008": [
+    "shows reduced assurance as a badge rather than leaving it API-only",
+    "shows full assurance when the profile keeps its guarantees",
+    "three_modes_launch_with_explicit_guarantees"
+  ],
+  "PKG-001": [
+    "清单覆盖每个可执行文件，未分类即阻断",
+    "JIT entitlement 只给 JIT 角色，多给即拒绝",
+    "多一个 entitlement 就拒绝签名",
+    "未分类的可执行文件阻断签名"
+  ],
+  "KERNEL-009": [
+    "real_kernel_lifecycle_crash_and_hundred_cycles",
+    "continuous_browsing_for_thirty_minutes_does_not_crash"
+  ],
+  "PROXY-003": [
+    "proxy::keys::tests::reality_requires_server_name_and_short_id",
+    "proxy::keys::tests::ws_and_grpc_transports_are_named_in_stream_settings",
+    "vless_traffic_traverses_shared_engine"
+  ],
+  "KERNEL-002": [
+    "canvas_and_webgl_readback_survive_and_report_their_difference"
+  ],
+  "KERNEL-003": [
+    "loading_local_pages_repeatedly_keeps_the_renderer_alive"
+  ],
+  "KERNEL-004": [
+    "every_fingerprint_field_is_collectable"
+  ],
+  "PERF-001": [
+    "desktop_cold_start_p95_within_budget"
+  ],
+  "PKG-002": [
+    "quarantine_attribute_present",
+    "dmg_contains_the_app",
+    "gatekeeper_refuses_quarantined_adhoc_app",
+    "release_notes_explain_checksum_and_manual_release"
+  ],
+  "KERNEL-010": [
+    "the_148_manifests_register_the_documented_known_issues",
+    "every_148_manifest_keeps_a_platform_sandbox_as_the_mitigation"
+  ],
+  "PRD-ACC-001": [
+    "create_start_status_stop_start_through_the_command_layer"
+  ],
+  "PRD-ACC-003": [
+    "golden_consistency_fixture_matches_all_three_launches"
+  ],
+  "PRD-ACC-004": [
+    "vless_traffic_traverses_shared_engine",
+    "vmess_traffic_traverses_shared_engine",
+    "shadowsocks_traffic_traverses_shared_engine",
+    "trojan_traffic_traverses_shared_engine",
+    "network_canary_measures_dns_webrtc_ipv6_and_doh"
+  ],
+  "PRD-ACC-005": [
+    "three_modes_launch_with_explicit_guarantees"
+  ],
+  "PRD-ACC-006": [
+    "real_kernel_reconciles_after_control_plane_restart",
+    "real_kernel_lifecycle_crash_and_hundred_cycles"
+  ],
+  "PRD-ACC-007": [
+    "encrypted_round_trip_preserves_the_fingerprint",
+    "a_failure_in_a_later_item_rolls_back_every_row_and_directory"
+  ],
+  "PRD-ACC-008": [
+    "a_cross_origin_cookie_write_is_rejected",
+    "engine_api_is_not_reachable_from_a_lan_address"
+  ],
+  "PRD-ACC-009": [
+    "management_operations_answer_within_the_local_network_budget",
+    "the_default_gate_admits_ten_and_refuses_the_eleventh"
+  ],
+  "PRD-ACC-010": [
+    "quarantine_attribute_present",
+    "清单覆盖每个可执行文件，未分类即阻断"
+  ],
+  "PERF-002": [
+    "real_kernel_lifecycle_crash_and_hundred_cycles"
+  ],
+  "PERF-003": [
+    "real_kernel_lifecycle_crash_and_hundred_cycles"
+  ]
 }
