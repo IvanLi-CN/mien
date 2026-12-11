@@ -66,9 +66,29 @@ function record(name, evidence) {
 /** `test name ... ok`（libtest）→ Set(name) */
 if (args.results) {
   const { text, evidence } = readSource(args.results);
+  // `--nocapture` 让测试自己的输出插进结果行，libtest 于是把它拆成两段：
+  //   test the_name ... some printed text
+  //   ok
+  // 没有输出时仍是经典的一行 `test the_name ... ok`。两种都要认，否则一个真跑
+  // 了 30 分钟的用例会因为「打印过东西」被当成没跑过。
+  let pending = null;
   for (const line of text.split("\n")) {
-    const match = line.match(/^test (\S+) \.\.\. ok$/);
-    if (match) record(match[1], evidence);
+    const inline = line.match(/^test (\S+) \.\.\. ok\b/);
+    if (inline) {
+      record(inline[1], evidence);
+      pending = null;
+      continue;
+    }
+    const opened = line.match(/^test (\S+) \.\.\. /);
+    if (opened) {
+      pending = opened[1];
+      continue;
+    }
+    if (pending === null) continue;
+    const trimmed = line.trim();
+    if (trimmed === "ok") record(pending, evidence);
+    // 只有紧邻的一行是结果；`FAILED`、panic 段都不是通过。
+    if (trimmed !== "") pending = null;
   }
   sources.push("cargo test (libtest) across workspace, real-kernel, proxy e2e and soak runs");
 }
