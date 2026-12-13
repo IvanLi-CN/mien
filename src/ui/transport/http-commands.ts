@@ -59,6 +59,7 @@ export const COMMANDS: Record<string, CommandRoute> = {
 
   // 内核目录（UI-012）
   kernels_list: { method: "GET", path: "/kernels" },
+  kernels_expectation: { method: "GET", path: "/kernels/expectation" },
   kernel_activate: {
     method: "POST",
     path: "/kernels/{version}/activate",

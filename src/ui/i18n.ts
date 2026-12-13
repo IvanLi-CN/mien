@@ -170,7 +170,7 @@ export const resources = {
       state: { dirty: "未保存", clean: "已保存", saved: "保存成功", saving: "保存中…" },
       field: {
         name: "名称",
-        namePlaceholder: "例如 Growth",
+        namePlaceholder: "留空自动生成",
         group: "分组",
         groupPlaceholder: "创建后由服务端生成",
         tags: "标签",
@@ -219,6 +219,7 @@ export const resources = {
       },
       error: {
         nameRequired: "请输入档案名称",
+        autoName: "档案 {{n}}",
         transportMissing: "传输层未装配",
         saveFailed: "保存失败，请稍后重试",
         unsavedLeave: "有未保存的更改，确定离开吗？",
@@ -586,7 +587,7 @@ export const resources = {
       state: { dirty: "Unsaved", clean: "Saved", saved: "Saved", saving: "Saving…" },
       field: {
         name: "Name",
-        namePlaceholder: "e.g. Growth",
+        namePlaceholder: "Leave blank to generate one",
         group: "Group",
         groupPlaceholder: "Created by the server after saving",
         tags: "Tags",
@@ -638,6 +639,7 @@ export const resources = {
       },
       error: {
         nameRequired: "Enter a profile name",
+        autoName: "Profile {{n}}",
         transportMissing: "The transport layer is not wired",
         saveFailed: "Saving failed; try again shortly",
         unsavedLeave: "There are unsaved changes. Leave anyway?",
