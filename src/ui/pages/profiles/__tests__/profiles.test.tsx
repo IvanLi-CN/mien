@@ -29,6 +29,16 @@ function renderForm(command: ControlTransport["command"]) {
   );
 }
 
+function renderEditForm(command: ControlTransport["command"], profile: Profile) {
+  return render(
+    <MemoryRouter initialEntries={[`/profiles/${profile.id}`]}>
+      <TransportProvider value={createTransport(command)}>
+        <ProfileForm profile={profile} profileId={profile.id} />
+      </TransportProvider>
+    </MemoryRouter>,
+  );
+}
+
 describe("ProfileStatus", () => {
   it.each([
     ["starting", "启动中"],
@@ -288,6 +298,20 @@ describe("ProfileForm safeguards", () => {
     renderForm(command);
     const platform = await screen.findByRole("combobox", { name: "平台" });
     await waitFor(() => expect(platform).toHaveTextContent("Linux"));
+  });
+
+  // UI-009 的「字段错误定位」。创建时留空已改为自动命名，所以这条路径落在
+  // 编辑态：清空名称必须报错，并把焦点送回该字段。
+  it("focuses the name field when an edit clears it", async () => {
+    const { command } = createCommandMock();
+    renderEditForm(command, profileFixture());
+    const name = screen.getByRole("textbox", { name: "名称" });
+    fireEvent.change(name, { target: { value: "" } });
+    fireEvent.submit(
+      screen.getByRole("button", { name: "保存档案" }).closest("form") as HTMLFormElement,
+    );
+    expect(await screen.findByText("请输入档案名称")).toBeInTheDocument();
+    expect(document.activeElement).toBe(name);
   });
 
   it("does not render credential values", async () => {
