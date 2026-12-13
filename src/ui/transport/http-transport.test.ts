@@ -43,10 +43,12 @@ describe("command table", () => {
   it("keeps a single, explicit list of desktop-only commands", () => {
     // 这些命令依赖本机文件或进程，契约里没有对等端点。把它们列全，是为了让
     // 「新增命令忘了登记」变成测试失败，而不是运行时 404。
+    // `kernels_expectation` 已从这份清单移出：服务端补了
+    // `GET /api/v1/kernels/expectation`，web 端不再依赖桌面 IPC 才能知道
+    // 清单要求的内核版本与宿主平台。
     const desktopOnly = [
       "app_info",
       "kernel_capabilities",
-      "kernels_expectation",
       "kernel_install",
       "kernel_record_executable",
       "events_list",

@@ -30,6 +30,7 @@ const SCOPE: &str = "kernels.manage";
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/kernels", get(list))
+        .route("/api/v1/kernels/expectation", get(expectation))
         .route("/api/v1/kernels/{version}/activate", post(activate))
 }
 
@@ -121,6 +122,40 @@ async fn list(
             ok(&view)
         }
         Err(error) => ApiError::from_core(error).into_response(&request_id),
+    }
+}
+
+/// 清单要求的内核版本、平台与资产摘要。
+///
+/// 桌面端有同名 IPC 命令。Web 端缺它时，档案表单无法判断宿主平台，只能退回
+/// 一个跨系统占位画像——而那种画像在启动时会被 `FINGERPRINT_INVALID` 拒绝，
+/// 表现为「能创建、一点启动就失败」。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExpectationView {
+    version: String,
+    platform: String,
+    asset_sha256: String,
+}
+
+async fn expectation(
+    Extension(principal): Extension<Principal>,
+    Extension(request_id): Extension<RequestId>,
+) -> Response {
+    if let Err(error) = require_scope(&principal) {
+        return error.into_response(&request_id);
+    }
+    match AppState::manifest() {
+        Ok(manifest) => ok(&ExpectationView {
+            version: manifest.kernel_version.clone(),
+            platform: manifest.platform.clone(),
+            asset_sha256: manifest.sha256.clone(),
+        }),
+        Err(code) => ApiError::from_core(CoreError::validation(
+            ErrorCode::StorageIntegrityFailed,
+            format!("the kernel manifest is unavailable: {code}"),
+        ))
+        .into_response(&request_id),
     }
 }
 

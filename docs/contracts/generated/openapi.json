@@ -1518,6 +1518,41 @@
         "x-required-scope": "kernels.manage"
       }
     },
+    "/api/v1/kernels/expectation": {
+      "get": {
+        "tags": [
+          "kernels"
+        ],
+        "operationId": "kernelsExpectation",
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "清单要求的内核版本、平台与资产摘要",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KernelExpectation"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "x-required-scope": "kernels.manage"
+      }
+    },
     "/api/v1/kernels/{version}/activate": {
       "post": {
         "tags": [
@@ -3838,6 +3873,25 @@
             }
           }
         ]
+      },
+      "KernelExpectation": {
+        "type": "object",
+        "required": [
+          "version",
+          "platform",
+          "assetSha256"
+        ],
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "assetSha256": {
+            "type": "string"
+          }
+        }
       },
       "Kernel": {
         "type": "object",

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { Select } from "../../components/select";
 import { useTransport } from "../../transport/context";
+import type { ControlTransport } from "../../transport/types";
 import type { Capabilities } from "../profiles/capabilities";
 import { platformCapabilities, platformsFor, windowSizesFor } from "../profiles/capabilities";
 import {
@@ -29,6 +30,21 @@ const SPOOF_DEFAULTS: NonNullable<ProfileInput["fingerprint"]["spoof"]> = {
   gpu: true,
 };
 
+/// 宿主内核平台 → 画像平台与版本。版本取自 `FingerprintSpec::fresh`
+/// （`crates/mien-core/src/fingerprint/spec.rs`），两处必须一致。
+type PersonaPlatform = ProfileInput["fingerprint"]["platform"];
+const HOST_PERSONAS: Record<string, { platform: PersonaPlatform; version: string }> = {
+  linux: { platform: "linux", version: "6.8.0" },
+  macos: { platform: "macos", version: "14.5" },
+  windows: { platform: "windows", version: "10.0.0" },
+};
+
+/// `linux-x86_64` / `macos-arm64` / `windows-x64` 都取第一段。
+function hostPersona(hostPlatform: string): { platform: PersonaPlatform; version: string } | null {
+  const key = hostPlatform.split("-")[0] ?? "";
+  return HOST_PERSONAS[key] ?? null;
+}
+
 export function ProfileForm({ profile, profileId }: { profile?: Profile; profileId?: string }) {
   const { t } = useTranslation("profiles");
   const navigate = useNavigate();
@@ -44,21 +60,76 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
   const nameRef = useRef<HTMLInputElement>(null);
   const dirty = JSON.stringify(values) !== savedValues;
 
+  // PRD-FR-009：新建时默认宿主对齐画像。`defaultProfileInput` 里的 `macos` 只是
+  // 占位——在 Linux 容器里直接用它启动会被 `FINGERPRINT_INVALID`（跨系统画像需
+  // 显式确认）拒绝，而表单没有那个确认控件。只在用户没动过平台时覆盖。
+  const applyHostPersona = useCallback(
+    (hostPlatform: string | null | undefined) => {
+      if (profile || !hostPlatform) return;
+      const persona = hostPersona(hostPlatform);
+      if (!persona) return;
+      setValues((current) => {
+        if (current.fingerprint.platform !== defaultProfileInput.fingerprint.platform) {
+          return current;
+        }
+        const next: ProfileInput = {
+          ...current,
+          fingerprint: {
+            ...current.fingerprint,
+            platform: persona.platform,
+            platform_version: persona.version,
+          },
+        };
+        // 默认值不该让表单一打开就是「未保存」。
+        setSavedValues(JSON.stringify(next));
+        return next;
+      });
+    },
+    [profile],
+  );
+
   useEffect(() => {
     if (!transport) return;
     let active = true;
     transport
       .command<Capabilities>("kernel_capabilities")
       .then((result) => {
-        if (active) setCapabilities(result);
+        if (!active || !result) return;
+        setCapabilities(result);
+        applyHostPersona(result.platform);
       })
-      .catch(() => {
-        if (active) setCapabilitiesError(true);
+      .catch(async () => {
+        if (!active) return;
+        // Web 传输层没有 `kernel_capabilities` 端点。能力清单因此不可用，
+        // 但宿主平台还能从内核列表读到——画像默认值不该因为缺少清单就退回
+        // 一个会在启动时被拒的跨系统占位。
+        setCapabilitiesError(true);
+        // 清单要的宿主平台在 `kernels_expectation` 里；`kernels_list` 只列通过
+        // API 登记过的安装，容器里由 `MIEN_KERNEL_BIN` 直接挂载的内核不会出现
+        // 在那里，所以先问期望值再退回安装记录。
+        try {
+          const expected = await transport.command<{ platform: string }>("kernels_expectation");
+          if (active && expected?.platform) {
+            applyHostPersona(expected.platform);
+            return;
+          }
+        } catch {
+          // 继续试安装记录。
+        }
+        try {
+          const installs =
+            await transport.command<{ platform: string; active: boolean }[]>("kernels_list");
+          if (!active || !installs) return;
+          const host = (installs.find((entry) => entry.active) ?? installs[0])?.platform;
+          applyHostPersona(host);
+        } catch {
+          // 读不到就保持占位；启动时会被明确拒绝，不会静默成功。
+        }
       });
     return () => {
       active = false;
     };
-  }, [transport]);
+  }, [applyHostPersona, transport]);
 
   useEffect(() => {
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -123,7 +194,10 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (submitting) return;
-    if (!values.name.trim()) {
+    // 创建时名称可以留空：用「档案 N」补一个，N 取当前未被占用的最小值。
+    // 编辑必须保持非空——改名的档案不该因为清空而变回自动名。
+    const trimmed = values.name.trim();
+    if (!trimmed && profileId) {
       setErrors({ name: t("error.nameRequired") });
       nameRef.current?.focus();
       return;
@@ -131,12 +205,16 @@ export function ProfileForm({ profile, profileId }: { profile?: Profile; profile
     setSubmitting(true);
     setSubmitError(null);
     try {
+      const name = trimmed || (await nextProfileName(transport, t));
+      if (!trimmed) setValues((current) => ({ ...current, name }));
       const result = profileId
         ? await transport?.command<Profile>("profiles_update", {
             id: profileId,
             patch: toPatch(values),
           })
-        : await transport?.command<Profile>("profiles_create", { input: toCreateArgs(values) });
+        : await transport?.command<Profile>("profiles_create", {
+            input: toCreateArgs({ ...values, name }),
+          });
       if (!result) throw new Error(t("error.transportMissing"));
       setSavedValues(JSON.stringify(values));
       setSaved(true);
@@ -527,6 +605,39 @@ function toPatch(values: ProfileInput): ProfilePatch {
  * 用同一份形状，两个宿主都会拒绝未声明字段，顶层 `window` 因此不会被静默忽略
  * （`VER-PROFILE-014`）；窗口只在 `fingerprint.window` 里。
  */
+/// 创建时留空名称的补位：取列表里没被占用的最小 `N`。
+///
+/// 名称在契约里可重复（唯一的是 `id`），所以这里只避开完全相同的文本，不做更严格
+/// 的去重。列表按页返回，继续翻到没有下一页为止，否则第 25 个档案之后会反复生成
+/// 同一个名字。查询失败时退回 `1`：自动名撞名比创建失败更容易收拾。
+async function nextProfileName(
+  transport: ControlTransport | null,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): Promise<string> {
+  const taken = new Set<string>();
+  let cursor: string | null = null;
+  try {
+    for (let page = 0; page < 50; page += 1) {
+      const result: { items: Profile[]; nextCursor?: string | null } | null | undefined =
+        await transport?.command<{ items: Profile[]; nextCursor?: string | null }>(
+          "profiles_list",
+          { limit: 200, cursor: cursor ?? undefined },
+        );
+      if (!result) break;
+      for (const item of result.items) taken.add(item.name);
+      cursor = result.nextCursor ?? null;
+      if (!cursor) break;
+    }
+  } catch {
+    return t("error.autoName", { n: 1 });
+  }
+  for (let n = 1; n <= taken.size + 1; n += 1) {
+    const candidate = t("error.autoName", { n });
+    if (!taken.has(candidate)) return candidate;
+  }
+  return t("error.autoName", { n: taken.size + 1 });
+}
+
 function toCreateArgs(values: ProfileInput) {
   return {
     name: values.name,

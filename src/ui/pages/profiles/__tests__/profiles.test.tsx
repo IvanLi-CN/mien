@@ -200,17 +200,101 @@ describe("ProfileCard runtime controls", () => {
 });
 
 describe("ProfileForm safeguards", () => {
-  it("focuses the name field on validation failure and does not render credential values", async () => {
+  // 名称留空是「自动生成」，不是校验失败：创建时补一个未被占用的 `档案 N`。
+  it("creates with a generated name when the name is left blank", async () => {
     const { command, mock } = createCommandMock();
     renderForm(command);
     fireEvent.submit(
       screen.getByRole("button", { name: "创建档案" }).closest("form") as HTMLFormElement,
     );
-    expect(await screen.findByText("请输入档案名称")).toBeInTheDocument();
-    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "名称" }));
+    await waitFor(() => expect(callsTo(mock, "profiles_create")).toBe(1));
+    const [, args] = mock.mock.calls.find(([name]) => name === "profiles_create") ?? [];
+    expect((args as { input: { name: string } }).input.name).toBe("档案 1");
+    expect(screen.queryByText("请输入档案名称")).not.toBeInTheDocument();
+  });
+
+  it("picks the smallest unused number for the generated name", async () => {
+    const { command, mock } = createCommandMock();
+    mock.mockImplementation(async (name: string) => {
+      if (name === "profiles_list") return { items: [{ name: "档案 1" }, { name: "档案 3" }] };
+      return undefined;
+    });
+    renderForm(command);
+    fireEvent.submit(
+      screen.getByRole("button", { name: "创建档案" }).closest("form") as HTMLFormElement,
+    );
+    await waitFor(() => expect(callsTo(mock, "profiles_create")).toBe(1));
+    const [, args] = mock.mock.calls.find(([name]) => name === "profiles_create") ?? [];
+    expect((args as { input: { name: string } }).input.name).toBe("档案 2");
+  });
+
+  // PRD-FR-009：新建时默认宿主对齐画像。Linux 宿主上留成 macOS 会在启动时
+  // 被 `FINGERPRINT_INVALID`（跨系统画像需显式确认）拒绝，而表单没有确认控件。
+  it("defaults the persona to the host platform", async () => {
+    const { command, mock } = createCommandMock();
+    mock.mockImplementation(async (name: string) => {
+      if (name === "kernel_capabilities")
+        return {
+          kernelVersion: "148.0.7778.215",
+          platform: "linux-x86_64",
+          sandboxKind: "namespace",
+          headlessChromeUaPatch: true,
+          limitations: [],
+          knownIssues: [],
+          seedDerived: [],
+          traitClasses: {
+            explicit: [],
+            derived: [],
+            hostBound: [],
+            mustBeHostBound: [],
+            seedDifferenceKeys: [],
+          },
+          networkControls: { dohMode: "disabled", ipv6Mode: "block" },
+          platforms: [
+            {
+              platform: "linux",
+              brands: ["Edge"],
+              hardwareConcurrency: [12],
+              windowSizes: [{ width: 1280, height: 720 }],
+              spoofCategories: [],
+            },
+            {
+              platform: "macos",
+              brands: ["Edge"],
+              hardwareConcurrency: [12],
+              windowSizes: [{ width: 1280, height: 720 }],
+              spoofCategories: [],
+            },
+          ],
+          flags: [],
+        };
+      return undefined;
+    });
+    renderForm(command);
+    // 选择器是 Radix，不是原生 select：断言展示值。
+    const platform = await screen.findByRole("combobox", { name: "平台" });
+    expect(platform).toHaveTextContent("Linux");
+  });
+
+  // Web 传输层没有 `kernel_capabilities` 端点。缺清单时仍要从
+  // `kernels_expectation` 读到宿主平台，否则表单会退回一个启动必被拒的画像。
+  it("falls back to the kernel expectation when the manifest is unavailable", async () => {
+    const { command, mock } = createCommandMock();
+    mock.mockImplementation(async (name: string) => {
+      if (name === "kernel_capabilities") throw { code: "COMMAND_UNSUPPORTED" };
+      if (name === "kernels_expectation") return { platform: "linux-x86_64" };
+      return undefined;
+    });
+    renderForm(command);
+    const platform = await screen.findByRole("combobox", { name: "平台" });
+    await waitFor(() => expect(platform).toHaveTextContent("Linux"));
+  });
+
+  it("does not render credential values", async () => {
+    const { command } = createCommandMock();
+    renderForm(command);
     expect(screen.queryByLabelText(/密码|password/i)).not.toBeInTheDocument();
     expect(screen.getByText(/凭据不会回显/)).toBeInTheDocument();
-    expect(callsTo(mock, "profiles_create")).toBe(0);
   });
   it("asks before leaving dirty form and stays when navigation is cancelled", () => {
     const { command } = createCommandMock();

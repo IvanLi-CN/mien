@@ -378,6 +378,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/kernels/expectation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["kernelsExpectation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/kernels/{version}/activate": {
         parameters: {
             query?: never;
@@ -821,6 +837,11 @@ export interface components {
             isolation: components["schemas"]["Isolation"];
             limitations?: string[];
         } & (unknown & unknown & unknown & unknown & unknown);
+        KernelExpectation: {
+            version: string;
+            platform: string;
+            assetSha256: string;
+        };
         Kernel: {
             version: string;
             platform: string;
@@ -2085,6 +2106,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Kernel"][];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    kernelsExpectation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 清单要求的内核版本、平台与资产摘要 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KernelExpectation"];
                 };
             };
             401: components["responses"]["Unauthorized"];
