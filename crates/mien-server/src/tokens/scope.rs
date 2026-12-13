@@ -239,6 +239,12 @@ pub const ROUTES: &[RouteScope] = &[
         scope: TokenScope::KernelsManage,
     },
     RouteScope {
+        method: "GET",
+        path: "/api/v1/kernels/expectation",
+        operation: "kernelsExpectation",
+        scope: TokenScope::KernelsManage,
+    },
+    RouteScope {
         method: "POST",
         path: "/api/v1/kernels/{version}/activate",
         operation: "kernelsActivate",
