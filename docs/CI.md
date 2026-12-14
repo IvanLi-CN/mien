@@ -24,11 +24,18 @@
 | `.github/workflows/ci-main.yml` | `push` 到 `main` | `ci-main`，不取消在途 run | mainline 完整验证、完整 e2e 与镜像 SBOM/漏洞扫描 smoke，并产出绑定该提交的 GATE-001 测试报告 |
 | `.github/workflows/security.yml` | 每周 `schedule` 与 `workflow_dispatch` | `security`，不取消在途 run | 依赖、镜像 SBOM 与已知漏洞复查 |
 | `.github/workflows/release.yml` | `workflow_dispatch`，输入 `release_target` | `release`，不取消 | 已实现的部分是 target 解析、draft reservation、`stage-policy` 与 `gate-release` 的 GATE-001 校验；`publish` 只 fail closed，不构建、不签名、不提升镜像、不打 tag、不发布。§4 描述的是目标链路 |
-| `.github/workflows/reproducibility.yml` | `workflow_dispatch`；`pull_request`，paths 限定 `deploy/docker/**` 与相关脚本/自身 | `docker-repro-${{ github.event.pull_request.number || github.ref }}`，取消过期 candidate | Docker 双构建机制探针：两个独立 runner/独立 builder 构建 `Dockerfile.repro-probe`，比对 OCI manifest digest；**不**构建生产镜像，**不是** required check |
+| `.github/workflows/reproducibility.yml` | `workflow_dispatch`；`pull_request`，paths 限定 `deploy/docker/**` 与相关脚本/自身 | `docker-repro-${{ github.event.pull_request.number || github.ref }}`，取消过期 candidate | 两对独立双构建：探针 `Dockerfile.repro-probe` 与生产 `Dockerfile.server`（真实内核/Xray 资产），各自两个独立 runner/独立 builder 比对 OCI manifest digest；**不是** required check |
 
 `ci-pr.yml` 不监听 `pull_request.edited`；只有代码或 review-ready 状态变化才重新评估 required gate。`ci-main.yml` 与 `release.yml` 使用独立并发 namespace，不能被 PR 的取消策略误伤。
 
-`reproducibility.yml` 不进入 PR required 集合，也不进入发布链路；它验证的是"这套固定参数能否让两次干净构建得到同一个 OCI digest"。生产镜像需要 141 MB fingerprint-chromium 与 Xray 资产，CI 不下载、不使用替代资产，所以生产镜像的双构建仍由 release 的 `docker-amd64` 在具备真实资产时执行。探针 digest 相等不能被引用为生产镜像可复现的证据；两者的区别和探针的全部固定参数记录在 [`spikes/docker/evidence/reproducibility.log`](spikes/docker/evidence/reproducibility.log)。job 名固定为 `Docker Reproducibility / result`。
+`reproducibility.yml` 不进入 PR required 集合，也不进入发布链路；它验证的是"这套固定参数能否让两次干净构建得到同一个 OCI digest"。它跑两对，回答两个不同的问题：
+
+| 对 | 构建对象 | 固定什么 | 相等性覆盖什么 |
+| --- | --- | --- | --- |
+| 探针 | `Dockerfile.repro-probe` | 固定 Debian snapshot，不含内核/Xray 归档 | 参数集本身（frontend、BuildKit、exporter、SOURCE_DATE_EPOCH）能否让两次干净构建收敛 |
+| 生产 | `Dockerfile.server`，带 141 MiB fingerprint-chromium 与 Xray 归档 | 资产 URL 与 headed kernel matrix 相同，摘要取自 [`scripts/release/dockerfile.mjs`](../scripts/release/dockerfile.mjs) | 要发布的镜像本体的层是否一致 |
+
+生产 Dockerfile 的 apt 步骤没有固定 Debian snapshot，所以第二对的相等性只在同一次运行的两份构建之间成立，不能外推为跨日期的可复现性；它也不能替代 release 的 `docker-amd64`，后者在真实发布路径上用固定参数构建并决定是否提升。探针与生产两对的全部固定参数和结论记录在 [`spikes/docker/evidence/reproducibility.log`](spikes/docker/evidence/reproducibility.log)。job 名固定为 `Docker Reproducibility / result`。
 
 ## 3. PR 流水线
 
@@ -57,7 +64,7 @@ Gatekeeper 行为要 `spctl`。实现在 `cargo run -p xtask -- desktop-cold-sta
 4. `scripts/release/scan-report.mjs` 校验 SBOM 非空、`spdxVersion`/`bomFormat` 存在、包数 > 0，并要求 `dpkg` 与 Dockerfile 里每个 apt 包都在 SBOM 中；不合规即失败；
 5. 结论写入 `artifacts/scan/<name>.summary.json`，其 `release_gate_evidence` 是 `{path, sha256}` 数组，形状与 `docs/contracts/release-gate.schema.json` 的 evidence 一致，可直接被 `release-gate.json` 引用。
 
-`container-evidence` 只构建 `runtime-base` 阶段，**不构建完整镜像**：最终阶段需要 141 MiB 的 fingerprint Chromium 归档与 Xray 归档，CI 不下载它们，也不用假资产绕过 Dockerfile 的摘要校验。该事实写入随 artifact 上传的 `artifacts/image/chromium-not-built.txt`，SBOM 只覆盖 OS 层；Rust/Bun 依赖层由 dependabot、`cargo audit` 与 `bun audit` 覆盖。完整镜像必须在有资产的宿主执行 `deploy/docker/build.sh --assets-dir <dir>`，再 `deploy/docker/scan-image.sh --image mien-server:local` 生成它的 SBOM。
+`container-evidence` 只构建 `runtime-base` 阶段，**不构建完整镜像**：最终阶段需要 141 MiB 的 fingerprint Chromium 归档与 Xray 归档，而该 action 自身不下载它们，也不用假资产绕过 Dockerfile 的摘要校验。该事实写入随 artifact 上传的 `artifacts/image/chromium-not-built.txt`，SBOM 只覆盖 OS 层；Rust/Bun 依赖层由 dependabot、`cargo audit` 与 `bun audit` 覆盖。带真实资产的完整镜像由另外两处在 CI 内构建：`e2e smoke` 的 headed kernel matrix（main 上的 `full-e2e`）与 `reproducibility.yml` 的生产双构建。要单独扫描完整镜像的 SBOM，在有资产的宿主执行 `deploy/docker/build.sh --assets-dir <dir>`，再 `deploy/docker/scan-image.sh --image mien-server:local`。
 
 基础镜像的已知漏洞不进入门禁：那是上游 Debian 的发布节奏，不是本项目的义务。`PKG-007` 已从必需 ID 集合中删除。
 

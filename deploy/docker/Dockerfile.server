@@ -28,9 +28,12 @@ ARG BASE_IMAGE=debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672
 # It is a named stage, not a separate image, so a build can target it
 # (`--target runtime-base`) and get the real OS layer — base image plus apt
 # packages — without the kernel and Xray archives, whose 141 MiB Chromium asset
-# CI deliberately does not download. The stages are ordered so `runtime-base`
+# this stage never needs. Those archives are downloaded by the headed kernel
+# matrix in `ci-reusable.yml` and by the production double build in
+# `reproducibility.yml`; `container-evidence` builds only this stage. The
+# stages are ordered so `runtime-base`
 # comes first: a build that targets it never evaluates the `server-binary` stage
-# below, with either the classic builder or BuildKit. The final image is
+# below, with either classic builder or BuildKit. The final image is
 # unchanged: same base digest, same apt command, same layer order, same ENV.
 FROM ${BASE_IMAGE} AS runtime-base
 
