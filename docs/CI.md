@@ -23,7 +23,7 @@
 | `.github/workflows/ci-pr.yml` | `pull_request` 的 `opened`、`synchronize`、`reopened`、`ready_for_review`；`merge_group` | `ci-pr-${{ github.event.pull_request.number || github.ref }}`，取消过期 candidate | PR candidate gate；`CI PR / required` 是唯一 required check |
 | `.github/workflows/ci-main.yml` | `push` 到 `main` | `ci-main`，不取消在途 run | mainline 完整验证、完整 e2e 与镜像 SBOM/漏洞扫描 smoke，并产出绑定该提交的 GATE-001 测试报告 |
 | `.github/workflows/security.yml` | 每周 `schedule` 与 `workflow_dispatch` | `security`，不取消在途 run | 依赖、镜像 SBOM 与已知漏洞复查 |
-| `.github/workflows/release.yml` | `workflow_dispatch`，输入 `release_target` | `release`，不取消 | target 解析、reservation、全量验证、macOS/Docker 构建（Docker 双构建比对）、attestation、镜像提升、tag 与 GitHub Release、发布后验证 |
+| `.github/workflows/release.yml` | `workflow_dispatch`，输入 `release_target` | `release`，不取消 | 已实现的部分是 target 解析、draft reservation、`stage-policy` 与 `gate-release` 的 GATE-001 校验；`publish` 只 fail closed，不构建、不签名、不提升镜像、不打 tag、不发布。§4 描述的是目标链路 |
 | `.github/workflows/reproducibility.yml` | `workflow_dispatch`；`pull_request`，paths 限定 `deploy/docker/**` 与相关脚本/自身 | `docker-repro-${{ github.event.pull_request.number || github.ref }}`，取消过期 candidate | Docker 双构建机制探针：两个独立 runner/独立 builder 构建 `Dockerfile.repro-probe`，比对 OCI manifest digest；**不**构建生产镜像，**不是** required check |
 
 `ci-pr.yml` 不监听 `pull_request.edited`；只有代码或 review-ready 状态变化才重新评估 required gate。`ci-main.yml` 与 `release.yml` 使用独立并发 namespace，不能被 PR 的取消策略误伤。
@@ -64,6 +64,8 @@ Gatekeeper 行为要 `spctl`。实现在 `cargo run -p xtask -- desktop-cold-sta
 ## 4. 发布流水线
 
 发布由维护者手动触发，输入单个 `release_target`。工作流自己解析 canonical version、建立 draft reservation、验证 source 和 `CI Main / verify`，再构建和发布；不接受 tag push、PR label 或 main push 作为自动 trigger。完整 policy 见 [`RELEASE-POLICY.md`](RELEASE-POLICY.md)。
+
+本节是**目标**发布链路，不是当前实现。`release.yml` 目前只有 `resolve-target`、`reserve`、`stage-policy`、`gate-release` 和 `publish`（只失败）五个 job；下面的 `test`、`macos-arm64`、`docker-amd64`、`stage-release`、`attest`、`promote-docker`、`release`、`verify-release` 都还没有实现，所以在它们落地前任何版本都无法发布。缺口清单见 [`RELEASE.md`](RELEASE.md) §8.1。
 
 ```mermaid
 flowchart TD
