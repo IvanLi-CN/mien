@@ -32,6 +32,8 @@ async function pageScroll(page: Page) {
   return page.evaluate(() => ({
     scrollHeight: document.documentElement.scrollHeight,
     clientHeight: document.documentElement.clientHeight,
+    innerWidth: window.innerWidth,
+    clientWidth: document.documentElement.clientWidth,
   }));
 }
 
@@ -44,6 +46,10 @@ for (const path of SURFACES) {
     await page.goto(path);
     const box = await pageScroll(page);
     expect(box.scrollHeight, `${path} 撑出了页面级滚动`).toBeLessThanOrEqual(box.clientHeight + 1);
+    // 文档不滚动就不能有滚动条槽位：`scrollbar-gutter: stable` 会在内容区滚动条
+    // 外侧再画一条空槽，看起来就是第二个滚动条。上面已经要求文档不溢出，所以这里
+    // 要求文档视口宽度不被任何槽位占用。
+    expect(box.clientWidth, `${path} 预留了文档级滚动条槽位`).toBe(box.innerWidth);
   });
 }
 
