@@ -149,7 +149,7 @@ Xray-core 以共享出站方式运行，多档案复用同一引擎进程与出�
 - **打包与发布链路未实现**：`release.yml` 的 `publish` 按设计 fail closed，不构建、不生成 attestation、不提升 GHCR、不创建 tag；`gate-release` 只校验同一提交 `CI Main` 产出的 `release-gate-<sha>` 报告。所以在它落地前，任何版本都无法发布。
 - **发布包体仍未产出**：`macos desktop` job 现在用真实 `codesign`/`hdiutil` 签由真实桌面二进制组装的 `Mien.app`（见 §8.2），但嵌套载荷是 fixture；内核、Xray 与 Chromium framework 的真实字节要等 `publish` 落地后才随包体一起签名。
 - **没有 arm64 macOS runner**：本账户上 arm64 label 解析成 `*-arm64-us-default` 且从不分配，因此签名在 x86_64 上执行，产物按实际架构命名为 `macos-x86_64`。发布所需的 `macos-arm64` DMG 需要该账户目前没有的 runner，这也决定了 `publish` 的 fail-closed 不会改变。
-- **生产镜像可复现性无证据**：`reproducibility.yml` 双构建的是 `Dockerfile.repro-probe`，不下载生产镜像所需的 fingerprint-chromium 与 Xray 资产。生产镜像的双构建必须由具备真实资产的 release 路径取得；证据与固定参数见 [`spikes/docker/evidence/reproducibility.log`](spikes/docker/evidence/reproducibility.log)。
+- **生产镜像双构建已通过，但门禁还没有消费它**：`reproducibility.yml` 现在有两对 job，第二对构建 `Dockerfile.server` 本体（真实 fingerprint-chromium 与 Xray 归档、`cargo zigbuild` 交叉编译、`--target server`）并比对 digest；六次独立干净构建得到同一 digest，过程与参数见 [`spikes/docker/evidence/reproducibility.log`](spikes/docker/evidence/reproducibility.log)。缺口在门禁侧：该 workflow 只由 `pull_request`（`deploy/docker/**` 等路径）与 `workflow_dispatch` 触发，不随 `main` 推送运行，所以发布目标的 `release-gate-<sha>` 里没有这次比对的结果，`PRD-ACC-010` 的门禁映射目前也只覆盖 macOS 的 quarantine 与清单两项。要让 Docker 这一半成为发布门禁证据，需要按发布目标 SHA 触发它并把 `PASS` 行并入 `ci-main` 的证据聚合；那是发布链路尚未实现的部分。
 - **更新通道未配置**：`scripts/release/updater-signature.mjs` 只验证清单签名、拒绝未签名与降级包（`PKG-003` 的来源）。`src-tauri/tauri.conf.json` 里没有 updater 配置与公钥，真实的升级通道要随发布链路一起落地。
 - **正式法律评审与第三方许可闭合**：项目许可为 Apache-2.0，仓库根 `LICENSE`、`NOTICE`、`LICENSES/` 已生成，且由 `xtask licenses --check`（`xtask check` 的一部分，在 `contracts` job 运行）强制校验。仍未完成的是正式法律评审，以及 [`THIRD-PARTY.md`](THIRD-PARTY.md) §6.5 记录的容器镜像 digest、包级许可证证据、精确上游许可证文本与现有安全例外。
 - **merge queue 与 tag ruleset 未配置**：`main` 的 branch protection 已要求 `required` 检查通过；没有 merge queue，也没有只允许 release App 绕过 creations 的 tag ruleset。
@@ -160,6 +160,7 @@ Xray-core 以共享出站方式运行，多档案复用同一引擎进程与出�
 - M0 的 Xray、内核、Docker、代理矩阵、网络与运行时 spike 均已执行，证据在 `docs/spikes/` 下各自目录的 `evidence/`。
 - `NOTICE` 与 `LICENSES/` 已实际构建，并由 `xtask licenses --check` 与 `scripts/license-check.mjs` 守住。
 - `scripts/release/macos-adhoc.sh` 已对着真实工具跑，不再只靠 stub 自检：`build-bundle.sh` 用真实 release 二进制组装 `Mien.app` 并逐目标签名，`codesign --verify --deep --strict`、`Signature=adhoc`、`flags=...runtime` 与角色级 entitlement 断言都由真实 `codesign` 回答，PASS 行进入 `gate-evidence/` 供 `PKG-001` 使用。
+- 生产镜像的双构建已落地并相等：`Dockerfile.server` 会写随机与时间相关字节的地方（apt/dpkg 日志、`ldconfig` 的 `aux-cache`、dbus 的 `machine-id`、fontconfig 缓存）在层内清掉并加断言；两个独立 builder 连续三次重跑得到同一 manifest digest。探针那对保留，回答的是固定 Debian snapshot 下的参数集问题。
 
 ## 9. 参考
 

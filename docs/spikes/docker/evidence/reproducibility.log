@@ -4,7 +4,9 @@
 
 本文件记录 `.github/workflows/reproducibility.yml` 的真实 GitHub Actions 结果。它证明的是**构建机制**：同一 commit、同一套固定参数，在两个独立 runner 上、各自新建 builder、互不共享缓存，能得到同一个 OCI manifest digest。
 
-它**不**证明 `Dockerfile.server`（生产镜像）可复现。生产镜像需要 141 MB fingerprint-chromium 与 Xray 资产，本 workflow 不下载它们也不使用替代资产，所以探针构建的是 `deploy/docker/Dockerfile.repro-probe`。生产镜像的双构建证据必须由 release 的 `docker-amd64` 在具备真实资产时取得；本文件的结论不得被引用为生产镜像可复现的证明。
+本文件同时记录**生产镜像**的双构建。workflow 的第二对 job（`production-a`/`production-b`、`compare-production`）构建 `deploy/docker/Dockerfile.server` 本体：带 141 MiB fingerprint-chromium 与 Xray 归档（URL 写死在 workflow 里，digest 由 `scripts/release/dockerfile.mjs assets` 从 `docs/contracts/manifests/` 提供，下载后再校验），用 `cargo zigbuild` 交叉编译服务端二进制，`--target server` 导出完整 OCI archive。
+
+两对回答两个不同的问题：探针（`Dockerfile.repro-probe`，固定 Debian snapshot、不含内核与 Xray）隔离出**参数集本身**；生产对回答**真实镜像能否逐字节复现**，而这个问题在装上真实资产之前无法回答。
 
 ## 结果
 
@@ -36,6 +38,37 @@ run 46101273921  sha256:5350ad4b9849748f812d142e78cd0a978da3b2850f72142385211f06
 
 平台为 `linux/amd64`，config digest 在 run A 为 `sha256:932827084c9a87346b5c7687f72b976d03ec2114a9cbee939b1cbac34c8f428c`。共 6 层，与 Dockerfile 逐条对应：基础镜像 1 层、写 sources 1 层、apt install 1 层、`COPY payload.json` 1 层、两个只读校验 RUN 各 1 层。最后两个 RUN（`jq`/`tini`/`less --version` 与清理断言）不写文件系统，因此它们的层是空 tar，两层 digest 相同（`sha256:4f4fb700ef54…`，32 字节）——这是 list（而非 `tar --diff` 语义）下空层被保留的正常结果。`compare` job 的 `repro-compare.mjs` 输出 `repro-compare: PASS`，报告中 `verdict: equal`。
 
+## 生产镜像的双构建
+
+生产对第一次跑就给出 `different`，当时的 workflow 只能报到"首个不同层是 index 1（apt 安装层）"，说不出是哪几个文件。四次失败、两次修复之后才是相等的，过程本身就是这条证据的价值所在：
+
+| run | source_sha | 结论 | 首个不同层 | 当时能指名的差异 |
+| --- | --- | --- | --- | --- |
+| [`49286439003`](https://github.com/IvanLi-CN/mien/actions/runs/49286439003) | `fbd1ffec92…` | 不同 | index 1 | 层大小 168702381 对 168702367 字节 |
+| [`49290259248`](https://github.com/IvanLi-CN/mien/actions/runs/49290259248) | `2326f80013…` | 不同 | index 1 | 层大小 168660006 对 168660002 字节 |
+| [`49291609684`](https://github.com/IvanLi-CN/mien/actions/runs/49291609684) | `4ccb8d6e2c…` | 诊断步骤失败 | — | 逐条清单的 `sha256sum` 撞上 overlay whiteout（mode 0000） |
+| [`49292554932`](https://github.com/IvanLi-CN/mien/actions/runs/49292554932) | `fede8834db…` | 不同 | index 1 | 见下：列出的三类文件 |
+
+拿到逐条清单之后，第 4 次 run 的差异全部有名字：
+
+- `/etc/machine-id` 与 `/var/lib/dbus/machine-id`：dbus 的 postinst 每次装包写一个随机 UUID。
+- `/var/cache/fontconfig/*-le64.cache-9`（23 个）：fontconfig 触发写的缓存，字节里含字体扫描顺序。
+- 目录 `st_size`：`./usr/share/mime/application` 20480 对 24576 字节，`./opt/mien/chromium/locales` 28672 对 32768 字节。这是文件系统分配，不是文件内容。
+
+前两类在 `Dockerfile.server` 里就地清掉（两个 id 截成空文件，缓存删除，并各自加断言），第 5 次 run 起两对全部相等：
+
+| run（attempt） | source_sha | SOURCE_DATE_EPOCH | digest | 结论 |
+| --- | --- | --- | --- | --- |
+| [`49295218895`](https://github.com/IvanLi-CN/mien/actions/runs/49295218895) attempt 1 | `39f5322a62…` | `1797254221` | `sha256:5e6c21106daa…` | 相等 |
+| 同一 run attempt 2 | `39f5322a62…` | `1797254221` | `sha256:5e6c21106daa…` | 相等 |
+| 同一 run attempt 3 | `39f5322a62…` | `1797254221` | `sha256:5e6c21106daa…` | 相等 |
+
+三次 attempt 是重跑同一 run，每次都由全新的 runner 执行，所以是六次独立的干净构建、三对比较，全部得到同一个 manifest digest（`linux/amd64`，14 层，config `sha256:53fad764a119…`，`repro-compare.mjs` 0 项失败）。三次用的是同一个 source commit，因此 digest 相同正是要求本身；它证明两个 builder 之间没有残留的状态差异，不证明跨 commit 或跨日期的稳定性。
+
+必须说明的边界：`Dockerfile.server` 的 apt 步骤仍走 `deb.debian.org`，没有固定 snapshot。所以相等性成立在"同一 source、当下构建"这个范围内，不是"同一 source 在任何日期都得到同一 digest"——后者由探针那对用固定 snapshot 回答。这条区别是刻意保留的：生产 Dockerfile 换 snapshot 会改变镜像里每个 apt 包的版本，那是另一件事，锁定的发布契约（`docs/RELEASE.md` §4）也没有要求它。
+
+目录 `st_size` 这条还需要观察：相等的那三次连目录大小也逐字节一致，但目录大小来自 builder 的文件系统分配，workflow 无法强加。如果将来的 run 只在某个目录的 `st_size` 上不同，那说明可复现性的上限由 builder 文件系统决定；逐条清单（`layers.txt`）就是用来把这种情况与"真的文件内容不同"分开的。
+
 ## 固定参数
 
 | 项 | 值 | 为什么固定 |
@@ -52,15 +85,17 @@ run 46101273921  sha256:5350ad4b9849748f812d142e78cd0a978da3b2850f72142385211f06
 
 ## 为什么删这些文件
 
-`rewrite-timestamp` 只重写 tar header 的 mtime，**不能改写文件内容**。任何在安装期写入墙钟时间的文件都会让第二次构建产生逐字节不同的层：
+`rewrite-timestamp` 只重写 tar header 的 mtime，**不能改写文件内容**。任何在安装期写入墙钟时间、随机数或目录遍历顺序的文件都会让第二次构建产生逐字节不同的层：
 
 - `/var/log/apt`（`history.log`、`term.log`、`eipp.log.xz`）：apt 的时间戳。
 - `/var/log/dpkg.log`：dpkg 动作日志。
 - `/var/log/alternatives.log`：`less` 的 postinst 运行 `update-alternatives` 时写入当前时间。
 - `/var/cache/ldconfig/aux-cache`：记录本次构建文件系统的目录 mtime。
 - `/var/lib/apt/lists/*`：构建期抓取的索引。
+- `/etc/machine-id`、`/var/lib/dbus/machine-id`：dbus 的 postinst 写的随机 UUID，每次构建都不同。
+- `/var/cache/fontconfig/*`：fontconfig 触发写的缓存，字节里含字体扫描顺序。
 
-Dockerfile 的最后一个 RUN 断言这些内容确实不存在（`/var/lib/apt/lists` 允许存在但必须为空目录，因为 apt 会重建它，空目录没有带时间戳的内容）。
+两个 Dockerfile 在删完之后立刻断言：`Dockerfile.server` 在同一条 apt 层里 `test` 这些路径不存在或为空，`Dockerfile.repro-probe` 用一个单独的只读 RUN 断言。`/var/lib/apt/lists` 允许存在但必须为空目录，因为 apt 会重建它，空目录没有带时间戳的内容；两个 machine id 断言的是长度为 0 而不是不存在，因为 dpkg 的 dbus 包会创建它们。
 
 ## 验证范围与限制
 
@@ -68,7 +103,7 @@ Dockerfile 的最后一个 RUN 断言这些内容确实不存在（`/var/lib/apt
 - 每次 run 内的两次构建都由同一个 workflow 的 `build` job 矩阵产生，矩阵两个实例落在不同 runner，各自 `docker/setup-buildx-action` 新建 `repro-a` / `repro-b` builder。GitHub Actions 不保证（也无法证明）两个实例不在同一物理机；本证据能确定的是两个 builder 实例互相看不到对方的缓存，且都从零拉取基础镜像与全部 `.deb`，并且 `--no-cache` 排除了本 builder 的层复用。
 - `compare` job 的输入是两份 `record.json`，其 digest 由 `repro-record.py` 从导出归档的 `index.json` 与 blob 字节重新计算，并与 buildx `--metadata-file` 报告的 `containerimage.digest` 交叉核对（`repro-compare.mjs` 的 14 项检查里含 2 项这样的交叉核对）。归档中带 `org.opencontainers.image.ref.name` 注释、manifest 数量不为 1、或 blob 哈希与 digest 不符时脚本失败。
 - 探针镜像只装 `jq`、`less`、`tini` 与依赖，不包含 Chromium、Xray、Xvfb 或服务端二进制。它的层数与生产镜像无关。
-- 生产镜像的双构建仍未验证；`docs/RELEASE.md` §7 与 `docs/PRD.md` §12.2 已把这一缺口写明。
+- 生产镜像的双构建由同一 workflow 的第二对 job 覆盖，证据见上一节；它证明的是"同一 source 在当下能复现"，不是跨日期的可复现性（生产 Dockerfile 不固定 Debian snapshot）。
 
 ## 取 digest 的三种做法
 
@@ -91,4 +126,4 @@ gh workflow run reproducibility.yml --ref <branch-or-sha>
 gh run watch <run-id> --exit-status
 ```
 
-或让任何改动 `deploy/docker/**` 的 PR 自动触发。两份 build record 与比对报告作为 `repro-build-a`、`repro-build-b`、`repro-report` artifact 保留 14 天。
+或让任何改动 `deploy/docker/**` 的 PR 自动触发。探针的两份 build record 与比对报告作为 `repro-build-a`、`repro-build-b`、`repro-report` artifact 保留 14 天；生产对同名为 `prod-repro-build-a`、`prod-repro-build-b`、`prod-repro-report`，其中前两个只含 `record.json` 与 `layers.txt`（逐条清单：类型、模式、大小、mtime、路径、符号链接目标，加每个普通文件的 sha256），失败时 `compare-production` 会打印两份清单的 unified diff。
