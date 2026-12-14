@@ -40,7 +40,7 @@
 - 内核准入 `KERNEL-001` 至 `KERNEL-010` 通过。
 - Xray 准入、协议矩阵、共享出站引用计数、连接复用、引擎崩溃重建通过。
 - 指纹、DNS、WebRTC、IPv6、DoH、失败关闭测试通过。
-- Docker 非 root、只读根、无 Docker socket、沙箱状态可确认；镜像从同一 source 独立构建两次且 digest 完全相等，比对结果作为 ACC-010 可复现构建证据。
+- Docker 非 root、只读根、无 Docker socket、沙箱状态可确认；镜像从同一 source 独立构建两次且 digest 完全相等，比对结果作为 `PKG-004` 的可复现构建证据。
 - 管理 API、运行档案入站、CDP 和 noVNC 不暴露到非必要网络。
 - 错误码、事件 schema、OpenAPI、数据库迁移与导出 schema 校验通过。
 - GATE-001 机器可读报告通过：`TEST-PLAN.md` 的固定 required ID 集合（含 `FP-001..013`、全部 `RT/API/SEC`，排除 Tier B `PROXY-007` 与 `PROXY-030`）中所有项均为 `pass`，或仅对允许逐项接受的 P1 使用带完整 waiver 记录的 `accepted`；没有任何缺失、`fail`、`error`、`skipped` 或缺少 waiver 的 `accepted`。
@@ -142,14 +142,22 @@ Xray-core 以共享出站方式运行，多档案复用同一引擎进程与出�
 
 ## 8. 当前缺口
 
-- 项目许可已定为 Apache-2.0，仓库根 `LICENSE` 与 `README` 链接已就位；正式法律评审、`NOTICE` 与 `LICENSES/` 的实际构建仍未完成。
-- `.github/workflows/` 的实际 YAML、branch protection、merge queue、`release` environment、draft reservation、仅允许 release App 绕过 creations 的 tag ruleset、Docker 双构建比对和强制 attestation 尚未落地。
-- 构建机制已由 `.github/workflows/reproducibility.yml` 在 GitHub Actions 上双构建 `Dockerfile.repro-probe` 验证；但该探针不构建生产镜像，**生产镜像的可复现性仍无证据**：CI 不下载 141 MB fingerprint-chromium 与 Xray 资产，生产镜像的双构建必须由具备真实资产的 release 路径取得。证据与固定参数见 [`spikes/docker/evidence/reproducibility.log`](spikes/docker/evidence/reproducibility.log)。
-- entitlements 文件与签名参数尚未在实际打包中验证。
-- Tauri 更新签名密钥尚未生成和配置。
-- 尚未完成正式法律评审与实际 SBOM/NOTICE 构建。
-- 许可闭合脚本已落地并会生成结构化报告；但容器镜像 digest、包级许可证证据、精确上游许可证文本及现有安全例外仍记录为发布阻断，详见 [`THIRD-PARTY.md`](THIRD-PARTY.md) §6.5。
-- M0 Xray、内核、Docker 与代理矩阵 spike 尚未执行。
+本节只列**还没有证据**的项。已经落地的能力不在此列，它们由 CI 与标注的脚本持续校验。
+
+### 8.1 阻断发布
+
+- **打包与发布链路未实现**：`release.yml` 的 `publish` 按设计 fail closed，不构建、不生成 attestation、不提升 GHCR、不创建 tag；`gate-release` 只校验同一提交 `CI Main` 产出的 `release-gate-<sha>` 报告。所以在它落地前，任何版本都无法发布。
+- **真实包体签名未在 CI 验证**：`scripts/release/macos-adhoc.sh` 定义了逐可执行文件的 AdHoc 签名与 JIT entitlements 规则，但 CI 只跑 `scripts/release/selftest.sh` 的自检——那里用 stub 替换 `codesign`/`hdiutil`。真实 Tauri 包体的逐文件签名、`codesign --verify --deep --strict --options runtime` 与角色级 entitlements 断言还没有对着实际产物跑过。
+- **生产镜像可复现性无证据**：`reproducibility.yml` 双构建的是 `Dockerfile.repro-probe`，不下载生产镜像所需的 fingerprint-chromium 与 Xray 资产。生产镜像的双构建必须由具备真实资产的 release 路径取得；证据与固定参数见 [`spikes/docker/evidence/reproducibility.log`](spikes/docker/evidence/reproducibility.log)。
+- **更新通道未配置**：`scripts/release/updater-signature.mjs` 只验证清单签名、拒绝未签名与降级包（`PKG-003` 的来源）。`src-tauri/tauri.conf.json` 里没有 updater 配置与公钥，真实的升级通道要随发布链路一起落地。
+- **正式法律评审与第三方许可闭合**：项目许可为 Apache-2.0，仓库根 `LICENSE`、`NOTICE`、`LICENSES/` 已生成，且由 `xtask licenses --check`（`xtask check` 的一部分，在 `contracts` job 运行）强制校验。仍未完成的是正式法律评审，以及 [`THIRD-PARTY.md`](THIRD-PARTY.md) §6.5 记录的容器镜像 digest、包级许可证证据、精确上游许可证文本与现有安全例外。
+- **merge queue 与 tag ruleset 未配置**：`main` 的 branch protection 已要求 `required` 检查通过；没有 merge queue，也没有只允许 release App 绕过 creations 的 tag ruleset。
+
+### 8.2 已落地（曾记为缺口）
+
+- `.github/workflows/` 的 `ci-main`、`ci-pr`、`ci-reusable`、`release`、`security`、`reproducibility` 已入库；branch protection 要求 `required`；draft reservation 由 `release.yml` 的 `resolve-target`/`reserve` 承担。
+- M0 的 Xray、内核、Docker、代理矩阵、网络与运行时 spike 均已执行，证据在 `docs/spikes/` 下各自目录的 `evidence/`。
+- `NOTICE` 与 `LICENSES/` 已实际构建，并由 `xtask licenses --check` 与 `scripts/license-check.mjs` 守住。
 
 ## 9. 参考
 
