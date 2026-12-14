@@ -149,7 +149,7 @@ export function isTestEvidence(relative, readFile = null) {
  * 指向的 `gateway.rs` 里全是回环 bootstrap 的测试，名字与文件都对。让测试自己
  * 在紧邻的注解里写明它服务哪条需求，映射就从"事后猜"变成"作者声明 + 机器核对"。
  *
- * 只认紧邻的定义注解块（Rust 的 `#[..]`/`///`/`//`、JS/TS 的 `//`、shell 的 `#`），
+ * 只认紧邻的定义注解块（Rust 的 `#[..]`/`///`/`//`、JS/TS 的 `//`、shell 与 YAML 的 `#`），
  * 不认文件里别处偶然出现的 ID——那会给出假通过。
  */
 export function declaresRequirement(relative, symbol, id, readFile) {
@@ -161,12 +161,16 @@ export function declaresRequirement(relative, symbol, id, readFile) {
   }
   const lines = text.split("\n");
   const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // shell 与 YAML 的证据是一行 `PASS <name>`（workflow 的 `echo 'PASS ...'`）；
+  // Rust 是函数定义；其余是字符串字面量。
+  const script = /\.(sh|ya?ml)$/.test(relative);
   const pattern = /\.rs$/.test(relative)
     ? new RegExp(`fn\\s+${escaped}\\b`)
-    : /\.sh$/.test(relative)
+    : script
       ? new RegExp(`(?:pass\\s+['"]?${escaped}['"]?\\s*$|PASS\\s+${escaped})`)
       : new RegExp(`["'\`]${escaped}["'\`]`);
-  const blocker = /\.sh$/.test(relative)
+  // 注解块：shell 与 YAML 是 `#`，JS/TS 是行/块注释，其余是 Rust 属性与文档注释。
+  const blocker = script
     ? /^\s*#/
     : /\.(mjs|cjs|js|ts|tsx)$/.test(relative)
       ? /^\s*(\/\/|\/\*|\*)/

@@ -13,6 +13,15 @@ jobs:
     uses: ./.github/workflows/ci-reusable.yml
     with:
       full-e2e: true
+  # `PRD-ACC-010` 的 Docker 一侧。发布门禁只认同一个提交的 main 报告，而
+  # `reproducibility.yml` 原本只由 PR 路径与 dispatch 触发，所以发布目标的
+  # `release-gate-<sha>` 里从来没有这次比对。这里按提交调用它，让它的
+  # `PASS` 行进入下面 `gate-evidence` 的 shell 来源。
+  # 它不延长关键路径：30 分钟的 soak 才是最长的一条，两者并行。
+  repro:
+    name: docker reproducibility (PRD-ACC-010)
+    needs: [verify]
+    uses: ./.github/workflows/reproducibility.yml
   # `KERNEL-009` 的后半段：连续浏览 30 分钟不崩溃。它不在 PR 路径上，因为
   # 一次 PR 不该占 30 分钟；但只在 PR 上校验会让这条判据永远没有真实运行。
   # 放在 push 到 main 之后跑，失败会真的红。
@@ -107,7 +116,7 @@ jobs:
   gate-evidence:
     name: gate evidence (GATE-001)
     runs-on: ubuntu-latest
-    needs: [verify, soak]
+    needs: [verify, soak, repro]
     if: always()
     permissions:
       contents: read

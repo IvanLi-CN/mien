@@ -179,4 +179,4 @@ JS/TS 找字符串字面量、shell 找 `pass 名字`）。
 | PRD-ACC-007 | done | `crates/mien-server/tests/export_import.rs::encrypted_round_trip_preserves_the_fingerprint`, `crates/mien-server/tests/export_import.rs::a_failure_in_a_later_item_rolls_back_every_row_and_directory` | — |
 | PRD-ACC-008 | done | `crates/mien-server/tests/auth.rs::a_cross_origin_cookie_write_is_rejected`, `crates/mien-core/tests/proxy_e2e.rs::engine_api_is_not_reachable_from_a_lan_address` | — |
 | PRD-ACC-009 | done | `crates/mien-server/tests/profiles_api.rs::management_operations_answer_within_the_local_network_budget`, `crates/mien-core/tests/admission.rs::the_default_gate_admits_ten_and_refuses_the_eleventh` | — |
-| PRD-ACC-010 | done | `scripts/release/verify-gatekeeper.sh::quarantine_attribute_present`, `scripts/release/selftest.sh::清单覆盖每个可执行文件，未分类即阻断` | — |
+| PRD-ACC-010 | done | `scripts/release/verify-gatekeeper.sh::quarantine_attribute_present`, `scripts/release/selftest.sh::清单覆盖每个可执行文件，未分类即阻断`, `.github/workflows/reproducibility.yml::production_image_digest_equal_across_two_independent_builders` | 发布第一次构建的原字节与 attestation 属于 `release.yml` 的 `publish`，仍按设计 fail closed |
