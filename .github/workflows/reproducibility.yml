@@ -433,7 +433,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: prod-repro-build-${{ matrix.builder }}
-          path: ${{ runner.temp }}/repro-prod-${{ matrix.builder }}
+          path: |
+            ${{ runner.temp }}/repro-prod-${{ matrix.builder }}/record.json
+            ${{ runner.temp }}/repro-prod-${{ matrix.builder }}/layers.txt
           if-no-files-found: error
           retention-days: 14
 
