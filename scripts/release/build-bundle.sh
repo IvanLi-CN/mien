@@ -185,10 +185,15 @@ pass "真实 hdiutil 产出 DMG 与 SHA256SUMS"
 # this per target; repeating it here means a silent change inside the signer
 # cannot make this script report a pass it did not observe.
 codesign --verify --deep --strict "$APP"
-DETAILS=$(codesign -dv --verbose=4 "$APP" 2>&1)
-printf '%s\n' "$DETAILS" | grep -q 'Signature=adhoc' \
+# grep the file rather than a pipe: under `set -o pipefail`, `printf | grep -q`
+# can return 141 when grep exits early and the writer takes SIGPIPE, which would
+# report a failure the signature does not have.
+DETAILS=$(mktemp "${TMPDIR:-/tmp}/mien-bundle-details.XXXXXX")
+trap 'rm -f "$DETAILS"' EXIT
+codesign -dv --verbose=4 "$APP" >"$DETAILS" 2>&1
+grep -q 'Signature=adhoc' "$DETAILS" \
   || fail "the signed app is not an AdHoc signature"
-printf '%s\n' "$DETAILS" | grep -Eq 'flags=0x[0-9a-fA-F]+\([^)]*runtime[^)]*\)' \
+grep -Eq 'flags=0x[0-9a-fA-F]+\([^)]*runtime[^)]*\)' "$DETAILS" \
   || fail "the signed app is not using the hardened runtime"
 pass "真实 codesign 逐个目标通过 AdHoc 与 hardened runtime 校验"
 
