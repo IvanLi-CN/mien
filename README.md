@@ -27,7 +27,9 @@ macOS 应用使用 AdHoc 签名、不公证；首次启动会被 Gatekeeper 阻�
 
 ## 当前状态
 
-仓库处于设计与契约阶段，尚未包含实现代码。产品上下文、Deep Current 视觉系统与 Profiles 首屏 comp 已锁定；可执行 API/事件/错误/数据库/Xray 映射契约、CI/发布设计与 M0 计划已补齐。
+实现已落地：`crates/` 是 Rust workspace（内核管理与服务端），`src-tauri` 是桌面宿主，`src/ui` 是两者共用的 Web UI，`deploy/docker/` 产出服务镜像。`CI Main` 为每个 `main` 提交产出 `release-gate-<sha>` 报告；[`docs/release/id-map.json`](docs/release/id-map.json) 的 166 条门禁 ID 全部有映射，并在该报告里为 `pass`，证据来自每次运行真实执行的测试与脚本断言。
+
+发布入口尚未实现：`release.yml` 只解析 target、建立 draft reservation 并校验门禁报告，`publish` 按设计失败关闭，不构建、不签名、不提升镜像、不打 tag。DMG 打包、artifact attestation、更新清单签名与镜像提升仍待落地，阻断项见 [`docs/RELEASE.md`](docs/RELEASE.md) §8.1。
 
 ## 文档地图
 
@@ -39,11 +41,13 @@ macOS 应用使用 AdHoc 签名、不公证；首次启动会被 Gatekeeper 阻�
 | [`docs/design/profiles-dark.png`](docs/design/profiles-dark.png) | 已批准的 Profiles 首屏视觉 comp，1440×900 |
 | [`.impeccable/surfaces/ui-src-pages-profiles.md`](.impeccable/surfaces/ui-src-pages-profiles.md) | Profiles 管理面的 surface brief 与方向契约 |
 | [`docs/PRD.md`](docs/PRD.md) | 产品定位、用户、功能与非功能需求、范围、验收与风险 |
+| [`docs/PRD-COVERAGE.md`](docs/PRD-COVERAGE.md) | `PRD.md` 的 88 条需求逐条对照实现位置与测试名 |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 系统边界、组件、部署拓扑、数据模型、关键流程与失败处理 |
 | [`docs/DESIGN.md`](docs/DESIGN.md) | 工程详细设计：模块接口、启动/停止事务、并发、错误、配置、存储与部署契约 |
 | [`docs/TECH-STACK.md`](docs/TECH-STACK.md) | 技术选型、替代方案、版本策略、许可与构建发布 |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | 里程碑、交付物与退出标准 |
 | [`docs/TEST-PLAN.md`](docs/TEST-PLAN.md) | 指纹、代理、生命周期、安全、UI 与发布验证矩阵 |
+| [`docs/GATE-COVERAGE.md`](docs/GATE-COVERAGE.md) | 生成物：门禁 ID 到测试的映射进度，由 `gate-coverage.mjs --check` 守卫 |
 | [`docs/SECURITY.md`](docs/SECURITY.md) | 资产、威胁模型、控制措施与残余风险 |
 | [`docs/GLOSSARY.md`](docs/GLOSSARY.md) | 领域术语与缩写 |
 | [`docs/adr/`](docs/adr/) | 架构与边界决策记录 |
@@ -52,16 +56,19 @@ macOS 应用使用 AdHoc 签名、不公证；首次启动会被 Gatekeeper 阻�
 | [`docs/contracts/openapi.yaml`](docs/contracts/openapi.yaml) | 控制面 OpenAPI、DTO、鉴权、分页与错误响应 |
 | [`docs/contracts/events.schema.json`](docs/contracts/events.schema.json) | WebSocket/Tauri 事件 envelope 与 payload |
 | [`docs/DATABASE-SCHEMA.md`](docs/DATABASE-SCHEMA.md) | SQLite 表、约束、索引、加密边界与迁移规则 |
+| [`docs/BACKUP-RESTORE.md`](docs/BACKUP-RESTORE.md) | 数据根的备份单元、恢复步骤与恢复后的完整性判据 |
 | [`docs/ERROR-CODES.md`](docs/ERROR-CODES.md) | 稳定错误码与 HTTP/重试映射 |
 | [`docs/XRAY-MAPPING.md`](docs/XRAY-MAPPING.md) | 共享 Xray 引导、入站/出站、路由、`outbound_key` 与故障恢复 |
 | [`docs/UI-SURFACES.md`](docs/UI-SURFACES.md) | Profiles、创建/详情、代理、内核、活动和三档运行模式 |
 | [`docs/TEST-FIXTURES.md`](docs/TEST-FIXTURES.md) | 内核、代理、网络、Xray、模式、API 与数据库 fixture |
 | [`docs/DELIVERY-PLAN.md`](docs/DELIVERY-PLAN.md) | M0 spike、第一个纵向切片和开工检查表 |
 | [`docs/THIRD-PARTY.md`](docs/THIRD-PARTY.md) | 第三方组件、许可义务与当前合规缺口 |
+| [`docs/KNOWN-LIMITATIONS.md`](docs/KNOWN-LIMITATIONS.md) | 发布说明必须逐类列出的已知限制，PKG-008 的唯一事实源 |
 | [`docs/RELEASE.md`](docs/RELEASE.md) | macOS/Docker 发布、AdHoc 签名、SBOM、门禁与回滚 |
 | [`docs/RELEASE-POLICY.md`](docs/RELEASE-POLICY.md) | 手动 `release_target`、trusted baseline、reservation 与 recovery |
 | [`docs/CI.md`](docs/CI.md) | GitHub Actions PR/main/release 拓扑、AdHoc 打包、门禁与发布环境 |
 | [`docs/contracts/manifests/`](docs/contracts/manifests/) | 148 内核与 Xray v26.11.9 候选能力清单 |
+| [`docs/acceptance/`](docs/acceptance/) | 实机验收记录：macOS、Docker、IPv6 出口与代理矩阵 |
 
 ## 主题规格
 
