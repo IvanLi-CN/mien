@@ -497,6 +497,28 @@ jobs:
       - name: Build the desktop bundle
         shell: bash
         run: cargo run -q -p xtask -- desktop-build
+      # PKG-001 的结构性判据在 `contracts` job 用 stub codesign 跑。stub 只能证明
+      # 清单规则，证明不了签名脚本对真实 `codesign -dv` 与 `-d --entitlements`
+      # 输出的解析。这里用真实工具签一个由真实 release 二进制组装的 bundle。
+      - name: Real AdHoc signing over the built bundle (PKG-001)
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p gate-evidence
+          bash scripts/release/build-bundle.sh \
+            --binary src-tauri/target/release/mien-desktop \
+            --out "$GITHUB_WORKSPACE/signing-bundle" \
+            | tee "$GITHUB_WORKSPACE/signing-real.txt" gate-evidence/shell-macos-signing.txt
+      - name: Upload the signing record
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-signing-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            signing-real.txt
+            signing-bundle/products/SHA256SUMS
+            signing-bundle/products/latest.json
+          retention-days: 14
       # 桌面宿主 crate 的用例只在 macOS 上可测；`rust` job 跑的是 workspace，
       # 不包含 `src-tauri`。这里跑全部套件而不是只跑 `exit`：`command_acceptance`
       # 与 `ipc` 里的用例是 RT-001/009、KERNEL-007、API-014/015、SEC-009 与
