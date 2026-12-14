@@ -59,6 +59,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
     MIEN_XRAY_BIN=/opt/mien/xray/xray \
     RUST_LOG=info
 
+# The volatile contents deleted at the end of this layer are deleted on purpose:
+# apt and dpkg write timestamps into their logs while installing, and ldconfig
+# writes `aux-cache` in an order that depends on directory traversal. Left in
+# place they make two builds of the same commit differ by a few gzip bytes in
+# this layer, with no visible difference in the image; the assertions turn a
+# future package that starts logging on install into a named build failure.
 RUN apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 update \
  && apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 install --no-install-recommends -y \
       ca-certificates \
@@ -99,7 +105,12 @@ RUN apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::T
       xauth \
       xz-utils \
       xvfb \
- && rm -rf /var/lib/apt/lists/*
+ && rm -rf /var/lib/apt/lists/* /var/log/apt \
+ && rm -f /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache \
+ && test ! -e /var/log/apt \
+ && test ! -e /var/log/dpkg.log \
+ && test ! -e /var/log/alternatives.log \
+ && test ! -e /var/cache/ldconfig/aux-cache
 
 FROM ${BASE_IMAGE} AS server-binary
 
