@@ -24,11 +24,11 @@
 | `.github/workflows/ci-main.yml` | `push` 到 `main` | `ci-main`，不取消在途 run | mainline 完整验证、完整 e2e 与镜像 SBOM/漏洞扫描 smoke，并产出绑定该提交的 GATE-001 测试报告 |
 | `.github/workflows/security.yml` | 每周 `schedule` 与 `workflow_dispatch` | `security`，不取消在途 run | 依赖、镜像 SBOM 与已知漏洞复查 |
 | `.github/workflows/release.yml` | `workflow_dispatch`，输入 `release_target` | `release`，不取消 | 已实现的部分是 target 解析、draft reservation、`stage-policy` 与 `gate-release` 的 GATE-001 校验；`publish` 只 fail closed，不构建、不签名、不提升镜像、不打 tag、不发布。§4 描述的是目标链路 |
-| `.github/workflows/reproducibility.yml` | `workflow_dispatch`；`pull_request`，paths 限定 `deploy/docker/**` 与相关脚本/自身 | `docker-repro-${{ github.event.pull_request.number || github.ref }}`，取消过期 candidate | 两对独立双构建：探针 `Dockerfile.repro-probe` 与生产 `Dockerfile.server`（真实内核/Xray 资产），各自两个独立 runner/独立 builder 比对 OCI manifest digest；**不是** required check |
+| `.github/workflows/reproducibility.yml` | `workflow_dispatch`；`pull_request`，paths 限定 `deploy/docker/**` 与相关脚本/自身；`ci-main.yml` 的 `repro` job 以 `uses:` 按提交调用 | `docker-repro-${{ github.event.pull_request.number || github.ref }}`，只在 `pull_request` 上取消过期 candidate | 两对独立双构建：探针 `Dockerfile.repro-probe` 与生产 `Dockerfile.server`（真实内核/Xray 资产），各自两个独立 runner/独立 builder 比对 OCI manifest digest；**不是** PR required check |
 
 `ci-pr.yml` 不监听 `pull_request.edited`；只有代码或 review-ready 状态变化才重新评估 required gate。`ci-main.yml` 与 `release.yml` 使用独立并发 namespace，不能被 PR 的取消策略误伤。
 
-`reproducibility.yml` 不进入 PR required 集合，也不进入发布链路；它验证的是"这套固定参数能否让两次干净构建得到同一个 OCI digest"。它跑两对，回答两个不同的问题：
+`reproducibility.yml` 不进入 PR required 集合：PR 上它只是不阻断合并的探针。它验证的是"这套固定参数能否让两次干净构建得到同一个 OCI digest"。push 到 `main` 时 `ci-main.yml` 的 `repro` job 按同一个提交调用它，生产那一对写出的 `PASS` 行因此进入该提交的 `release-gate-<sha>`，成为 `PRD-ACC-010` 的 Docker 证据。它跑两对，回答两个不同的问题：
 
 | 对 | 构建对象 | 固定什么 | 相等性覆盖什么 |
 | --- | --- | --- | --- |

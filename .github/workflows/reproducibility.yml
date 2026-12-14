@@ -26,6 +26,9 @@ name: Docker Reproducibility
 
 on:
   workflow_dispatch:
+  # `ci-main` 用 `uses:` 调用本 workflow，让发布目标的提交也有这条证据；
+  # 单跑时（PR / dispatch）行为不变。
+  workflow_call:
   pull_request:
     paths:
       - "deploy/docker/**"
@@ -36,7 +39,9 @@ on:
 
 concurrency:
   group: docker-repro-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # PR 上的重复推送互相取消是对的；main 上的 run 由 `ci-main` 调用，取消它等于
+  # 取消那个提交的 GATE-001 报告，所以只对 `pull_request` 取消。
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # 只读权限:两个构建 job 都不推送、不签名、不读 secrets。
 permissions:
@@ -476,12 +481,32 @@ jobs:
             exit 0
           fi
           diff -u "$a" "$b" | head -100 || true
+      # `PRD-ACC-010` 的 Docker 一侧：走到这里说明两次独立干净构建的 digest 相等
+      # （`repro-compare.mjs` 不相等就非零退出）。这行 `PASS` 与
+      # `selftest.sh`/`verify-gatekeeper.sh` 同格式，由 `ci-main` 的 gate-evidence
+      # 当作 shell 来源合并。只有相等时才写；不相等时该 ID 是 missing，不会被默认成通过。
+      - name: Record the gate evidence for PRD-ACC-010
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p gate-evidence
+          echo 'PASS production_image_digest_equal_across_two_independent_builders' \
+            > gate-evidence/shell-repro.txt
       - name: Upload the production comparison report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: prod-repro-report
           path: ${{ runner.temp }}/prod-repro-report.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload the gate evidence line
+        # 复用 `gate-evidence-*` 前缀：被 `ci-main` 的 gate-evidence 下载后按
+        # `shell-*.txt` 合并。单跑本 workflow 时它只是一份额外产物。
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gate-evidence-shell-repro
+          path: gate-evidence/
           if-no-files-found: ignore
           retention-days: 14
 
