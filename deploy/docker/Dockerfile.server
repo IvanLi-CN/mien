@@ -28,9 +28,12 @@ ARG BASE_IMAGE=debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672
 # It is a named stage, not a separate image, so a build can target it
 # (`--target runtime-base`) and get the real OS layer — base image plus apt
 # packages — without the kernel and Xray archives, whose 141 MiB Chromium asset
-# CI deliberately does not download. The stages are ordered so `runtime-base`
+# this stage never needs. Those archives are downloaded by the headed kernel
+# matrix in `ci-reusable.yml` and by the production double build in
+# `reproducibility.yml`; `container-evidence` builds only this stage. The
+# stages are ordered so `runtime-base`
 # comes first: a build that targets it never evaluates the `server-binary` stage
-# below, with either the classic builder or BuildKit. The final image is
+# below, with either classic builder or BuildKit. The final image is
 # unchanged: same base digest, same apt command, same layer order, same ENV.
 FROM ${BASE_IMAGE} AS runtime-base
 
@@ -56,6 +59,20 @@ ENV DEBIAN_FRONTEND=noninteractive \
     MIEN_XRAY_BIN=/opt/mien/xray/xray \
     RUST_LOG=info
 
+# The volatile contents deleted at the end of this layer are deleted on purpose:
+# apt and dpkg write timestamps into their logs while installing, and ldconfig
+# writes `aux-cache` in an order that depends on directory traversal. Left in
+# place they make two builds of the same commit differ by a few gzip bytes in
+# this layer, with no visible difference in the image; the assertions turn a
+# future package that starts logging on install into a named build failure.
+# Two more package triggers do the same thing: dbus' postinst writes a random
+# UUID into `/etc/machine-id` and `/var/lib/dbus/machine-id`, and fontconfig's
+# trigger writes caches under `/var/cache/fontconfig` whose bytes include the
+# scan order. The ids are emptied (systemd and dbus treat an empty id as
+# uninitialised, and a container image is not a host) and the caches are dropped:
+# fontconfig rebuilds them at runtime under `XDG_CACHE_HOME`, which this image
+# already points at the writable volume. The build-time caches were written for
+# root's default cache path, so nothing reads them once that variable applies.
 RUN apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 update \
  && apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 install --no-install-recommends -y \
       ca-certificates \
@@ -96,7 +113,18 @@ RUN apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::T
       xauth \
       xz-utils \
       xvfb \
- && rm -rf /var/lib/apt/lists/*
+ && rm -rf /var/lib/apt/lists/* /var/log/apt \
+ && rm -f /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache \
+ && rm -rf /var/cache/fontconfig/* \
+ && : > /etc/machine-id \
+ && : > /var/lib/dbus/machine-id \
+ && test ! -e /var/log/apt \
+ && test ! -e /var/log/dpkg.log \
+ && test ! -e /var/log/alternatives.log \
+ && test ! -e /var/cache/ldconfig/aux-cache \
+ && test -z "$(ls -A /var/cache/fontconfig)" \
+ && test ! -s /etc/machine-id \
+ && test ! -s /var/lib/dbus/machine-id
 
 FROM ${BASE_IMAGE} AS server-binary
 

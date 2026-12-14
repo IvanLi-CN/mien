@@ -1,13 +1,18 @@
-# Docker 双构建可复现性探针。
+# Docker 双构建可复现性。
 #
-# 这个 workflow 验证的是构建机制,不是生产镜像。`Dockerfile.server` 需要 141 MB
-# fingerprint-chromium 与 Xray 资产,CI 不下载它们,也不使用假资产。因此两个 job 构建
-# `deploy/docker/Dockerfile.repro-probe`——同一固定 frontend/base/snapshot、同一套
-# exporter 参数的探针镜像——并比对 OCI manifest digest。探针 digest 相等只证明这套固定
-# 参数能让两次干净构建收敛,不能据此宣称生产镜像已可复现;生产镜像的双构建仍由 release
-# 的 `docker-amd64` 在具备真实资产时执行。
+# 本 workflow 有两对独立的双构建:
 #
-# 两个 job 是两次独立的 runner 实例,各自 `docker buildx create` 一个 builder,不导入也
+#   1. `build`(探针):构建 `deploy/docker/Dockerfile.repro-probe`。它固定 Debian
+#      snapshot,不碰内核/Xray 资产,所以这一对隔离出"这套固定参数能否让两次干净构建
+#      收敛",与资产下载和 apt 归档漂移无关。
+#   2. `build-production`:构建真正的 `deploy/docker/Dockerfile.server`,带 141 MiB
+#      的 fingerprint-chromium 归档与 Xray ZIP--URL 与 `ci-reusable.yml` 的 headed
+#      kernel matrix 相同,digest 来自 `scripts/release/dockerfile.mjs assets`。这一对
+#      回答 ACC-010 关心的那个问题:要发布的镜像本身可复现吗。
+#      生产 Dockerfile 的 apt 步骤没有固定 Debian snapshot(见该文件),所以这一对的
+#      相等性只在同一次运行的两份构建之间成立,不能外推为跨日期的可复现性。
+#
+# 每一对都是两次独立的 runner 实例,各自 `docker buildx create` 一个 builder,不导入也
 # 不导出构建缓存,并 checkout 同一个 source commit。这是 PRD-ACC-010 与 RELEASE.md §4
 # 要求的机制验证,不是发布门禁:本 workflow 不在 PR required 集合里。
 #
@@ -216,11 +221,275 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # 生产镜像的双构建。
+  #
+  # `Dockerfile.server` 需要 141 MiB 的 fingerprint-chromium 归档与 Xray ZIP。这两个
+  # 资产的 URL 与 `ci-reusable.yml` 的 headed kernel matrix 相同,digest 从
+  # `scripts/release/dockerfile.mjs assets` 读--资产只有一处事实源,不在本文件重复写死
+  # 摘要。交叉编译与 `build.sh` 的 staging 都照搬 main 上跑通的那条路径。
+  build-production:
+    name: production-${{ matrix.builder }}
+    runs-on: ubuntu-latest
+    # 实测单腿约 6 分钟;超过 30 分钟说明构建卡住,不是慢。
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        builder: [a, b]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Pin the source commit and its commit time
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          expected='${{ github.event.pull_request.head.sha || github.sha }}'
+          [ "$sha" = "$expected" ] || { echo "checkout $sha != $expected" >&2; exit 1; }
+          epoch=$(git log -1 --format=%ct "$sha")
+          [[ "$epoch" =~ ^[0-9]+$ ]] || { echo "bad commit time: $epoch" >&2; exit 1; }
+          {
+            echo "source_sha=$sha"
+            echo "source_date_epoch=$epoch"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "source_sha: \`$sha\`"
+            echo "SOURCE_DATE_EPOCH: \`$epoch\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Set up a dedicated builder
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          version: ${{ env.BUILDX_VERSION }}
+          name: repro-prod-${{ matrix.builder }}
+          driver: docker-container
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
+          cache-binary: false
+          cleanup: true
+      - name: Install frontend dependencies
+        shell: bash
+        run: bun install --frozen-lockfile
+      - name: Cross-compile the server binary and build the UI
+        shell: bash
+        env:
+          ZIG_VERSION: "0.13.0"
+        run: |
+          set -euo pipefail
+          # `cargo build` links against the runner's newer glibc and the binary dies at
+          # container start; zigbuild targets the base image's glibc instead.
+          cargo install cargo-zigbuild --locked
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-linux-x86_64-${ZIG_VERSION}.tar.xz" \
+            -o "$RUNNER_TEMP/zig.tar.xz"
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          export PATH="$RUNNER_TEMP/zig:$PATH"
+          cargo zigbuild --release -p mien-server --target x86_64-unknown-linux-gnu
+          bun run build
+      - name: Fetch the pinned kernel and Xray assets
+        shell: bash
+        env:
+          MIEN_ASSET_CACHE: ${{ runner.temp }}/docker-assets
+        run: |
+          set -euo pipefail
+          mkdir -p "$MIEN_ASSET_CACHE"
+          fetch() {
+            local name=$1 url=$2 want=$3 got
+            if [ -f "$MIEN_ASSET_CACHE/$name" ] &&
+               [ "$(sha256sum "$MIEN_ASSET_CACHE/$name" | cut -d' ' -f1)" = "$want" ]; then
+              echo "asset=$name source=download url=$url"
+              return 0
+            fi
+            # No `timeout`: the Chromium archive is 141 MiB and a truncated download
+            # fails the digest check in a way that reads as drift.
+            curl -fsSL --http1.1 --retry 5 --retry-all-errors --retry-delay 2 \
+              -o "$MIEN_ASSET_CACHE/$name" "$url"
+            got=$(sha256sum "$MIEN_ASSET_CACHE/$name" | cut -d' ' -f1)
+            [ "$got" = "$want" ] || {
+              echo "asset=$name sha256_mismatch expected=$want got=$got" >&2
+              exit 1
+            }
+            echo "asset=$name source=download url=$url sha256=$want"
+          }
+          # Digests come from the contract, URLs from the pinned upstream releases.
+          while read -r name digest; do
+            case "$name" in
+              chromium.tar.xz)
+                url="https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/ungoogled-chromium-148.0.7778.215-1-x86_64_linux.tar.xz" ;;
+              xray.zip)
+                url="https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip" ;;
+              *)
+                echo "unexpected asset in the contract: $name" >&2
+                exit 1 ;;
+            esac
+            fetch "$name" "$url" "$digest"
+          done < <(node scripts/release/dockerfile.mjs assets)
+      - name: Stage the production build context
+        shell: bash
+        env:
+          MIEN_ASSET_CACHE: ${{ runner.temp }}/docker-assets
+        run: |
+          set -euo pipefail
+          # `--prepare-only` writes the whole context this Dockerfile COPYs--server
+          # binary, dist/, both verified archives, seccomp file--and prints the build
+          # command without running it, so the export below stays in this workflow.
+          deploy/docker/build.sh \
+            --prepare-only \
+            --context-dir "$RUNNER_TEMP/context" \
+            --server-binary target/x86_64-unknown-linux-gnu/release/mien-server \
+            --dist dist \
+            --assets-dir "$MIEN_ASSET_CACHE"
+      - name: Build the production image into an OCI archive
+        shell: bash
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.pin.outputs.source_date_epoch }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/repro-prod-${{ matrix.builder }}"
+          mkdir -p "$out"
+          # Parameters are the same fixed set the probe uses (docs/RELEASE.md §4).
+          # `Dockerfile.server` does not consume a SOURCE_DATE_EPOCH ARG; it is passed
+          # because the exporter's `rewrite-timestamp` reads it to normalise layer file
+          # timestamps, which is what makes two apt layers comparable at all.
+          docker buildx build \
+            --builder "repro-prod-${{ matrix.builder }}" \
+            --platform "$PLATFORM" \
+            --target server \
+            --no-cache \
+            --pull \
+            --provenance=false \
+            --sbom=false \
+            --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
+            --output "type=oci,dest=$out/image.tar,rewrite-timestamp=true,compression=$COMPRESSION" \
+            --metadata-file "$out/metadata.json" \
+            -f "$RUNNER_TEMP/context/Dockerfile.server" \
+            "$RUNNER_TEMP/context"
+      - name: Record the resulting OCI descriptor
+        shell: bash
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.pin.outputs.source_date_epoch }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/repro-prod-${{ matrix.builder }}"
+          python3 scripts/release/repro-record.py \
+            --metadata "$out/metadata.json" \
+            --archive "$out/image.tar" \
+            --source-sha '${{ steps.pin.outputs.source_sha }}' \
+            --source-date-epoch "$SOURCE_DATE_EPOCH" \
+            --platform "$PLATFORM" \
+            --frontend "$DOCKERFILE_FRONTEND" \
+            --buildkit-image "$BUILDKIT_IMAGE" \
+            --buildx-version "$BUILDX_VERSION" \
+            --compression "$COMPRESSION" \
+            --out "$out/record.json"
+          cat "$out/record.json"
+          {
+            echo "### production build ${{ matrix.builder }}"
+            echo '```json'
+            cat "$out/record.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Hash every entry in the exported layers
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/repro-prod-${{ matrix.builder }}"
+          work="$RUNNER_TEMP/layers-${{ matrix.builder }}"
+          rm -rf "$work"
+          mkdir -p "$work"
+          manifest="$out/layers.txt"
+          : > "$manifest"
+          # The layer blobs are named by the archive itself, so the manifest describes
+          # the bytes that produced the digest instead of a second guess at them.
+          manifest_hex=$(tar -xOf "$out/image.tar" index.json \
+            | jq -r '.manifests[0].digest' | cut -d: -f2)
+          while read -r index hex; do
+            dir="$work/layer-$index"
+            mkdir -p "$dir"
+            tar -xOf "$out/image.tar" "blobs/sha256/$hex" \
+              | tar -xzf - -C "$dir" --no-same-owner
+            {
+              echo "## layer $index sha256:$hex"
+              # Type, mode, size, mtime, path and symlink target for every entry, so a
+              # metadata-only difference is visible and not mistaken for a content one.
+              ( cd "$dir" && find . -mindepth 1 -printf '%y %m %s %T@ %p %l\n' | LC_ALL=C sort -k5 )
+              echo "## layer $index files"
+              # Overlay whiteouts extract as mode-0000 files, so the modes are recorded
+              # above and then relaxed to make the bytes readable. Whiteouts are entries,
+              # not content: their previous-layer path is captured in the metadata pass.
+              chmod -R u+rwX "$dir"
+              ( cd "$dir" && find . -type f ! -name '.wh.*' -print0 \
+                | LC_ALL=C sort -z | xargs -0 -r sha256sum )
+            } >> "$manifest"
+            rm -rf "$dir"
+          done < <(tar -xOf "$out/image.tar" "blobs/sha256/$manifest_hex" \
+            | jq -r '.layers[].digest' | cut -d: -f2 | nl -ba -w1 -s ' ')
+          wc -l "$manifest"
+      - name: Upload the production build record
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: prod-repro-build-${{ matrix.builder }}
+          path: |
+            ${{ runner.temp }}/repro-prod-${{ matrix.builder }}/record.json
+            ${{ runner.temp }}/repro-prod-${{ matrix.builder }}/layers.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  compare-production:
+    name: compare-production
+    needs: [build-production]
+    if: always() && needs.build-production.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: prod-repro-build-*
+          path: ${{ runner.temp }}/prod-records
+      - name: Compare the production OCI digests
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/release/repro-compare.mjs \
+            --a "$RUNNER_TEMP/prod-records/prod-repro-build-a/record.json" \
+            --b "$RUNNER_TEMP/prod-records/prod-repro-build-b/record.json" \
+            --report "$RUNNER_TEMP/prod-repro-report.json" \
+            --summary "$GITHUB_STEP_SUMMARY"
+      # A digest difference is only actionable once it names the entry that moved; the
+      # report names the layer, this names the file inside it.
+      - name: Name the first differing entries
+        if: failure()
+        shell: bash
+        run: |
+          set -u
+          a="$RUNNER_TEMP/prod-records/prod-repro-build-a/layers.txt"
+          b="$RUNNER_TEMP/prod-records/prod-repro-build-b/layers.txt"
+          if [ ! -f "$a" ] || [ ! -f "$b" ]; then
+            echo 'no layer manifests were uploaded; nothing to diff'
+            exit 0
+          fi
+          diff -u "$a" "$b" | head -100 || true
+      - name: Upload the production comparison report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: prod-repro-report
+          path: ${{ runner.temp }}/prod-repro-report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
   # 聚合结论,但不是 PR 必需 check;名字固定为 `Docker Reproducibility / result`,
   # 便于人工追踪 dispatch 结果。
   result:
     name: result
-    needs: [build, compare]
+    needs: [build, compare, build-production, compare-production]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -235,4 +504,4 @@ jobs:
             printf '%s\n' "$NEEDS_JSON" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
             exit 1
           }
-          echo 'Both independent builders produced the same OCI digest.'
+          echo 'Both pairs reproduced: the probe and the production image each matched across two independent builders.'
