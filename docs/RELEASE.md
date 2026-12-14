@@ -147,7 +147,8 @@ Xray-core 以共享出站方式运行，多档案复用同一引擎进程与出�
 ### 8.1 阻断发布
 
 - **打包与发布链路未实现**：`release.yml` 的 `publish` 按设计 fail closed，不构建、不生成 attestation、不提升 GHCR、不创建 tag；`gate-release` 只校验同一提交 `CI Main` 产出的 `release-gate-<sha>` 报告。所以在它落地前，任何版本都无法发布。
-- **真实包体签名未在 CI 验证**：`scripts/release/macos-adhoc.sh` 定义了逐可执行文件的 AdHoc 签名与 JIT entitlements 规则，但 CI 只跑 `scripts/release/selftest.sh` 的自检——那里用 stub 替换 `codesign`/`hdiutil`。真实 Tauri 包体的逐文件签名、`codesign --verify --deep --strict --options runtime` 与角色级 entitlements 断言还没有对着实际产物跑过。
+- **发布包体仍未产出**：`macos desktop` job 现在用真实 `codesign`/`hdiutil` 签由真实桌面二进制组装的 `Mien.app`（见 §8.2），但嵌套载荷是 fixture；内核、Xray 与 Chromium framework 的真实字节要等 `publish` 落地后才随包体一起签名。
+- **没有 arm64 macOS runner**：本账户上 arm64 label 解析成 `*-arm64-us-default` 且从不分配，因此签名在 x86_64 上执行，产物按实际架构命名为 `macos-x86_64`。发布所需的 `macos-arm64` DMG 需要该账户目前没有的 runner，这也决定了 `publish` 的 fail-closed 不会改变。
 - **生产镜像可复现性无证据**：`reproducibility.yml` 双构建的是 `Dockerfile.repro-probe`，不下载生产镜像所需的 fingerprint-chromium 与 Xray 资产。生产镜像的双构建必须由具备真实资产的 release 路径取得；证据与固定参数见 [`spikes/docker/evidence/reproducibility.log`](spikes/docker/evidence/reproducibility.log)。
 - **更新通道未配置**：`scripts/release/updater-signature.mjs` 只验证清单签名、拒绝未签名与降级包（`PKG-003` 的来源）。`src-tauri/tauri.conf.json` 里没有 updater 配置与公钥，真实的升级通道要随发布链路一起落地。
 - **正式法律评审与第三方许可闭合**：项目许可为 Apache-2.0，仓库根 `LICENSE`、`NOTICE`、`LICENSES/` 已生成，且由 `xtask licenses --check`（`xtask check` 的一部分，在 `contracts` job 运行）强制校验。仍未完成的是正式法律评审，以及 [`THIRD-PARTY.md`](THIRD-PARTY.md) §6.5 记录的容器镜像 digest、包级许可证证据、精确上游许可证文本与现有安全例外。
@@ -158,6 +159,7 @@ Xray-core 以共享出站方式运行，多档案复用同一引擎进程与出�
 - `.github/workflows/` 的 `ci-main`、`ci-pr`、`ci-reusable`、`release`、`security`、`reproducibility` 已入库；branch protection 要求 `required`；draft reservation 由 `release.yml` 的 `resolve-target`/`reserve` 承担。
 - M0 的 Xray、内核、Docker、代理矩阵、网络与运行时 spike 均已执行，证据在 `docs/spikes/` 下各自目录的 `evidence/`。
 - `NOTICE` 与 `LICENSES/` 已实际构建，并由 `xtask licenses --check` 与 `scripts/license-check.mjs` 守住。
+- `scripts/release/macos-adhoc.sh` 已对着真实工具跑，不再只靠 stub 自检：`build-bundle.sh` 用真实 release 二进制组装 `Mien.app` 并逐目标签名，`codesign --verify --deep --strict`、`Signature=adhoc`、`flags=...runtime` 与角色级 entitlement 断言都由真实 `codesign` 回答，PASS 行进入 `gate-evidence/` 供 `PKG-001` 使用。
 
 ## 9. 参考
 
