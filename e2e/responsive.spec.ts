@@ -21,6 +21,32 @@ async function overflow(page: Page) {
   }));
 }
 
+/**
+ * 页面本身不能滚动：滚动只能发生在内容区（`main`）。
+ *
+ * 内容里绝对定位的节点若逃出滚动容器（`main` 不是定位祖先时，它们的包含块
+ * 落到初始包含块），会以文档坐标定位在内容底部，把视口右侧撑出第二个滚动条。
+ * 之前的 live region 就是这样。
+ */
+async function pageScroll(page: Page) {
+  return page.evaluate(() => ({
+    scrollHeight: document.documentElement.scrollHeight,
+    clientHeight: document.documentElement.clientHeight,
+  }));
+}
+
+const SURFACES = ["/profiles", "/profiles/new", "/proxies", "/kernels", "/activity", "/settings"];
+
+for (const path of SURFACES) {
+  test(`${path} 只有内容区滚动`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await stubIpc(page);
+    await page.goto(path);
+    const box = await pageScroll(page);
+    expect(box.scrollHeight, `${path} 撑出了页面级滚动`).toBeLessThanOrEqual(box.clientHeight + 1);
+  });
+}
+
 for (const size of WIDTHS) {
   test(`${size.width}px 首屏不横向溢出且侧轨为 ${size.rail}`, async ({ page }) => {
     await page.setViewportSize({ width: size.width, height: size.height });
