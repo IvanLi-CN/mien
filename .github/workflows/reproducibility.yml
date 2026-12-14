@@ -393,11 +393,42 @@ jobs:
             cat "$out/record.json"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Hash every entry in the exported layers
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/repro-prod-${{ matrix.builder }}"
+          work="$RUNNER_TEMP/layers-${{ matrix.builder }}"
+          rm -rf "$work"
+          mkdir -p "$work"
+          manifest="$out/layers.txt"
+          : > "$manifest"
+          # The layer blobs are named by the archive itself, so the manifest describes
+          # the bytes that produced the digest instead of a second guess at them.
+          manifest_hex=$(tar -xOf "$out/image.tar" index.json \
+            | jq -r '.manifests[0].digest' | cut -d: -f2)
+          while read -r index hex; do
+            dir="$work/layer-$index"
+            mkdir -p "$dir"
+            tar -xOf "$out/image.tar" "blobs/sha256/$hex" \
+              | tar -xzf - -C "$dir" --no-same-owner
+            {
+              echo "## layer $index sha256:$hex"
+              # Type, mode, size, mtime, path and symlink target for every entry, so a
+              # metadata-only difference is visible and not mistaken for a content one.
+              ( cd "$dir" && find . -mindepth 1 -printf '%y %m %s %T@ %p %l\n' | LC_ALL=C sort -k5 )
+              echo "## layer $index files"
+              ( cd "$dir" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum )
+            } >> "$manifest"
+            rm -rf "$dir"
+          done < <(tar -xOf "$out/image.tar" "blobs/sha256/$manifest_hex" \
+            | jq -r '.layers[].digest' | cut -d: -f2 | nl -ba -w1 -s ' ')
+          wc -l "$manifest"
       - name: Upload the production build record
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: prod-repro-build-${{ matrix.builder }}
-          path: ${{ runner.temp }}/repro-prod-${{ matrix.builder }}/record.json
+          path: ${{ runner.temp }}/repro-prod-${{ matrix.builder }}
           if-no-files-found: error
           retention-days: 14
 
@@ -424,6 +455,20 @@ jobs:
             --b "$RUNNER_TEMP/prod-records/prod-repro-build-b/record.json" \
             --report "$RUNNER_TEMP/prod-repro-report.json" \
             --summary "$GITHUB_STEP_SUMMARY"
+      # A digest difference is only actionable once it names the entry that moved; the
+      # report names the layer, this names the file inside it.
+      - name: Name the first differing entries
+        if: failure()
+        shell: bash
+        run: |
+          set -u
+          a="$RUNNER_TEMP/prod-records/prod-repro-build-a/layers.txt"
+          b="$RUNNER_TEMP/prod-records/prod-repro-build-b/layers.txt"
+          if [ ! -f "$a" ] || [ ! -f "$b" ]; then
+            echo 'no layer manifests were uploaded; nothing to diff'
+            exit 0
+          fi
+          diff -u "$a" "$b" | head -100 || true
       - name: Upload the production comparison report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
