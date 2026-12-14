@@ -657,7 +657,8 @@
   ],
   "PRD-ACC-010": [
     "quarantine_attribute_present",
-    "清单覆盖每个可执行文件，未分类即阻断"
+    "清单覆盖每个可执行文件，未分类即阻断",
+    "production_image_digest_equal_across_two_independent_builders"
   ],
   "PERF-002": [
     "real_kernel_lifecycle_crash_and_hundred_cycles"
