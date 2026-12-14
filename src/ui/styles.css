@@ -11,9 +11,11 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
-/* 预留滚动条槽位：下拉打开时 Radix 把 body 设为 overflow:hidden，
-   没有槽位就会多出滚动条宽度，整页左移（rail 位置跳变）。 */
-:root { color-scheme: dark; scrollbar-gutter: stable; }
+/* 不要在文档上预留滚动条槽位：html/body/#root 都是视口高度，唯一滚动容器是
+   内容区 main，文档本身从不滚动。给 :root 加 scrollbar-gutter: stable 只会
+   在 main 的滚动条外侧再画出一条空槽，看起来就是第二个滚动条。
+   Select 打开时 Radix 锁的是 body，它本来就不滚动，宽度不会变，不需要槽位。 */
+:root { color-scheme: dark; }
 /* 固定到视口高度而不是 min-height：内容再长也不能把 #root 撑过视口，
    否则内部滚动区失效，rail 会被挤到底部之外。 */
 /* 全局 border-box：padding 与 border 计入尺寸。缺了它，`min-height: 100%`
