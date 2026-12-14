@@ -193,3 +193,36 @@ test("ID 只出现在文件别处不算声明", () => {
     errors.join("; "),
   );
 });
+
+test("工作流里的 PASS 行能用 YAML 注解声明需求", () => {
+  // workflow 是合法证据类型：`PRD-ACC-010` 的 Docker 一侧只能由两次干净构建的
+  // 比对给出，那一步跑在 YAML 里。漏掉 YAML 的 `#` 会让这条证据永远无法声明，
+  // 台账只能退回到只写 macOS 那一半。
+  const row = `${ledger}\n| PRD-FR-002 | done | \`.github/workflows/x.yml::verdict\` | — |\n`;
+  const source = [
+    "        run: |",
+    "          # PRD-FR-002",
+    "          echo 'PASS verdict' > gate-evidence/shell-repro.txt",
+  ].join("\n");
+  const { errors } = audit(prd, row, allExist, () => source);
+  assert.deepEqual(
+    errors.filter((error) => error.includes("does not declare")),
+    [],
+    errors.join("; "),
+  );
+});
+
+test("工作流里隔开一行的 ID 不算声明", () => {
+  const row = `${ledger}\n| PRD-FR-002 | done | \`.github/workflows/x.yml::verdict\` | — |\n`;
+  const source = [
+    "        run: |",
+    "          # PRD-FR-002",
+    "          set -euo pipefail",
+    "          echo 'PASS verdict' > gate-evidence/shell-repro.txt",
+  ].join("\n");
+  const { errors } = audit(prd, row, allExist, () => source);
+  assert.ok(
+    errors.some((error) => error.includes("does not declare PRD-FR-002")),
+    errors.join("; "),
+  );
+});

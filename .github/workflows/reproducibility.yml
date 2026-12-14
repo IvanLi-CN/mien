@@ -490,6 +490,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p gate-evidence
+          # PRD-ACC-010
           echo 'PASS production_image_digest_equal_across_two_independent_builders' \
             > gate-evidence/shell-repro.txt
       - name: Upload the production comparison report
