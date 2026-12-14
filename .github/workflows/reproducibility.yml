@@ -418,7 +418,12 @@ jobs:
               # metadata-only difference is visible and not mistaken for a content one.
               ( cd "$dir" && find . -mindepth 1 -printf '%y %m %s %T@ %p %l\n' | LC_ALL=C sort -k5 )
               echo "## layer $index files"
-              ( cd "$dir" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum )
+              # Overlay whiteouts extract as mode-0000 files, so the modes are recorded
+              # above and then relaxed to make the bytes readable. Whiteouts are entries,
+              # not content: their previous-layer path is captured in the metadata pass.
+              chmod -R u+rwX "$dir"
+              ( cd "$dir" && find . -type f ! -name '.wh.*' -print0 \
+                | LC_ALL=C sort -z | xargs -0 -r sha256sum )
             } >> "$manifest"
             rm -rf "$dir"
           done < <(tar -xOf "$out/image.tar" "blobs/sha256/$manifest_hex" \
