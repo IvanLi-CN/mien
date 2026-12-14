@@ -18,6 +18,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..", "..");
 const WORKFLOW = path.join(ROOT, ".github", "workflows", "release.yml");
 const CI_MAIN = path.join(ROOT, ".github", "workflows", "ci-main.yml");
+const REPRODUCIBILITY = path.join(ROOT, ".github", "workflows", "reproducibility.yml");
 
 const workflow = () => parse(readFileSync(WORKFLOW, "utf8"));
 
@@ -171,7 +172,11 @@ test("CI Main produces the release-gate artifact that release.yml downloads", ()
   const job = main.jobs["gate-evidence"];
   assert.ok(job, "ci-main.yml must have a gate-evidence job");
   const needs = Array.isArray(job.needs) ? job.needs : [job.needs];
-  assert.deepEqual([...needs].sort(), ["soak", "verify"], "evidence must follow every test job");
+  assert.deepEqual(
+    [...needs].sort(),
+    ["repro", "soak", "verify"],
+    "evidence must follow every test job",
+  );
 
   const scripts = (job.steps ?? []).map((step) => step.run ?? "").join("\n");
   assert.match(scripts, /evidence-from-tests\.mjs/);
@@ -190,4 +195,45 @@ test("CI Main produces the release-gate artifact that release.yml downloads", ()
   const upload = (job.steps ?? []).find((step) => step.uses?.startsWith("actions/upload-artifact"));
   assert.ok(upload, "the evidence job must upload the report");
   assert.match(upload.with.name, /^release-gate-\$\{\{ github\.sha \}\}$/);
+});
+
+// PRD-ACC-010 has a Docker half, and it is evidence only if the comparison runs on
+// the released commit and its verdict reaches the report that gate-release reads.
+// Release accepts only the report CI Main produced for the target SHA, so the
+// workflow has to be callable from there, and the verdict has to be a PASS line,
+// which is the shape evidence-from-tests.mjs already merges from shell sources.
+test("CI Main runs the production image comparison and records its verdict", () => {
+  const main = parse(readFileSync(CI_MAIN, "utf8"));
+  const repro = main.jobs.repro;
+  assert.ok(repro, "ci-main.yml must run the reproducibility workflow");
+  assert.equal(
+    repro.uses,
+    "./.github/workflows/reproducibility.yml",
+    "the repro job must call the workflow that compares two clean production builds",
+  );
+
+  const workflow = parse(readFileSync(REPRODUCIBILITY, "utf8"));
+  assert.ok(
+    Object.hasOwn(workflow.on ?? {}, "workflow_call"),
+    "the workflow must declare workflow_call, or CI Main cannot run it on a commit",
+  );
+
+  // A digest equality can only be claimed by the comparison, never by a build, so
+  // the line has to come from compare-production after repro-compare.mjs accepted it.
+  const compare = workflow.jobs["compare-production"];
+  assert.ok(compare, "reproducibility.yml must compare the two builds");
+  const runs = (compare.steps ?? []).map((step) => (step.run ?? "").trim()).join("\n");
+  assert.match(
+    runs,
+    /PASS production_image_digest_equal_across_two_independent_builders/,
+    "the comparison must write the PASS line the gate maps to PRD-ACC-010",
+  );
+
+  const upload = (compare.steps ?? []).find((step) =>
+    String(step.with?.name ?? "").startsWith("gate-evidence-"),
+  );
+  assert.ok(
+    upload,
+    "the verdict must be uploaded under the gate-evidence prefix that CI Main merges",
+  );
 });
