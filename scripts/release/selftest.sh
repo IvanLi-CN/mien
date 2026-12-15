@@ -122,8 +122,11 @@ if PATH="$stub_bin:$PATH" "$SIGNER" --app "$app" --manifest "$manifest" \
 fi
 echo 'PASS 多一个 entitlement 就拒绝签名'
 echo 'selftest: extra entitlement failed closed'
+# Mode 0700 on purpose: with `chmod +x` the file's mode follows this shell's umask,
+# so the negative case could only fail under some umasks. A payload its owner alone can
+# execute still ships, and catching it is the point of the guardrail.
 printf '#!/bin/sh\n' > "$app/Contents/Frameworks/Unclassified"
-chmod +x "$app/Contents/Frameworks/Unclassified"
+chmod 700 "$app/Contents/Frameworks/Unclassified"
 if PATH="$stub_bin:$PATH" "$SIGNER" --app "$app" --manifest "$manifest" \
   --entitlements "$entitlements" --output-dir "$root/out-unclassified" >/dev/null 2>&1; then
   echo 'selftest: unclassified executable was accepted' >&2
