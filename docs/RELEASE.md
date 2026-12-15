@@ -28,7 +28,7 @@
 
 ## 2. 发布触发与门禁
 
-发布由维护者在 `release.yml` 中手动输入一个 `release_target` 触发，不由 PR 合并、main push 或 tag push 自动发布。target 可以是 `patch`、`minor`、`major` 或 explicit `X.Y.Z`；workflow 按 [`RELEASE-POLICY.md`](RELEASE-POLICY.md) 解析 canonical version。tag 只在 Release 阶段创建或验证，release workflow 使用受保护的 `release` environment 并要求人工批准。
+发布由维护者在 `release.yml` 中手动输入一个 `release_target` 触发，不由 PR 合并、main push 或 tag push 自动发布。target 可以是 `patch`、`minor`、`major` 或 explicit `X.Y.Z`；workflow 按 [`RELEASE-POLICY.md`](RELEASE-POLICY.md) 解析 canonical version。tag 只在 Release 阶段创建或验证；release workflow 不绑定 environment，公开前由两道只认字节的门禁把关（当前 DMG 的人工测试记录与更新清单签名）。
 
 发布门禁：
 
@@ -96,8 +96,8 @@ resolve-target 读取 draft 并解析 source_sha，reserve 复核绑定后通过
 4. `macos-arm64` 与 `docker-amd64` 并行构建，分别上传 DMG、SBOM、校验和、宿主侧 seccomp 发布物与镜像 digest；`docker-amd64` 必须双构建且 digest 相等，第二次构建只做可复现性验证，不发布。
 5. `stage-release` 把产物、seccomp/AppArmor 发布物与 `LICENSE`/`NOTICE`/`LICENSES/` 写入 draft，校验 SHA-256/digest，写入 `release-identity.json`；本次构建 digest 与 identity 已记录 digest 不一致时拒绝。
 6. `attest` 为 DMG、内核与 Xray-core 二进制、容器 digest、SBOM、许可包、seccomp 文件和 AppArmor profile 生成 GitHub artifact attestation；没有降级或跳过分支。
-7. attest 后由 gate-release 汇总测试、打包、attestation 与当前 DMG 手动测试，执行 GATE-001 并生成绑定 source/reservation/digests 的 release-gate.json；阶段 7 promote-docker 重验报告后才提升 digest，已存在 vX.Y.Z 只允许相同 identity/digest 的幂等复用，不得覆盖其他内容；绑定 release environment。
-8. 阶段 8 release 再次验证完整 GATE-001、identity、promotion 与当前 DMG 的手动测试后才创建/验证 tag 并公开；单独重跑不跳过验证，绑定 release environment。
+7. attest 后由 gate-release 汇总测试、打包、attestation 与当前 DMG 手动测试，执行 GATE-001 并生成绑定 source/reservation/digests 的 release-gate.json；阶段 7 promote-docker 重验报告后才提升 digest，已存在 vX.Y.Z 只允许相同 identity/digest 的幂等复用，不得覆盖其他内容。
+8. 阶段 8 release 再次验证完整 GATE-001、identity、promotion、更新清单签名与当前 DMG 的手动测试后才创建/验证 tag 并公开；单独重跑不跳过验证。
 9. `verify-release` 下载公开资产，校验 checksums、SBOM、`LICENSE`/`NOTICE`/`LICENSES/`、seccomp/AppArmor 发布物、AdHoc 签名、entitlements、更新清单和 identity；失败时标记 release 无效。
 
 失败后用相同 `release_target` 和相同 `source_sha` 重跑，checkout reservation 的 `source_sha`，复用已绑定 canonical version、draft reservation 和已记录 digest；identity 已记录 digest 的产物不再构建，不重新分配版本，不创建 successor，不改写已有 tag。重新构建 macOS 产物会使手动测试证据作废，必须重做。需要修正构建时选择新的 `release_target`，产生新 version；release 资产不可变，回滚使用上一版本 release，不覆盖已发布文件。

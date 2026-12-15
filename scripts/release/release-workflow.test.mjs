@@ -129,6 +129,9 @@ test("write access belongs to the job that needs it, and to no other", () => {
     "promote-docker": { contents: "read", packages: "write" },
     attest: { contents: "read", "id-token": "write", attestations: "write" },
     release: { contents: "write" },
+    // CI.md §7: the verification job flags a bad release, so it needs the release
+    // and an issue; it is not a publication path (it sets prerelease, never draft).
+    "verify-release": { contents: "write", issues: "write" },
   };
   for (const [name, wanted] of Object.entries(expected)) {
     assert.deepEqual(document.jobs[name].permissions, wanted, `${name} permissions moved`);
@@ -194,6 +197,17 @@ test("stage-release recomputes every digest and attaches the artifacts", () => {
   assert.match(body, /sha256sum > SHA256SUMS/);
   assert.match(body, /check-identity/);
   assert.match(body, /uploads\.github\.com/);
+});
+
+// CI.md §7: a failed verification must neither leave a stable-looking release nor
+// fail silently, so the job flags the release and files an issue naming the run.
+test("verify-release invalidates the release instead of failing quietly", () => {
+  const body = (workflow().jobs["verify-release"].steps ?? [])
+    .map((step) => step.run ?? "")
+    .join("\n");
+  assert.match(body, /RELEASE_INVALID/);
+  assert.match(body, /prerelease=true/);
+  assert.match(body, /gh issue create/);
 });
 
 // GATE-001 evidence is produced by `CI Main` and consumed here. Depending on

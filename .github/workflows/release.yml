@@ -727,7 +727,10 @@ jobs:
     needs: [resolve-target, release]
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      # CI.md §7: a failed verification must not leave a valid-looking release.
+      # Writing it back means flagging the release and opening an issue, nothing else.
+      contents: write
+      issues: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -773,3 +776,22 @@ jobs:
           }
           console.log("published identity matches the published bytes");
           '
+      # Nothing is deleted and nothing is re-uploaded: the release stops looking
+      # stable, its body says why, and the maintainer gets an issue naming the run.
+      - name: Mark the release invalid
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.resolve-target.outputs.canonical_version }}
+        run: |
+          set -euo pipefail
+          release="repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION"
+          mkdir -p artifacts
+          gh api "$release" --jq .body > artifacts/body.md
+          printf '\nRELEASE_INVALID: v%s failed verification: %s/%s/actions/runs/%s\n' \
+            "$VERSION" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" \
+            >> artifacts/body.md
+          gh api -X PATCH "$release" -F prerelease=true -F body=@artifacts/body.md >/dev/null
+          gh issue create \
+            --title "Release v$VERSION failed verification" \
+            --body "verify-release rejected v$VERSION. The release is marked prerelease and must not be consumed. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

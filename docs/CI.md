@@ -9,7 +9,7 @@
 - macOS 使用 AdHoc 签名（`codesign --sign -`），不公证，不做 `stapler`。AdHoc 只提供包完整性信号，不证明发布者身份。
 - macOS 分发的信任链是 GitHub Release、SHA-256SUMS、GitHub artifact attestation 和 Tauri 更新签名，不是 Apple Gatekeeper。artifact attestation 是必选发布门禁，不存在按仓库计划跳过 attestation 的分支；已记录的 environment 决策也不能削弱这一要求。
 - 发布由维护者手动触发 `release.yml`，输入单个 `release_target`；tag 只在 Release 阶段创建或验证，不作为触发入口。
-- release workflow 使用受保护的 `release` environment，发布前需要人工批准；`promote-docker` 与 `release` 都绑定该 environment。
+- release workflow 不绑定受保护的 `release` environment：没有任何 job 设置 `environment:`，所以 GitHub 不提供发布前的强制人工批准。替代它的是两道只认字节的门禁——当前 DMG 的人工测试记录必须绑定本次发布的 DMG SHA-256，更新清单必须通过 `deploy/updater.pubkey` 验证，两者都由 `release` job 在公开前检查。
 - Docker 固定构建 `linux/amd64`；macOS 构建 Apple Silicon `aarch64-apple-darwin`。Docker 镜像必须在同一 source 上独立构建两次并比对 digest，digest 不一致即判定失败；该比对是 ACC-010 可复现构建的证据，不能用文档声明替代。
 - 项目自身许可证为 Apache-2.0；仓库根目录提供 `LICENSE`，`README` 链接该文件，发布资产包含同一文本。
 - macOS 应用、嵌套 Chromium 内核及 renderer/GPU/utility helper 的 hardened runtime 只授予 Chromium JIT 必需的 entitlements；其他 helper 逐个签名但不带 JIT，Xray/frameworks 不带 JIT。entitlements 文件是发布资产并写入 release identity。
@@ -132,7 +132,7 @@ macOS job 的顺序固定为：
 - 用户应先核对发布的 SHA-256 或 artifact attestation，再通过“系统设置 → 隐私与安全性 → 仍要打开”或用 `xattr -dr com.apple.quarantine /Applications/Mien.app` 手动放行。
 - AdHoc 签名不能证明发布者身份；GitHub Release 账户和制品证明才是分发信任边界。
 
-Tauri 自动更新使用独立的更新签名密钥，和 Apple 签名无关；客户端必须拒绝未签名或降级的更新包。更新密钥只存在于 release environment，不进入 PR 或普通 main job。
+Tauri 自动更新使用独立的更新签名密钥，和 Apple 签名无关；客户端必须拒绝未签名或降级的更新包。更新密钥只能作为仓库级 secrets 存在，不进入 PR 或普通 main job。在此之前 `macos-arm64` 产出的 `latest.json` 没有签名，`release` 会在 `updater-signature.mjs` 上失败关闭。
 
 ## 6. 缓存、制品与保留
 
@@ -162,22 +162,22 @@ PR workflow 默认 `permissions: contents: read`；release workflow 按 job 最�
 | `stage-release` | `contents: write`、`packages: read`（读取 GHCR digest）；绑定 `release` environment |
 | `attest` | `contents: read`、`packages: write`、`attestations: write`、`id-token: write` |
 | `gate-release` | `contents: read`、`actions: read`（按 source SHA 读取同一提交的 `CI Main` 报告）；不读取 draft、不写门禁报告到远端、不读取签名 secrets |
-| `release` | `contents: write`；绑定 `release` environment |
-| `promote-docker` | `contents: write`、`packages: write`、`id-token: write`；需要读取 draft release 中记录的已验证 digest 并写回 promotion 结果；绑定 `release` environment |
-| `verify-release` | `contents: write`、`issues: write`、`packages: read`（读取 GHCR digest） |
+| `release` | `contents: write` |
+| `promote-docker` | `contents: read`、`packages: write`；读取 staged 记录里已验证的 digest，把该 digest 提到版本 tag，并回读确认 |
+| `verify-release` | `contents: write`、`issues: write`；校验公开资产的 checksum 与 identity，失败时把 release 标为 `prerelease`、在正文追加 `RELEASE_INVALID` 并开维护者 issue |
 
-`release` environment 绑定到 `macos-arm64`、`stage-release`、`promote-docker` 与 `release` 四个 job，因此每个 job 首次进入时都会请求人工批准；这是预期行为，不是重复审批缺陷，单独 re-run 任一发布阶段也不能绕过批准。
+没有 environment 绑定，也就没有 GitHub 侧的审批：单独 re-run 任一发布阶段不会再请求批准。阻止误发布的不是审批，而是 `release` 自己的两道字节门禁（人工 DMG 测试记录与更新清单签名）以及 `gate-release` 的 GATE-001。
 
 `attest` 没有计划探测分支，也没有“仓库不支持时跳过”的路径：attestation 生成或验证失败时 workflow 停在 `attest`，不进入 `promote-docker`，也不公开 release。已记录的 environment 决策不能把它降级为可选。
 
 `verify-release` 失败时把 release 标记为 `prerelease` 并在正文追加 `RELEASE_INVALID`，同时创建维护者 issue；不得删除资产或静默成功。
 
-release environment 仅保存：
+仓库级 secrets 只允许这两个名字：
 
 - `TAURI_SIGNING_PRIVATE_KEY`
 - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
 
-不保存 `APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_ID`、`APPLE_TEAM_ID` 或 `APPLE_APP_SPECIFIC_PASSWORD`，因为本项目不执行 Developer ID 签名和公证。Docker 的 cosign keyless 使用 GitHub OIDC，不需要长期签名私钥。
+`.github/release-environment-secrets.json` 声明这两个名字，`check-secrets` 拒绝任何未声明的名字。不存 `APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_ID`、`APPLE_TEAM_ID` 或 `APPLE_APP_SPECIFIC_PASSWORD`，因为本项目不执行 Developer ID 签名和公证。Docker 的 cosign keyless 使用 GitHub OIDC，不需要长期签名私钥。
 
 fork PR 不获得任何 release secret；不使用 `pull_request_target` 执行不可信 PR 内容。PR 标题、分支名和 issue 文本不得直接插入 shell 命令，必须经环境变量或参数数组传递。
 
@@ -193,9 +193,9 @@ fork PR 不获得任何 release secret；不使用 `pull_request_target` 执行�
 
 `ci-pr.yml` 的 workflow name 固定为 `CI PR`，聚合 job 名固定为 `required`；因此 check 名为 `CI PR / required`。`ci-main.yml` 的 workflow name 固定为 `CI Main`，主验证 job 名为 `verify`。`CI PR / required` 是一个聚合 job，只有所有适用上游 job 成功才成功。workflow 或 job 名称在 YAML 落地后必须与 GitHub 分支保护中的 check 名逐字核对；在未核对前，文档只记录设计，不宣称已经 enforce。
 
-`CI Main / verify` 用于 mainline 健康检查，不替代 PR required check。release workflow 不是 PR 门禁，但它的 `resolve-target` 与 `test` 必须在发布物构建前成功。
+`CI Main / verify` 用于 mainline 健康检查，不替代 PR required check。release workflow 不是 PR 门禁，但它的 `resolve-target` 与 `gate-release`（只读地取回该提交的 `CI Main` 报告）必须在公开前成功。
 
-tag 保护使用两套目标为 v* 的 ruleset：创建规则只启用 Restrict creations，bypass 仅含受保护 release environment 签发的 release App；不可变规则只启用 Restrict updates 与 Restrict deletions，bypass 列表为空（包括 App、管理员与 GITHUB_TOKEN）。bypass 是 ruleset 级别，不能在同一套规则里声称只绕过 creations；release job 只能新建 tag 或验证已有 peeled commit，不能改写/删除。
+tag 保护使用两套目标为 v* 的 ruleset：创建规则只启用 Restrict creations，bypass 只放一个专用发布 App（不依赖 environment）；不可变规则只启用 Restrict updates 与 Restrict deletions，bypass 列表为空（包括 App、管理员与 GITHUB_TOKEN）。bypass 是 ruleset 级别，不能在同一套规则里声称只绕过 creations；release job 只能新建 tag 或验证已有 peeled commit，不能改写/删除。
 
 GATE-001 的测试证据由 `CI Main` 产出，而不是由发布时现造：`lint`、`rust`、`web`、`contracts`、`integration`、`e2e-smoke`、`kernel-tests`、`proxy-e2e`、`macos-desktop` 与 `soak` 各自把 runner 的真实输出上传成 `gate-evidence-<job>`（libtest 文本、`node --test` TAP、vitest 与 Playwright JSON、`PASS <name>` 行），`ci-main.yml` 的 `gate-evidence` job 取回并合并这些来源，用 `--map docs/release/id-map.json` 调用 `scripts/release/evidence-from-tests.mjs`，把报告上传为 `release-gate-<sha>`。某个来源没跑或没有对应断言时，条目如实记录为 `missing`/`fail`，PRD-ACC 也不例外；两种状态都阻断发布。非空文本证据若没有可识别的结果行，或 JSON 报告无法解析，`gate-evidence` 会直接失败。
 
