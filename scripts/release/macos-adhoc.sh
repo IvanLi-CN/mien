@@ -155,7 +155,11 @@ cleanup() { rm -f "$actual_list" "$TMP_DETAILS" "$TMP_ENTITLEMENTS"; }
 TMP_DETAILS=$(mktemp "${TMPDIR:-/tmp}/mien-adhoc-details.XXXXXX")
 TMP_ENTITLEMENTS=$(mktemp "${TMPDIR:-/tmp}/mien-adhoc-entitlements.XXXXXX")
 trap cleanup EXIT
-find "$APP" -type f -perm -111 -print | while IFS= read -r actual; do
+# `-perm -111` required all three execute bits, so a payload the owner alone can
+# execute (mode 0700 - what a tight builder umask produces) was invisible here and
+# got signed without a manifest row. The guardrail counts anything executable;
+# `-u+x` is the portable spelling (`/111` is rejected by BSD find).
+find "$APP" -type f -perm -u+x -print | while IFS= read -r actual; do
   case "$actual" in
     "$APP"/*) printf '%s\n' "${actual#"$APP"/}" >> "$actual_list" ;;
     *) fail "executable escaped app bundle: $actual" ;;
