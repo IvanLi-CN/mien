@@ -214,15 +214,21 @@ test("macos-arm64 signs the updater archive it ships", () => {
   );
 });
 
-// The DMG name asserts aarch64 and the policy accepts only that name, while
-// build-bundle.sh derives its own suffix from `uname -m` and the release passes
-// the name explicitly. Without the assertion an x86_64 runner would publish
-// x86_64 bytes under an arm64 name.
-test("macos-arm64 refuses to build on another architecture", () => {
+// The DMG name asserts aarch64 and the policy accepts only that name. The runner is
+// Intel because this account has no hosted arm64 macOS machine, so the binary is
+// cross-compiled and the claim has to be checked on the bytes — asserting on
+// `uname -m` would either pass on an arm64 runner that never arrives or reject the
+// Intel runner that builds the right artefact.
+test("macos-arm64 cross-builds aarch64 and checks the claim on the binary", () => {
   const body = (workflow().jobs["macos-arm64"].steps ?? [])
     .map((step) => step.run ?? "")
     .join("\n");
-  assert.match(body, /\[ "\$\(uname -m\)" = arm64 \]/);
+  assert.match(body, /rustup target add aarch64-apple-darwin/);
+  assert.match(body, /desktop-build --target aarch64-apple-darwin/);
+  assert.match(body, /src-tauri\/target\/aarch64-apple-darwin\/release\/mien-desktop/);
+  assert.match(body, /descr=\$\(file "\$binary"\)/);
+  assert.match(body, /\*arm64\*\)/);
+  assert.ok(!body.includes("uname -m"), "the host architecture is not the claim");
 });
 
 // PKG-003 read from the consumer's side. `release` checks the staged copy, but what

@@ -210,7 +210,11 @@ jobs:
   macos-arm64:
     name: macos arm64 (DMG, AdHoc)
     needs: [resolve-target, reserve]
-    runs-on: macos-15
+    # Hosted arm64 macOS runners are not available to this account (`macos-15`
+    # never acquires a machine, the same reason CI's desktop job uses
+    # `macos-15-intel`). The release still has to be aarch64, so the bundle is
+    # cross-compiled and the architecture is asserted on the bytes below.
+    runs-on: macos-15-intel
     timeout-minutes: 45
     permissions:
       contents: read
@@ -224,18 +228,33 @@ jobs:
       - name: Install JS dependencies
         run: bun install --frozen-lockfile
       - name: Build the desktop binary
-        run: cargo run -q -p xtask -- desktop-build
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo run -q -p xtask -- desktop-build --target aarch64-apple-darwin
       - name: Assemble and AdHoc-sign the bundle
         env:
           VERSION: ${{ needs.resolve-target.outputs.canonical_version }}
         run: |
           set -o pipefail
           # The asset name asserts aarch64 and `release-policy.mjs` requires exactly
-          # that name, so the runner has to be the architecture the name claims. A
-          # wrong runner would otherwise publish x86_64 bytes under an arm64 name.
-          [ "$(uname -m)" = arm64 ] || { echo "this runner is $(uname -m), not arm64" >&2; exit 1; }
+          # that name. This runner is Intel, so the claim is checked on the binary
+          # rather than on the host: a misconfigured build would otherwise publish
+          # x86_64 bytes under an arm64 name.
+          binary=src-tauri/target/aarch64-apple-darwin/release/mien-desktop
+          [ -f "$binary" ] || { echo "no aarch64 desktop binary at $binary" >&2; exit 1; }
+          # No `file | grep -q`: grep exits on first match and the producer takes a
+          # SIGPIPE, which pipefail turns into a failure of a passing check.
+          descr=$(file "$binary")
+          case "$descr" in
+            *arm64*) ;;
+            *)
+              printf '%s\n' "$descr" >&2
+              echo "the desktop binary is not arm64" >&2
+              exit 1
+              ;;
+          esac
           bash scripts/release/build-bundle.sh \
-            --binary src-tauri/target/release/mien-desktop \
+            --binary "$binary" \
             --out "$RUNNER_TEMP/bundle" \
             --version "$VERSION" \
             --nested none \
