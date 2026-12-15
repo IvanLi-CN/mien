@@ -37,6 +37,17 @@ use super::{
 
 const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// 等内核打开 CDP 的预算。
+///
+/// 判据是 `PERF-002`（档案启动 p95 ≤45 秒，共享 runner 实测冷启动 22-27 秒）。内部预算
+/// 比判据更严就会把合法的慢启动报成 `RUNTIME_CDP_TIMEOUT`：10 秒的旧值在共享 runner 上
+/// 首次冷启动时真的没等到 DevToolsActivePort，内核还活着，启动被记成超时。
+///
+/// 取 45 秒与判据同值：CDP 等满 45 秒时启动早已越过 p95 预算，不必更严。内核退出仍由
+/// `wait_for_cdp_while` 的存活检查即时判定，所以死掉的内核依然立刻失败，不会白等满这段
+/// 预算。
+const CDP_READY_TIMEOUT: Duration = Duration::from_secs(45);
+
 /// Chromium flags every launch carries so host dialogs stay out of the way.
 ///
 /// `--use-mock-keychain` is the only switch that actually stops the macOS
@@ -974,7 +985,7 @@ impl RuntimeRecord {
             // 把崩溃报成「超时」，并让调用方白等整段预算。
             match probe::wait_for_cdp_while(
                 &options.data_dir.join("chrome"),
-                Duration::from_secs(10),
+                CDP_READY_TIMEOUT,
                 || !self.kernel_exited(),
             )
             .await
