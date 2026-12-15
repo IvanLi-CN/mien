@@ -46,7 +46,15 @@ enum Command {
     ///
     /// `bundle` 让 tauri 嵌入 `frontendDist`；开发构建（`cargo run`）不带它，
     /// 因此仍从 `devUrl` 加载并支持热更新。
-    DesktopBuild,
+    DesktopBuild {
+        /// 交叉编译目标三元组；省略即主机架构。
+        ///
+        /// 发布机是 Intel——本账户的 macOS arm64 托管 runner 容量受限，三次尝试
+        /// 里两次拿不到机器——而发布物必须是 aarch64，因此发布路径显式传入
+        /// `aarch64-apple-darwin`。
+        #[arg(long)]
+        target: Option<String>,
+    },
     /// 对临时库执行全部迁移。
     Migrate {
         /// 目标库；省略则新建临时库并在结束后删除。
@@ -91,7 +99,7 @@ fn main() -> anyhow::Result<()> {
         .map(Ok)
         .unwrap_or_else(repo_root)?;
     match Cli::parse().command {
-        Command::DesktopBuild => check::desktop_build(&root),
+        Command::DesktopBuild { target } => check::desktop_build(&root, target.as_deref()),
         Command::DesktopColdStart { samples } => perf::run(&root, samples),
         Command::Check { skip_host } => check::run(&root, skip_host),
         Command::Migrate { database } => migrate::run(&root, database.as_deref()),

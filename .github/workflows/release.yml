@@ -50,7 +50,12 @@ jobs:
     name: resolve-target
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      # Draft releases are visible only to tokens with push access, and the
+      # recovery rule reads them: with a read token the listing came back as `[]`,
+      # the resolver called a live reservation a new identity and created a second
+      # draft for the same version (two `mien-reservation-0.1.0-*` on 2026-12-15).
+      # Every step in this job only reads; the scope is what reading drafts costs.
+      contents: write
       checks: read
       pull-requests: read
       actions: read
@@ -123,7 +128,12 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release-resolution-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-resolution-${{ github.run_id }}
+          # One name per artifact across attempts, replaced in place: a rerun has to
+          # read what the previous attempt uploaded, which is what the recovery path
+          # in `docs/RELEASE.md` assumes. `-${{ github.run_attempt }}` in the name
+          # made a partial rerun fail on a missing artifact instead.
+          overwrite: true
           path: artifacts/
           if-no-files-found: ignore
 
@@ -147,7 +157,7 @@ jobs:
       - name: Download resolution
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release-resolution-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-resolution-${{ github.run_id }}
           path: artifacts
       - name: Validate the reservation binding
         env:
@@ -198,7 +208,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release-reserved-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-reserved-${{ github.run_id }}
+          overwrite: true
           path: artifacts/
           if-no-files-found: ignore
 
@@ -210,7 +221,12 @@ jobs:
   macos-arm64:
     name: macos arm64 (DMG, AdHoc)
     needs: [resolve-target, reserve]
-    runs-on: macos-15
+    # Hosted arm64 macOS runners are capacity-constrained for this account: two of
+    # three 0.1.0 attempts were cancelled after ~15 minutes with "The job was not
+    # acquired by Runner of type hosted". Publishing cannot wait on that lottery,
+    # so the bundle is cross-compiled on the Intel runner CI already uses and the
+    # architecture is asserted on the bytes below.
+    runs-on: macos-15-intel
     timeout-minutes: 45
     permissions:
       contents: read
@@ -224,18 +240,33 @@ jobs:
       - name: Install JS dependencies
         run: bun install --frozen-lockfile
       - name: Build the desktop binary
-        run: cargo run -q -p xtask -- desktop-build
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo run -q -p xtask -- desktop-build --target aarch64-apple-darwin
       - name: Assemble and AdHoc-sign the bundle
         env:
           VERSION: ${{ needs.resolve-target.outputs.canonical_version }}
         run: |
           set -o pipefail
           # The asset name asserts aarch64 and `release-policy.mjs` requires exactly
-          # that name, so the runner has to be the architecture the name claims. A
-          # wrong runner would otherwise publish x86_64 bytes under an arm64 name.
-          [ "$(uname -m)" = arm64 ] || { echo "this runner is $(uname -m), not arm64" >&2; exit 1; }
+          # that name. This runner is Intel, so the claim is checked on the binary
+          # rather than on the host: a misconfigured build would otherwise publish
+          # x86_64 bytes under an arm64 name.
+          binary=src-tauri/target/aarch64-apple-darwin/release/mien-desktop
+          [ -f "$binary" ] || { echo "no aarch64 desktop binary at $binary" >&2; exit 1; }
+          # No `file | grep -q`: grep exits on first match and the producer takes a
+          # SIGPIPE, which pipefail turns into a failure of a passing check.
+          descr=$(file "$binary")
+          case "$descr" in
+            *arm64*) ;;
+            *)
+              printf '%s\n' "$descr" >&2
+              echo "the desktop binary is not arm64" >&2
+              exit 1
+              ;;
+          esac
           bash scripts/release/build-bundle.sh \
-            --binary src-tauri/target/release/mien-desktop \
+            --binary "$binary" \
             --out "$RUNNER_TEMP/bundle" \
             --version "$VERSION" \
             --nested none \
@@ -355,7 +386,8 @@ jobs:
       - name: Upload the macOS artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-macos-${{ github.run_id }}
+          overwrite: true
           path: |
             ${{ runner.temp }}/assets/
             ${{ runner.temp }}/signing.txt
@@ -440,7 +472,8 @@ jobs:
       - name: Upload the digest record
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release-docker-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-docker-${{ github.run_id }}
+          overwrite: true
           path: ${{ runner.temp }}/assets/docker-record.json
           if-no-files-found: error
 
@@ -462,17 +495,17 @@ jobs:
       - name: Download the resolution
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release-reserved-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-reserved-${{ github.run_id }}
           path: artifacts
       - name: Download the macOS artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-macos-${{ github.run_id }}
           path: macos
       - name: Download the container digest
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release-docker-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-docker-${{ github.run_id }}
           path: docker
       - name: Bind the artifacts to the identity
         env:
@@ -530,7 +563,8 @@ jobs:
       - name: Upload the staged assets
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-assets-${{ github.run_id }}
+          overwrite: true
           path: |
             assets/
             artifacts/manifest.json
@@ -561,7 +595,7 @@ jobs:
       - name: Download the staged assets
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-assets-${{ github.run_id }}
           path: staged
       - name: Read the container digest
         id: digest
@@ -604,7 +638,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release-attestation-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-attestation-${{ github.run_id }}
+          overwrite: true
           path: |
             staged/artifacts/attestation.json
             staged/artifacts/attestation-check.json
@@ -623,7 +658,7 @@ jobs:
       - name: Download the staged records
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-assets-${{ github.run_id }}
           path: staged
       - name: Promote the digest to the version tag
         env:
@@ -646,7 +681,8 @@ jobs:
       - name: Upload the promotion record
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release-promotion-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-promotion-${{ github.run_id }}
+          overwrite: true
           path: staged/artifacts/promotion.json
           if-no-files-found: error
 
@@ -673,7 +709,7 @@ jobs:
       - name: Download resolution
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release-resolution-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-resolution-${{ github.run_id }}
           path: artifacts
       - name: Locate the CI Main run for this commit
         id: main
@@ -711,7 +747,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: gate-release-report-${{ github.run_id }}-${{ github.run_attempt }}
+          name: gate-release-report-${{ github.run_id }}
+          overwrite: true
           path: gate-release-report.json
           if-no-files-found: ignore
 
@@ -732,7 +769,7 @@ jobs:
       - name: Download the staged assets
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-assets-${{ github.run_id }}
           path: staged
       - name: Updater manifest signature (PKG-003)
         run: |

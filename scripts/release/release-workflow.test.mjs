@@ -124,6 +124,17 @@ test("write access belongs to the job that needs it, and to no other", () => {
   const document = workflow();
   assert.equal(document.permissions.contents, "read");
   const expected = {
+    // Draft releases are visible only with push access, and the recovery rule is a
+    // read of them. Without it the listing is empty, so every dispatch invents a new
+    // identity and leaves another `mien-reservation-*` draft behind. The job still
+    // only reads; this is the scope that reading drafts costs.
+    "resolve-target": {
+      contents: "write",
+      checks: "read",
+      "pull-requests": "read",
+      actions: "read",
+      packages: "read",
+    },
     reserve: { contents: "write" },
     "stage-release": { contents: "write" },
     "docker-amd64": { contents: "read", packages: "write" },
@@ -214,15 +225,21 @@ test("macos-arm64 signs the updater archive it ships", () => {
   );
 });
 
-// The DMG name asserts aarch64 and the policy accepts only that name, while
-// build-bundle.sh derives its own suffix from `uname -m` and the release passes
-// the name explicitly. Without the assertion an x86_64 runner would publish
-// x86_64 bytes under an arm64 name.
-test("macos-arm64 refuses to build on another architecture", () => {
+// The DMG name asserts aarch64 and the policy accepts only that name. The runner is
+// Intel because arm64 hosted capacity here loses the job two times in three, so the
+// binary is cross-compiled and the claim has to be checked on the bytes — asserting
+// on `uname -m` would either wait for a machine that never arrives or reject the
+// Intel runner that builds the right artefact.
+test("macos-arm64 cross-builds aarch64 and checks the claim on the binary", () => {
   const body = (workflow().jobs["macos-arm64"].steps ?? [])
     .map((step) => step.run ?? "")
     .join("\n");
-  assert.match(body, /\[ "\$\(uname -m\)" = arm64 \]/);
+  assert.match(body, /rustup target add aarch64-apple-darwin/);
+  assert.match(body, /desktop-build --target aarch64-apple-darwin/);
+  assert.match(body, /src-tauri\/target\/aarch64-apple-darwin\/release\/mien-desktop/);
+  assert.match(body, /descr=\$\(file "\$binary"\)/);
+  assert.match(body, /\*arm64\*\)/);
+  assert.ok(!body.includes("uname -m"), "the host architecture is not the claim");
 });
 
 // PKG-003 read from the consumer's side. `release` checks the staged copy, but what
@@ -271,6 +288,44 @@ test("stage-release recomputes every digest and attaches the artifacts", () => {
   assert.match(body, /mv "\$RUNNER_TEMP\/sums" assets\/SHA256SUMS/);
   assert.match(body, /check-identity/);
   assert.match(body, /uploads\.github\.com/);
+});
+
+// Recovery re-runs single jobs. An artifact name that encodes the attempt makes the
+// dependent job ask for a name the earlier attempt never produced — that is how the
+// first 0.1.0 dispatch died at stage-release with "Artifact not found for name:
+// release-reserved-...-2". One name, replaced in place.
+test("release artifacts keep one name across attempts", () => {
+  const document = workflow();
+  let uploads = 0;
+  for (const [job, entry] of Object.entries(document.jobs)) {
+    for (const step of entry.steps ?? []) {
+      if (!String(step.uses ?? "").startsWith("actions/upload-artifact")) continue;
+      uploads += 1;
+      assert.equal(step.with?.overwrite, true, `${job} must overwrite its artifact`);
+      assert.ok(
+        !String(step.with?.name ?? "").includes("run_attempt"),
+        `${job} artifact name must not encode the attempt`,
+      );
+    }
+  }
+  assert.ok(uploads >= 8, "the release chain uploads every stage's record");
+});
+
+// A draft release is visible only to a token with push access, and recovery depends on
+// seeing one. With a read token the listing is `[]`, so the resolver called a live
+// reservation a new identity and created a second draft for the same version — the two
+// `mien-reservation-0.1.0-*` drafts from 2026-12-15. Reading is all these jobs do; the
+// write scope is what reading a draft costs.
+test("jobs that read the draft reservation hold a write-scoped token", () => {
+  const document = workflow();
+  const readers = [];
+  for (const [job, entry] of Object.entries(document.jobs)) {
+    const body = JSON.stringify(entry.steps ?? []);
+    if (!/releases\?per_page|releases\/\$RESERVATION_ID|RESERVATION_ID/.test(body)) continue;
+    readers.push(job);
+    assert.equal(entry.permissions?.contents, "write", `${job} must be able to see draft releases`);
+  }
+  assert.ok(readers.includes("resolve-target"), "the resolver lists the baseline releases");
 });
 
 // CI.md §7: a failed verification must neither leave a stable-looking release nor
