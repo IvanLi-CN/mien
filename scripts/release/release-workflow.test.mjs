@@ -201,6 +201,18 @@ test("macos-arm64 refuses to build on another architecture", () => {
   assert.match(body, /\[ "\$\(uname -m\)" = arm64 \]/);
 });
 
+// PKG-003 read from the consumer's side. `release` checks the staged copy, but what
+// users download is the published asset; if the two ever diverge, an update fails
+// verification days after release instead of here.
+test("verify-release checks the published updater manifest, not just the staged one", () => {
+  const body = (workflow().jobs["verify-release"].steps ?? [])
+    .map((step) => step.run ?? "")
+    .join("\n");
+  assert.match(body, /--manifest published\/latest\.json/);
+  assert.match(body, /--public-key deploy\/updater\.pubkey/);
+  assert.match(body, /--payload "\$payload"/);
+});
+
 // The Docker half is two different claims: the build produced a digest, and the
 // promotion moved that digest without rebuilding. Mixing them would let a rebuild
 // be published under a digest the reproducibility evidence never covered.

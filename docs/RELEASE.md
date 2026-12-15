@@ -98,7 +98,7 @@ resolve-target 读取 draft 并解析 source_sha，reserve 复核绑定后通过
 6. `attest` 为 DMG、内核与 Xray-core 二进制、容器 digest、SBOM、许可包、seccomp 文件和 AppArmor profile 生成 GitHub artifact attestation；没有降级或跳过分支。
 7. attest 后由 gate-release 汇总测试、打包、attestation 与当前 DMG 手动测试，执行 GATE-001 并生成绑定 source/reservation/digests 的 release-gate.json；阶段 7 promote-docker 重验报告后才提升 digest，已存在 vX.Y.Z 只允许相同 identity/digest 的幂等复用，不得覆盖其他内容。
 8. 阶段 8 release 再次验证完整 GATE-001、identity、promotion、更新清单签名与当前 DMG 的手动测试后才创建/验证 tag 并公开；单独重跑不跳过验证。
-9. `verify-release` 下载公开资产，校验 checksums、SBOM、`LICENSE`/`NOTICE`/`LICENSES/`、seccomp/AppArmor 发布物、AdHoc 签名、entitlements、更新清单和 identity；失败时标记 release 无效。
+9. `verify-release` 下载公开资产，用 `SHA256SUMS` 对每个已发布文件重算摘要、用 `deploy/updater.pubkey` 校验 `latest.json` 对已发布 `.app.tar.gz` 的签名、并核对 `release-identity.json` 与这些字节；失败时把 release 标为 `prerelease`、正文追加 `RELEASE_INVALID` 并开维护者 issue。AdHoc 签名与角色级 entitlements 在 `macos-arm64` 由真实 `codesign` 校验，Linux runner 不重跑。
 
 失败后用相同 `release_target` 和相同 `source_sha` 重跑，checkout reservation 的 `source_sha`，复用已绑定 canonical version、draft reservation 和已记录 digest；identity 已记录 digest 的产物不再构建，不重新分配版本，不创建 successor，不改写已有 tag。重新构建 macOS 产物会使手动测试证据作废，必须重做。需要修正构建时选择新的 `release_target`，产生新 version；release 资产不可变，回滚使用上一版本 release，不覆盖已发布文件。
 

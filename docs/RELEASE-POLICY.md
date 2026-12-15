@@ -109,7 +109,7 @@ identity 写入 draft release 正文和 `release-identity.json`；相同 tuple �
 6. `attest`：为 DMG、内核与 Xray-core 二进制、容器 digest、SBOM、许可包与 seccomp 发布物生成并验证 artifact attestation；缺失或失败即停止，不存在跳过分支。
 7. gate-release 汇总产物/人工测试/attestation 并执行 GATE-001；promote-docker 重验绑定 source/digests 的通过报告及 GHCR tag identity 后才提升。metadata-only reserve 可先于测试，不能冒充门禁通过。
 8. `release`：在 Docker 提升成功后校验当前 DMG 的手动测试通过记录与更新清单签名（`deploy/updater.pubkey`），再创建或验证 tag，公开 GitHub Release。
-9. `verify-release`：下载公开资产，校验 checksum、AdHoc 签名、更新清单和 identity；失败标记 release 无效。
+9. `verify-release`：下载公开资产，按 `SHA256SUMS` 重算摘要、校验 `latest.json` 对已发布 `.app.tar.gz` 的签名、核对 identity；失败标记 release 无效并开 issue。AdHoc 签名与 entitlements 属于 `macos-arm64` 的构建时校验。
 
 Deploy 不在本仓库自动执行。任何部署目标都必须消费 `release-identity.json` 中已验证的 artifact digest，并保持 Release 的 canonical version、source SHA 和 digest 不变。
 

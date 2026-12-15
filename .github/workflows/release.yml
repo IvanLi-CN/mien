@@ -792,6 +792,20 @@ jobs:
           set -euo pipefail
           cd published
           sha256sum -c SHA256SUMS
+      # PKG-003 from the consumer's side: the archive users would download must be
+      # the bytes `latest.json` signs, or an update would fail verification long
+      # after release day. `release` checked the staged copy; this checks what was
+      # actually published.
+      - name: The published updater manifest verifies against the committed key
+        run: |
+          set -euo pipefail
+          payload="$(ls published/*.app.tar.gz | head -1)"
+          [ -n "$payload" ] || { echo "the published release has no updater archive" >&2; exit 1; }
+          node scripts/release/updater-signature.mjs \
+            --manifest published/latest.json \
+            --public-key deploy/updater.pubkey \
+            --payload "$payload" \
+            --platform darwin-aarch64
       - name: The published identity names these bytes
         run: |
           set -euo pipefail
