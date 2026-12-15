@@ -49,8 +49,9 @@ enum Command {
     DesktopBuild {
         /// 交叉编译目标三元组；省略即主机架构。
         ///
-        /// 发布机是 Intel——本账户没有 macOS arm64 托管 runner——而发布物必须
-        /// 是 aarch64，因此发布路径显式传入 `aarch64-apple-darwin`。
+        /// 发布机是 Intel——本账户的 macOS arm64 托管 runner 容量受限，三次尝试
+        /// 里两次拿不到机器——而发布物必须是 aarch64，因此发布路径显式传入
+        /// `aarch64-apple-darwin`。
         #[arg(long)]
         target: Option<String>,
     },
