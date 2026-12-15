@@ -139,7 +139,7 @@
 - 能力清单与指纹探针必须先于 UI 指纹编辑器冻结，否则 UI 会暴露无效字段。
 - 协议引擎的远程 DNS、失败关闭与协议矩阵必须在发布前通过受控节点和 canary 测试，不能仅靠代码审查。
 - Xray-core 的 MPL-2.0 合规、单实例 API 安全、连接复用和共享故障域必须在 M0 给出结论，否则 M2 的协议矩阵无法进入发布路径。
-- AdHoc 不依赖 Apple 证书；仍需在 M3 前准备 Tauri 更新签名密钥、release environment、draft reservation 策略、tag 保护和一次性手动放行说明。
+- AdHoc 不依赖 Apple 证书；仍需在 M3 前准备 Tauri 更新签名密钥、draft reservation 策略、tag 保护和一次性手动放行说明。
 - 内核 148 的安全问题跟踪是持续工作；若上游修复或新版本达到准入标准，按 ADR-0002 走迁移。
 
 ## 5. 完成定义

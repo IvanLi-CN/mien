@@ -56,6 +56,10 @@ test("every policy rule is invoked by the workflow", () => {
     "release-policy.mjs check-manifest",
     "release-policy.mjs check-attestation",
     "release-policy.mjs check-secrets",
+    "release-policy.mjs reserve-plan",
+    "release-policy.mjs write-identity",
+    "release-policy.mjs check-identity",
+    "release-policy.mjs check-manual-test",
     "test:release-policy",
     "test:release-policy-plumbing",
     "rehearsal.mjs",
@@ -71,10 +75,27 @@ test("the resolution is pinned and reused, not recomputed from a moving main", (
     step.uses?.startsWith("actions/checkout"),
   );
   assert.equal(reserveCheckout.with.ref.includes("needs.resolve-target.outputs.source_sha"), true);
-  const stageCheckout = document.jobs["stage-policy"].steps.find((step) =>
-    step.uses?.startsWith("actions/checkout"),
-  );
-  assert.equal(stageCheckout.with.ref.includes("needs.resolve-target.outputs.source_sha"), true);
+  // Every job that touches a source file checks out the bound commit. A job on a
+  // moving ref could build bytes the resolution never named.
+  for (const name of [
+    "reserve",
+    "macos-arm64",
+    "docker-amd64",
+    "stage-release",
+    "attest",
+    "gate-release",
+    "release",
+    "verify-release",
+  ]) {
+    const checkout = document.jobs[name].steps.find((step) =>
+      step.uses?.startsWith("actions/checkout"),
+    );
+    assert.ok(checkout, `${name} must check out the bound commit`);
+    assert.ok(
+      String(checkout.with?.ref ?? "").includes("needs.resolve-target.outputs.source_sha"),
+      `${name} must check out the dispatched source SHA`,
+    );
+  }
 });
 
 test("the release environment holds no signing credential beyond reading a declared list", () => {
@@ -96,43 +117,171 @@ test("the release environment holds no signing credential beyond reading a decla
   }
 });
 
-test("no job claims write permission", () => {
+// Writing is the point of a release pipeline, so the rule is not "nobody writes"
+// but "each job writes exactly what it is responsible for". A job that quietly
+// gained `contents: write` could rewrite a release it did not build.
+test("write access belongs to the job that needs it, and to no other", () => {
   const document = workflow();
   assert.equal(document.permissions.contents, "read");
+  const expected = {
+    reserve: { contents: "write" },
+    "stage-release": { contents: "write" },
+    "docker-amd64": { contents: "read", packages: "write" },
+    "promote-docker": { contents: "read", packages: "write" },
+    // push-to-registry writes the image attestation to GHCR.
+    attest: {
+      contents: "read",
+      "id-token": "write",
+      attestations: "write",
+      packages: "write",
+    },
+    release: { contents: "write" },
+    // CI.md §7: the verification job flags a bad release, so it needs the release
+    // and an issue; it is not a publication path (it sets prerelease, never draft).
+    "verify-release": { contents: "write", issues: "write" },
+  };
+  for (const [name, wanted] of Object.entries(expected)) {
+    assert.deepEqual(document.jobs[name].permissions, wanted, `${name} permissions moved`);
+  }
   for (const [name, job] of Object.entries(document.jobs)) {
+    if (Object.hasOwn(expected, name)) continue;
     for (const [scope, level] of Object.entries(job.permissions ?? {})) {
-      assert.equal(level, "read", `${name} requests ${scope}: ${level}`);
+      assert.equal(level, "read", `${name} must not request ${scope}: ${level}`);
     }
   }
 });
 
-test("the workflow does not build, tag, push or publish anything", () => {
-  const scripts = allRunScripts(workflow());
-  for (const forbidden of [
-    "git tag",
-    "git push",
-    "gh release create",
-    "gh release edit",
-    "docker push",
-    "cargo build",
-    "tauri build",
-    "bunx tauri",
-    "cosign",
-    "gh attestation",
-    "notarytool",
-    "stapler",
-  ]) {
-    assert.ok(!scripts.includes(forbidden), `the workflow runs \`${forbidden}\``);
+// Pinning the map is not enough: the requirement follows from the step. A job that
+// writes attestations to a registry needs packages: write, and the failure shows
+// up only when a real release reaches that step.
+test("every job that pushes attestations to the registry can write packages", () => {
+  const pushing = [];
+  for (const [name, job] of Object.entries(workflow().jobs)) {
+    if (!JSON.stringify(job.steps ?? []).includes("push-to-registry")) continue;
+    pushing.push(name);
+    assert.equal(
+      job.permissions?.packages,
+      "write",
+      `${name} pushes to the registry without packages: write`,
+    );
+  }
+  assert.deepEqual(pushing, ["attest"], "the registry push moved; re-check its permission");
+});
+
+// Publication happens once. If a second job could flip `draft` to false or create
+// a tag, the evidence gates in `release` would only cover one of the two paths.
+test("the only publishing step is `release`, and evidence gates it", () => {
+  const document = workflow();
+  const publishing = [];
+  for (const [name, job] of Object.entries(document.jobs)) {
+    const body = (job.steps ?? []).map((step) => step.run ?? "").join("\n");
+    if (/draft=false|gh release create|git tag /.test(body)) publishing.push(name);
+  }
+  assert.deepEqual(publishing, ["release"], "publication must happen in exactly one job");
+
+  const release = (document.jobs.release.steps ?? []).map((step) => step.run ?? "").join("\n");
+  assert.match(release, /check-manual-test/, "release must check the manual DMG record");
+  assert.match(release, /updater-signature\.mjs/, "release must verify the updater signature");
+  assert.match(release, /tag-source-mismatch/, "release must refuse a tag on another commit");
+
+  const needs = document.jobs.release.needs;
+  for (const need of ["gate-release", "attest", "promote-docker", "stage-release"]) {
+    assert.ok(needs.includes(need), `release must wait for ${need}`);
   }
 });
 
-test("the publish job exists only to fail closed", () => {
+// PKG-003: the signature has to cover the archive that ships. `build-bundle.sh`
+// cannot sign it — the archive does not exist until it runs — so the job that
+// builds it signs it, and `release` only re-checks the result. A pinned signer
+// keeps the meaning of a published signature stable between runs.
+test("macos-arm64 signs the updater archive it ships", () => {
+  const job = workflow().jobs["macos-arm64"];
+  const steps = job.steps ?? [];
+  const body = steps.map((step) => step.run ?? "").join("\n");
+  assert.match(body, /signer sign/, "the archive must be signed where it is built");
+  assert.match(body, /@tauri-apps\/cli@\d+\.\d+\.\d+/, "the signer version must be pinned");
+  assert.match(
+    body,
+    /platforms\["darwin-aarch64"\]\.signature/,
+    "the result must reach latest.json",
+  );
+  assert.match(body, /updater-signature\.mjs/, "the signature must be verified before shipping");
+  const signing = steps.find((step) => /signer sign/.test(step.run ?? ""));
+  assert.deepEqual(
+    Object.keys(signing.env ?? {}).sort(),
+    ["TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"],
+    "the key comes from the two Tauri environment variables, never the command line",
+  );
+});
+
+// The DMG name asserts aarch64 and the policy accepts only that name, while
+// build-bundle.sh derives its own suffix from `uname -m` and the release passes
+// the name explicitly. Without the assertion an x86_64 runner would publish
+// x86_64 bytes under an arm64 name.
+test("macos-arm64 refuses to build on another architecture", () => {
+  const body = (workflow().jobs["macos-arm64"].steps ?? [])
+    .map((step) => step.run ?? "")
+    .join("\n");
+  assert.match(body, /\[ "\$\(uname -m\)" = arm64 \]/);
+});
+
+// PKG-003 read from the consumer's side. `release` checks the staged copy, but what
+// users download is the published asset; if the two ever diverge, an update fails
+// verification days after release instead of here.
+test("verify-release checks the published updater manifest, not just the staged one", () => {
+  const body = (workflow().jobs["verify-release"].steps ?? [])
+    .map((step) => step.run ?? "")
+    .join("\n");
+  assert.match(body, /--manifest published\/latest\.json/);
+  assert.match(body, /--public-key deploy\/updater\.pubkey/);
+  assert.match(body, /--payload "\$payload"/);
+});
+
+// The Docker half is two different claims: the build produced a digest, and the
+// promotion moved that digest without rebuilding. Mixing them would let a rebuild
+// be published under a digest the reproducibility evidence never covered.
+test("the image is built once and promoted, never rebuilt", () => {
   const document = workflow();
-  const publish = document.jobs.publish;
-  assert.ok(publish, "the publish boundary must exist so it cannot be assumed to have run");
-  const body = publish.steps.map((step) => step.run ?? "").join("\n");
-  assert.match(body, /exit 1/, "publish must exit non-zero");
-  assert.match(body, /not implemented/i);
+  const promote = (document.jobs["promote-docker"].steps ?? [])
+    .map((step) => step.run ?? "")
+    .join("\n");
+  assert.match(promote, /imagetools create/, "promotion must copy the verified digest");
+  assert.ok(!promote.includes("buildx build"), "promotion must not rebuild");
+  assert.match(promote, /promotion-mismatch/, "promotion must re-read the tag it wrote");
+
+  const docker = (document.jobs["docker-amd64"].steps ?? [])
+    .map((step) => step.run ?? "")
+    .join("\n");
+  assert.match(docker, /--push/, "the image has to reach the registry to have a digest");
+  assert.match(docker, /containerimage\.digest/, "the digest must come from builder metadata");
+});
+
+// SHA256SUMS is the artifact users check, so it has to be produced from the final
+// file set — after the identity record that it must also cover.
+test("stage-release recomputes every digest and attaches the artifacts", () => {
+  const document = workflow();
+  const body = (document.jobs["stage-release"].steps ?? [])
+    .map((step) => step.run ?? "")
+    .join("\n");
+  assert.match(body, /release-manifest\.mjs/);
+  assert.match(body, /write-identity/);
+  // Written outside `assets` and moved in: a redirect into the tree that `find`
+  // is walking is one file read and written in the same pipeline.
+  assert.match(body, /sha256sum > "\$RUNNER_TEMP\/sums"/);
+  assert.match(body, /mv "\$RUNNER_TEMP\/sums" assets\/SHA256SUMS/);
+  assert.match(body, /check-identity/);
+  assert.match(body, /uploads\.github\.com/);
+});
+
+// CI.md §7: a failed verification must neither leave a stable-looking release nor
+// fail silently, so the job flags the release and files an issue naming the run.
+test("verify-release invalidates the release instead of failing quietly", () => {
+  const body = (workflow().jobs["verify-release"].steps ?? [])
+    .map((step) => step.run ?? "")
+    .join("\n");
+  assert.match(body, /RELEASE_INVALID/);
+  assert.match(body, /prerelease=true/);
+  assert.match(body, /gh issue create/);
 });
 
 // GATE-001 evidence is produced by `CI Main` and consumed here. Depending on

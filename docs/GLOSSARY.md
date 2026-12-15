@@ -47,7 +47,7 @@
 | 内核准入 | kernel qualification | 新内核版本进入产品前必须通过的指纹、稳定性、安全与兼容测试。 |
 | AdHoc 签名 | ad-hoc signing | macOS 的 `codesign --sign -` 签名方式；提供包完整性信号，不提供可验证的发布者身份，也不构成公证。 |
 | Gatekeeper | Gatekeeper | macOS 对下载应用的启动检查；AdHoc 且未公证的应用会被阻止首次启动。 |
-| 发布环境 | release environment | GitHub Actions 中受保护的 environment，要求人工批准并限制 release secrets 的使用。 |
+| 更新签名密钥 | updater signing key | Tauri 自动更新的独立密钥对；公钥提交为 `deploy/updater.pubkey`，私钥与口令只作为仓库级 secrets 存在。 |
 | 制品证明 | artifact attestation | 由构建平台生成的制品来源与完整性证明，用于补充 SHA-256 和 GitHub Release 的信任链；属必选发布门禁，不因仓库计划或环境决策跳过。 |
 | 发布目标 | release target | 维护者提供的单个输入，可为 `patch`、`minor`、`major` 或 explicit `X.Y.Z`；由 workflow 解析为 canonical version。 |
 | 可信基线 | trusted baseline | 所有 `vX.Y.Z` tag 与 GitHub Release（含 draft、prerelease 与已作废版本）中的最大 SemVer，用于版本单调性判断；已作废版本仍占用其版本号。除当前 identity 的完整匹配对象外，任何已有 tag 或 release 大于等于目标版本时发布失败关闭。 |

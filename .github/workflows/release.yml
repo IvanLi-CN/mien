@@ -4,19 +4,30 @@
 #   * `release-policy.mjs`      — target parsing, trusted baseline, collision,
 #                                 reservation binding, main-green gate, artifact
 #                                 completeness, attestation coverage, identity
-#                                 record, no-Apple-credential rule;
+#                                 record, manual-test record, secret policy;
 #   * `release-policy.test.mjs` — a negative test per rule;
 #   * `rehearsal.mjs`           — the controlled rehearsal `docs/TEST-PLAN.md:322`
 #                                 asks for instead of a real public release;
 #   * `github-facts.mjs`        — GitHub API JSON -> the facts the policy judges;
-#   * `release-manifest.mjs`    — release assets -> digests recomputed from bytes.
-# The steps below only supply inputs and call those scripts.
+#   * `release-manifest.mjs`    — release assets -> digests recomputed from bytes;
+#   * `macos-assets.mjs`        — the pinned darwin/arm64 kernel and Xray inputs.
+# The steps below supply inputs and call those scripts; they do not restate a rule.
 #
-# NOT implemented, and failing closed rather than pretending:
-#   * no job builds, signs, uploads, attests, promotes, tags or publishes;
-#   * `publish` exists only to fail, so nobody can read a green workflow as "released".
-# There is no Apple credential: macOS distribution is AdHoc only
-# (`docs/RELEASE.md` §3.9). The only release secret is the Tauri updater key.
+# The chain, and what each stage is allowed to do:
+#   reserve          create the draft that binds policy/target/version/source;
+#   macos-arm64      build, AdHoc-sign and SBOM the arm64 DMG;
+#   docker-amd64     build the production image and push it by digest;
+#   stage-release    recompute every digest from the bytes, write the identity,
+#                    attach the artifacts to the draft;
+#   attest           artifact attestations for every subject PKG-009 names;
+#   gate-release     GATE-001 over the report `CI Main` produced for this commit;
+#   promote-docker   tag the verified digest; never rebuild;
+#   release          create/verify the version tag and publish, only with the
+#                    manual DMG test recorded against the DMG being published;
+#   verify-release   download the published assets and re-check them.
+#
+# There is no Apple credential: macOS distribution is AdHoc only (`docs/RELEASE.md`
+# §3.9). The only release secret is the Tauri updater key.
 name: Release (manual policy gate)
 
 on:
@@ -35,12 +46,6 @@ permissions:
   contents: read
 
 jobs:
-  # Every job is read-only. `reserve` and `stage-policy` need `contents: write` to
-  # see a draft reservation (`docs/CI.md` §7); until the job that creates one exists,
-  # requesting write access a green run never uses would be a permission nobody can
-  # audit. With read-only access a draft is invisible, so every dispatch is a new
-  # identity and `reserve` stops at its draft-creation boundary with
-  # `reservation-missing` semantics rather than claiming a reservation it did not make.
   resolve-target:
     name: resolve-target
     runs-on: ubuntu-latest
@@ -122,12 +127,18 @@ jobs:
           path: artifacts/
           if-no-files-found: ignore
 
+  # The draft is the release identity. It is created once per identity and reused
+  # by a recovery; `resolve` already refuses a second dispatch for the same
+  # version from another source.
   reserve:
-    name: reserve (binding check only - creates nothing)
+    name: reserve (creates the draft)
     needs: [resolve-target]
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
+    outputs:
+      reservation_id: ${{ steps.reserve.outputs.reservation_id }}
+      reservation_tag: ${{ steps.reserve.outputs.reservation_tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -138,7 +149,7 @@ jobs:
         with:
           name: release-resolution-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts
-      - name: Validate the reservation binding (creates no draft)
+      - name: Validate the reservation binding
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -152,93 +163,497 @@ jobs:
             --releases artifacts/releases.json \
             --action "${{ needs.resolve-target.outputs.action }}" \
             --report artifacts/bound.json
-      - name: Draft creation boundary
-        # The binding rules above are enforced and tested. What is missing is the
-        # GitHub write that creates the draft. A recovery that already found a bound
-        # reservation continues; a new identity stops here, because continuing would
-        # report a reservation that was never created.
+      - name: Create the draft, or reuse the bound one
+        id: reserve
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTION: ${{ needs.resolve-target.outputs.action }}
         run: |
+          set -euo pipefail
           if [[ "$ACTION" == "reuse" ]]; then
-            echo "A bound reservation was found; continuing with its version and source."
-            exit 0
+            id="$(jq -r '.reservation_id // empty' artifacts/resolved.json)"
+            if [[ -z "$id" ]]; then
+              echo "reservation-id-missing: the resolution reused an identity without recording its draft id" >&2
+              exit 1
+            fi
+            echo "Reusing draft $id."
+          else
+            node scripts/release/release-policy.mjs reserve-plan \
+              --resolved artifacts/resolved.json \
+              --run-id "$GITHUB_RUN_ID" \
+              --out artifacts/draft.json
+            # Written from the tested payload, so the identity block and the tag
+            # shape are the policy's, not this shell's.
+            id="$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
+              --input artifacts/draft.json --jq .id)"
+            # Record the draft id in the identity the later stages read.
+            jq --arg id "$id" '.reservation_id = $id' artifacts/resolved.json \
+              > artifacts/resolved.next.json
+            mv artifacts/resolved.next.json artifacts/resolved.json
+            echo "Created draft $id."
           fi
-          echo "Creating the GitHub release draft is not implemented in this repository." >&2
-          echo "The dispatch validated policy but reserved nothing, so it stops here." >&2
-          exit 1
+          echo "reservation_id=$id" >> "$GITHUB_OUTPUT"
+          echo "reservation_tag=$(jq -r '.reservation_tag' artifacts/resolved.json)" >> "$GITHUB_OUTPUT"
+      - name: Upload the resolution
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-reserved-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/
+          if-no-files-found: ignore
 
-  # The builds that would produce DMG/Docker/SBOM/attestation do not exist, so no
-  # draft asset exists either. This job collects whatever is there, recomputes the
-  # digests from the bytes, and lets the policy fail closed on the gaps. It has no
-  # skip branch and no "attestations unsupported" escape.
-  stage-policy:
-    name: artifact and attestation policy
+  # `docs/RELEASE.md` §3: build for aarch64, AdHoc-sign every executable, and ship
+  # the DMG. The kernel and Xray are resolved at runtime from the data directory,
+  # so the bundle carries the app and nothing else — the pinned inputs are still
+  # downloaded, verified and recorded, because they are what this release was
+  # built and tested against.
+  macos-arm64:
+    name: macos arm64 (DMG, AdHoc)
     needs: [resolve-target, reserve]
-    runs-on: ubuntu-latest
+    runs-on: macos-15
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ needs.resolve-target.outputs.source_sha }}
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-      - name: Download resolution
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+      - name: Build the desktop binary
+        run: cargo run -q -p xtask -- desktop-build
+      - name: Assemble and AdHoc-sign the bundle
+        env:
+          VERSION: ${{ needs.resolve-target.outputs.canonical_version }}
+        run: |
+          set -o pipefail
+          # The asset name asserts aarch64 and `release-policy.mjs` requires exactly
+          # that name, so the runner has to be the architecture the name claims. A
+          # wrong runner would otherwise publish x86_64 bytes under an arm64 name.
+          [ "$(uname -m)" = arm64 ] || { echo "this runner is $(uname -m), not arm64" >&2; exit 1; }
+          bash scripts/release/build-bundle.sh \
+            --binary src-tauri/target/release/mien-desktop \
+            --out "$RUNNER_TEMP/bundle" \
+            --version "$VERSION" \
+            --nested none \
+            --dmg-name "Mien_${VERSION}_aarch64.dmg" \
+            | tee "$RUNNER_TEMP/signing.txt"
+      # PKG-003: the updater manifest only becomes publishable once its signature
+      # verifies against the committed key. `build-bundle.sh` cannot do it — the
+      # `.app.tar.gz` that gets signed does not exist until it has run — so the
+      # archive is signed here and the result written back. The CLI is pinned to
+      # the version that matches `@tauri-apps/api`; a floating signer would change
+      # what a release signature means between runs.
+      - name: Sign the updater manifest (PKG-003)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          products="$RUNNER_TEMP/bundle/products"
+          if [ ! -f deploy/updater.pubkey ]; then
+            echo "deploy/updater.pubkey is not in the repository: latest.json ships unsigned," >&2
+            echo "and release will refuse to publish it (updater-public-key-missing). Every" >&2
+            echo "other artifact still reaches the draft so it can be inspected." >&2
+            exit 0
+          fi
+          [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || {
+            echo "deploy/updater.pubkey is committed but TAURI_SIGNING_PRIVATE_KEY is not configured" >&2
+            exit 1
+          }
+          # A glob, not `ls | head -1`: one archive is the contract, and zero or
+          # several has to fail here rather than sign whichever sorts first.
+          shopt -s nullglob
+          archives=("$products"/*.app.tar.gz)
+          [ ${#archives[@]} -eq 1 ] || {
+            echo "expected one updater archive in $products, found ${#archives[@]}" >&2
+            exit 1
+          }
+          archive="${archives[0]}"
+          # The key and its password arrive as the two Tauri environment variables,
+          # so no key material is ever passed on a command line.
+          bunx --bun @tauri-apps/cli@2.11.0 signer sign "$archive"
+          [ -s "$archive.sig" ] || { echo "the signer produced no $archive.sig" >&2; exit 1; }
+          jq --arg sig "$(cat "$archive.sig")" \
+            '.platforms["darwin-aarch64"].signature = $sig' \
+            "$products/latest.json" > "$RUNNER_TEMP/latest.next.json"
+          mv "$RUNNER_TEMP/latest.next.json" "$products/latest.json"
+          node scripts/release/updater-signature.mjs \
+            --manifest "$products/latest.json" \
+            --public-key deploy/updater.pubkey \
+            --payload "$archive" \
+            --platform darwin-aarch64
+      - name: Fetch and record the pinned kernel and Xray builds
+        env:
+          CACHE: ${{ runner.temp }}/assets-in
+        run: |
+          set -euo pipefail
+          mkdir -p "$CACHE" "$RUNNER_TEMP/records"
+          node scripts/release/macos-assets.mjs print > "$CACHE/pins.tsv"
+          # The pinned digest and version are checked inside macos-assets.mjs; this
+          # loop only needs what it downloads.
+          while IFS=$'\t' read -r key name url _ _; do
+            curl -fsSL --http1.1 --retry 5 --retry-all-errors --retry-delay 2 \
+              -o "$CACHE/$name" "$url"
+            case "$key" in
+              kernel)
+                # The DMG carries the kernel; hash the executable the product runs.
+                mkdir -p "$CACHE/mnt"
+                hdiutil attach -nobrowse -readonly -mountpoint "$CACHE/mnt" "$CACHE/$name" >/dev/null
+                bin="$(ls -d "$CACHE"/mnt/Chromium.app/Contents/MacOS/Chromium 2>/dev/null || true)"
+                [[ -n "$bin" ]] || { echo "kernel layout unexpected in $name" >&2; exit 1; }
+                node scripts/release/macos-assets.mjs record --key kernel \
+                  --asset "$CACHE/$name" --binary "$bin" \
+                  --out "$RUNNER_TEMP/records/kernel.json"
+                hdiutil detach "$CACHE/mnt" >/dev/null
+                ;;
+              xray)
+                unzip -q -o "$CACHE/$name" -d "$CACHE/xray"
+                node scripts/release/macos-assets.mjs record --key xray \
+                  --asset "$CACHE/$name" --binary "$CACHE/xray/xray" \
+                  --out "$RUNNER_TEMP/records/xray.json"
+                ;;
+              *)
+                echo "unexpected pinned asset: $key" >&2
+                exit 1
+                ;;
+            esac
+          done < "$CACHE/pins.tsv"
+      - name: SBOM for the app bundle
+        run: |
+          set -euo pipefail
+          brew install --quiet syft
+          shopt -s nullglob
+          apps=("$RUNNER_TEMP/bundle"/*.app)
+          [ ${#apps[@]} -eq 1 ] || {
+            echo "expected one .app in $RUNNER_TEMP/bundle, found ${#apps[@]}" >&2
+            exit 1
+          }
+          syft "dir:${apps[0]}" -o cyclonedx-json > "$RUNNER_TEMP/mien-app.cdx.json"
+          test -s "$RUNNER_TEMP/mien-app.cdx.json"
+      - name: Collect the release assets
+        env:
+          VERSION: ${{ needs.resolve-target.outputs.canonical_version }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/assets"
+          mkdir -p "$out"
+          # DMG, SHA256SUMS and the updater manifest the signer just produced.
+          cp "$RUNNER_TEMP/bundle/products/"* "$out/"
+          cp LICENSE NOTICE "$out/"
+          # GitHub flattens asset names onto one path segment, so the license
+          # directory ships as the bundle the policy accepts by name.
+          tar --no-xattrs --uid 0 --gid 0 --numeric-owner -czf "$out/LICENSES.tar.gz" LICENSES
+          cp deploy/docker/seccomp/chromium.json "$out/mien-seccomp-chromium-${VERSION}.json"
+          cp deploy/docker/apparmor/mien-chromium "$out/mien-chromium.apparmor"
+          cp "$RUNNER_TEMP/mien-app.cdx.json" "$out/"
+          cp "$RUNNER_TEMP/records/"*.json "$out/"
+          ls -l "$out"
+      - name: Upload the macOS artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release-resolution-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts
-      - name: Collect release assets from the draft
+          name: release-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/assets/
+            ${{ runner.temp }}/signing.txt
+          if-no-files-found: error
+
+  # `PRD-ACC-010` proves the image is reproducible on this commit (`CI Main`).
+  # This job builds it once more and pushes those bytes, because a digest only
+  # exists once it is in the registry; the reproducibility verdict is not
+  # recomputed here and not assumed either — `gate-release` reads it.
+  docker-amd64:
+    name: docker amd64 (push by digest)
+    needs: [resolve-target, reserve]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.resolve-target.outputs.source_sha }}
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Install JS dependencies and build the frontend
+        run: bun install --frozen-lockfile && bun run build
+      - name: Build the server binary
+        run: cargo build --release --locked -p mien-server
+      - name: Fetch the pinned container assets
+        env:
+          CACHE: ${{ runner.temp }}/docker-assets
+        run: |
+          set -euo pipefail
+          mkdir -p "$CACHE"
+          while read -r name digest; do
+            case "$name" in
+              chromium.tar.xz)
+                url="https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/ungoogled-chromium-148.0.7778.215-1-x86_64_linux.tar.xz" ;;
+              xray.zip)
+                url="https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip" ;;
+              *) echo "unexpected asset in the contract: $name" >&2; exit 1 ;;
+            esac
+            curl -fsSL --http1.1 --retry 5 --retry-all-errors --retry-delay 2 -o "$CACHE/$name" "$url"
+            got="$(sha256sum "$CACHE/$name" | cut -d' ' -f1)"
+            [[ "$got" == "$digest" ]] || { echo "asset=$name sha256_mismatch expected=$digest got=$got" >&2; exit 1; }
+          done < <(node scripts/release/dockerfile.mjs assets)
+      - name: Stage the build context
+        env:
+          CACHE: ${{ runner.temp }}/docker-assets
+        run: |
+          set -euo pipefail
+          deploy/docker/build.sh --prepare-only \
+            --context-dir "$RUNNER_TEMP/context" \
+            --server-binary target/release/mien-server \
+            --dist dist \
+            --assets-dir "$CACHE"
+      - name: Push the image and record its digest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          mkdir -p assets
-          # A draft is only reachable by release id, so list its assets and fetch
-          # each by id. No draft yields an empty directory, which the policy then
-          # rejects: absent assets are a failure, not a skip.
-          reservation_id="$(jq -r '.reservation_id // empty' artifacts/resolved.json)"
-          if [[ -n "$reservation_id" ]]; then
-            gh api --paginate \
-              "repos/$GITHUB_REPOSITORY/releases/$reservation_id/assets?per_page=100" \
-              --jq '.[] | [.id, .name] | @tsv' > artifacts/assets.tsv
-            while IFS=$'\t' read -r asset_id asset_name; do
-              [[ -n "$asset_id" ]] || continue
-              mkdir -p "assets/$(dirname "$asset_name")"
-              gh api -H 'Accept: application/octet-stream' \
-                "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "assets/$asset_name"
-            done < artifacts/assets.tsv
-          else
-            echo 'No draft reservation exists, so the draft has no assets.' >&2
-          fi
-          node scripts/release/release-manifest.mjs \
-            --assets assets \
-            --canonical "${{ needs.resolve-target.outputs.canonical_version }}" \
-            --out artifacts/manifest.json
-      - name: Artifact completeness (SHA256SUMS, SBOM, licenses, seccomp, identity)
-        # `--identity-record` reads the staged `release-identity.json`; an absent one
-        # is a policy rejection (`missing-identity-record`), never a skip.
+          owner="$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/$owner/mien"
+          epoch="$(git log -1 --format=%ct)"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build \
+            --platform linux/amd64 \
+            --target server \
+            --provenance=false \
+            --sbom=false \
+            --build-arg "SOURCE_DATE_EPOCH=$epoch" \
+            --metadata-file "$RUNNER_TEMP/metadata.json" \
+            --tag "$image:sha-${GITHUB_SHA::12}" \
+            --push \
+            -f "$RUNNER_TEMP/context/Dockerfile.server" \
+            "$RUNNER_TEMP/context"
+          digest="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")"
+          mkdir -p "$RUNNER_TEMP/assets"
+          jq -n --arg image "$image" --arg digest "$digest" --arg tag "$image:sha-${GITHUB_SHA::12}" \
+            '{image: $image, digest: $digest, tag: $tag}' > "$RUNNER_TEMP/assets/docker-record.json"
+          cat "$RUNNER_TEMP/assets/docker-record.json"
+      - name: Upload the digest record
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-docker-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/assets/docker-record.json
+          if-no-files-found: error
+
+  # Every digest here is recomputed from the bytes on disk. The manifest is built
+  # twice: the identity record needs the manifest, and SHA256SUMS has to cover the
+  # identity record too, so the second pass records the final file set. The
+  # digests the identity binds do not change between the passes.
+  stage-release:
+    name: stage-release (identity and artifacts)
+    needs: [resolve-target, reserve, macos-arm64, docker-amd64]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.resolve-target.outputs.source_sha }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Download the resolution
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-reserved-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts
+      - name: Download the macOS artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          path: macos
+      - name: Download the container digest
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-docker-${{ github.run_id }}-${{ github.run_attempt }}
+          path: docker
+      - name: Bind the artifacts to the identity
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.resolve-target.outputs.canonical_version }}
+          RESERVATION_ID: ${{ needs.reserve.outputs.reservation_id }}
         run: |
           set -euo pipefail
+          mkdir -p assets
+          cp -R macos/assets/. assets/
+          test -f docker/docker-record.json
+          node scripts/release/release-manifest.mjs \
+            --assets assets --canonical "$VERSION" \
+            --docker docker/docker-record.json \
+            --kernel assets/kernel.json --xray assets/xray.json \
+            --out artifacts/manifest.json
+          node scripts/release/release-policy.mjs write-identity \
+            --resolved artifacts/resolved.json --manifest artifacts/manifest.json \
+            --generated-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --out assets/release-identity.json
+          # SHA256SUMS covers the released bytes, so it is produced after the
+          # identity is written and before the manifest is finalized.
+          # Written outside the directory it describes: a redirect into `assets`
+          # while `find` walks it is the same file read and written in one pipeline.
+          ( cd assets && find . -type f ! -name SHA256SUMS -printf '%P\n' | sort \
+              | xargs -d '\n' sha256sum > "$RUNNER_TEMP/sums" )
+          mv "$RUNNER_TEMP/sums" assets/SHA256SUMS
+          node scripts/release/release-manifest.mjs \
+            --assets assets --canonical "$VERSION" \
+            --docker docker/docker-record.json \
+            --kernel assets/kernel.json --xray assets/xray.json \
+            --out artifacts/manifest.json
           node scripts/release/release-policy.mjs check-manifest \
-            --manifest artifacts/manifest.json \
-            --resolved artifacts/resolved.json \
+            --manifest artifacts/manifest.json --resolved artifacts/resolved.json \
             --identity-record assets/release-identity.json \
-            --report artifacts/manifest-check.json
-      - name: Attestation coverage (DMG, container, SBOM, seccomp)
+            --report artifacts/stage-release.json
+          node scripts/release/release-policy.mjs check-identity \
+            --record assets/release-identity.json --resolved artifacts/resolved.json \
+            --manifest artifacts/manifest.json \
+            --report artifacts/identity-check.json
+      - name: Attach the artifacts to the draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESERVATION_ID: ${{ needs.reserve.outputs.reservation_id }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r file; do
+            name="$(basename "$file")"
+            gh api -X POST \
+              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RESERVATION_ID/assets?name=$name" \
+              -H "Content-Type: application/octet-stream" \
+              --input "$file" >/dev/null
+            echo "attached $name"
+          done < <(find assets -type f | sort)
+      - name: Upload the staged assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            assets/
+            artifacts/manifest.json
+            artifacts/resolved.json
+            docker/docker-record.json
+          if-no-files-found: error
+
+  # Attestation is a release gate, not an extra (RELEASE.md §5.6): every subject
+  # the policy names is attested from the bytes that were staged.
+  attest:
+    name: attest (artifact provenance)
+    # The checkout needs the bound commit, which is the resolution's output; without
+    # this the `needs.resolve-target` reference is empty at runtime.
+    needs: [resolve-target, stage-release]
+    runs-on: ubuntu-latest
+    # `push-to-registry: true` writes the image attestation to GHCR, which needs
+    # packages: write; the OIDC token covers the signing itself.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.resolve-target.outputs.source_sha }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Download the staged assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          path: staged
+      - name: Read the container digest
+        id: digest
+        run: |
+          set -euo pipefail
+          digest="$(jq -r '.digest' staged/docker/docker-record.json)"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "bad container digest: $digest" >&2; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "image=$(jq -r '.image' staged/docker/docker-record.json)" >> "$GITHUB_OUTPUT"
+      - name: Attest the release files
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be
+        with:
+          subject-path: staged/assets/*
+      - name: Attest the container image
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be
+        with:
+          subject-name: ${{ steps.digest.outputs.image }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: true
+      - name: Record the covered subjects
+        run: |
+          set -euo pipefail
+          node --input-type=module -e '
+          import { readFileSync, writeFileSync } from "node:fs";
+          import { expectedAttestationSubjects } from "./scripts/release/release-policy.mjs";
+          const manifest = JSON.parse(readFileSync("staged/artifacts/manifest.json", "utf8"));
+          writeFileSync(
+            "staged/artifacts/attestation.json",
+            JSON.stringify({ subjects: expectedAttestationSubjects(manifest) }, null, 2) + "\n",
+          );
+          '
+      - name: Attestation coverage (GATE)
         run: |
           set -euo pipefail
           node scripts/release/release-policy.mjs check-attestation \
-            --manifest artifacts/manifest.json \
-            --attestation artifacts/attestation.json \
-            --report artifacts/attestation-check.json
+            --manifest staged/artifacts/manifest.json \
+            --attestation staged/artifacts/attestation.json \
+            --report staged/artifacts/attestation-check.json
+      - name: Upload the attestation record
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-attestation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            staged/artifacts/attestation.json
+            staged/artifacts/attestation-check.json
+          if-no-files-found: ignore
+
+  # Promotion moves a verified digest into a version tag. It never rebuilds and
+  # never overwrites another digest, and it re-reads the tag afterwards.
+  promote-docker:
+    name: promote-docker
+    needs: [resolve-target, stage-release, attest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download the staged records
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          path: staged
+      - name: Promote the digest to the version tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.resolve-target.outputs.canonical_version }}
+        run: |
+          set -euo pipefail
+          image="$(jq -r '.image' staged/docker/docker-record.json)"
+          digest="$(jq -r '.digest' staged/docker/docker-record.json)"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create --tag "$image:$VERSION" "$image@$digest"
+          published="$(docker buildx imagetools inspect "$image:$VERSION" --format '{{json .Manifest}}' | jq -r '.digest')"
+          [[ "$published" == "$digest" ]] || {
+            echo "promotion-mismatch: $image:$VERSION resolves to $published, promoted $digest" >&2
+            exit 1
+          }
+          jq -n --arg image "$image" --arg tag "$VERSION" --arg digest "$digest" \
+            '{image: $image, tag: $tag, digest: $digest}' > staged/artifacts/promotion.json
+          cat staged/artifacts/promotion.json
+      - name: Upload the promotion record
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-promotion-${{ github.run_id }}-${{ github.run_attempt }}
+          path: staged/artifacts/promotion.json
+          if-no-files-found: error
 
   # GATE-001 的判定在这里，证据不在这里：`CI Main` 的 `gate-evidence` job 用该
   # 提交的真实测试输出生成 `release-gate.json`，并按 `release-gate-<sha>` 上传。
   # 本 job 只读地取回它，断言 artifact 属于 dispatch 的 source SHA，再跑
-  # `xtask release-gate --check`。它不依赖 `stage-policy`：产物/attestation 证据
-  # 仍未实现，但那不该决定测试报告能不能被校验。缺报告、SHA 不符或 `--check`
-  # 不通过都会让这里失败，`publish` 保持 fail-closed。
+  # `xtask release-gate --check`。缺报告、SHA 不符或 `--check` 不通过都会让这里失败。
   gate-release:
     name: gate-release (GATE-001)
     needs: [resolve-target]
@@ -300,18 +715,171 @@ jobs:
           path: gate-release-report.json
           if-no-files-found: ignore
 
-  # Exactly one place would publish, and it refuses. Publication needs real builds,
-  # generated attestations, GHCR promotion and tag creation; none exist, so this job
-  # must fail rather than let a green-looking workflow imply a release.
-  publish:
-    name: publish (UNIMPLEMENTED - fails closed)
-    needs: [gate-release]
+  # The only job that publishes. Two owner-gated checks stand in front of it, and
+  # both name the bytes: the updater manifest must verify against the committed
+  # public key, and the manual DMG test must name the DMG being published.
+  release:
+    name: release (tag and publish)
+    needs: [resolve-target, reserve, stage-release, attest, promote-docker, gate-release]
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
     steps:
-      - name: Refuse to publish
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.resolve-target.outputs.source_sha }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Download the staged assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          path: staged
+      - name: Updater manifest signature (PKG-003)
         run: |
-          echo 'Build, attestation generation, promotion and tag creation are not implemented.' >&2
-          echo 'This workflow validates release policy only; it must not publish.' >&2
-          exit 1
+          set -euo pipefail
+          if [ ! -f deploy/updater.pubkey ]; then
+            echo "BLOCKED updater-public-key-missing: deploy/updater.pubkey is not in the repository." >&2
+            echo "The updater manifest can only be published once it verifies against a key users can check." >&2
+            echo "Owner action: scripts/release/updater-keygen.sh, commit the .pub file as deploy/updater.pubkey," >&2
+            echo "and store the private key as TAURI_SIGNING_PRIVATE_KEY with its password. macos-arm64 then" >&2
+            echo "signs latest.json, and this step checks that signature against the published archive." >&2
+            exit 1
+          fi
+          shopt -s nullglob
+          archives=(staged/assets/*.app.tar.gz)
+          [ ${#archives[@]} -eq 1 ] || {
+            echo "expected one updater archive in staged/assets, found ${#archives[@]}" >&2
+            exit 1
+          }
+          payload="${archives[0]}"
+          node scripts/release/updater-signature.mjs \
+            --manifest staged/assets/latest.json \
+            --public-key deploy/updater.pubkey \
+            --payload "$payload" \
+            --platform darwin-aarch64
+      - name: Manual DMG test record
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESERVATION_ID: ${{ needs.reserve.outputs.reservation_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RESERVATION_ID" --jq .body \
+            > artifacts/draft-body.md
+          node scripts/release/release-policy.mjs check-manual-test \
+            --body artifacts/draft-body.md \
+            --identity-record staged/assets/release-identity.json \
+            --report artifacts/manual-test.json
+      - name: Create the version tag and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESERVATION_ID: ${{ needs.reserve.outputs.reservation_id }}
+          VERSION: ${{ needs.resolve-target.outputs.canonical_version }}
+          SOURCE_SHA: ${{ needs.resolve-target.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          existing="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha 2>/dev/null || true)"
+          if [ -n "$existing" ] && [ "$existing" != "$SOURCE_SHA" ]; then
+            echo "tag-source-mismatch: v$VERSION points at $existing, this release binds $SOURCE_SHA" >&2
+            exit 1
+          fi
+          # The draft becomes the public release here; the tag is created at the
+          # bound source commit.
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RESERVATION_ID" \
+            -f tag_name="v$VERSION" \
+            -F draft=false \
+            -F prerelease=false >/dev/null
+          echo "Published v$VERSION from $SOURCE_SHA"
+
+  verify-release:
+    name: verify-release
+    needs: [resolve-target, release]
+    runs-on: ubuntu-latest
+    permissions:
+      # CI.md §7: a failed verification must not leave a valid-looking release.
+      # Writing it back means flagging the release and opening an issue, nothing else.
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.resolve-target.outputs.source_sha }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Download the published assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.resolve-target.outputs.canonical_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p published
+          gh release download "v$VERSION" --dir published --repo "$GITHUB_REPOSITORY"
+          ls -l published
+      - name: Re-check every published digest
+        run: |
+          set -euo pipefail
+          cd published
+          sha256sum -c SHA256SUMS
+      # PKG-003 from the consumer's side: the archive users would download must be
+      # the bytes `latest.json` signs, or an update would fail verification long
+      # after release day. `release` checked the staged copy; this checks what was
+      # actually published.
+      - name: The published updater manifest verifies against the committed key
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          archives=(published/*.app.tar.gz)
+          [ ${#archives[@]} -eq 1 ] || {
+            echo "expected one updater archive in published, found ${#archives[@]}" >&2
+            exit 1
+          }
+          payload="${archives[0]}"
+          node scripts/release/updater-signature.mjs \
+            --manifest published/latest.json \
+            --public-key deploy/updater.pubkey \
+            --payload "$payload" \
+            --platform darwin-aarch64
+      - name: The published identity names these bytes
+        run: |
+          set -euo pipefail
+          node scripts/release/release-manifest.mjs \
+            --assets published --canonical "${{ needs.resolve-target.outputs.canonical_version }}" \
+            --out published-manifest.json
+          node --input-type=module -e '
+          import { readFileSync } from "node:fs";
+          import { identityRecordErrors } from "./scripts/release/release-policy.mjs";
+          const manifest = JSON.parse(readFileSync("published-manifest.json", "utf8"));
+          const record = JSON.parse(readFileSync("published/release-identity.json", "utf8"));
+          const errors = identityRecordErrors(record, {
+            resolution: {
+              release_target: record.release_target,
+              canonical_version: record.canonical_version,
+              source_sha: record.source_sha,
+              reservation_id: record.reservation_id,
+            },
+            manifest,
+          });
+          if (errors.length > 0) {
+            for (const error of errors) console.error(error);
+            process.exit(1);
+          }
+          console.log("published identity matches the published bytes");
+          '
+      # Nothing is deleted and nothing is re-uploaded: the release stops looking
+      # stable, its body says why, and the maintainer gets an issue naming the run.
+      - name: Mark the release invalid
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.resolve-target.outputs.canonical_version }}
+        run: |
+          set -euo pipefail
+          release="repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION"
+          mkdir -p artifacts
+          gh api "$release" --jq .body > artifacts/body.md
+          printf '\nRELEASE_INVALID: v%s failed verification: %s/%s/actions/runs/%s\n' \
+            "$VERSION" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" \
+            >> artifacts/body.md
+          gh api -X PATCH "$release" -F prerelease=true -F body=@artifacts/body.md >/dev/null
+          gh issue create \
+            --title "Release v$VERSION failed verification" \
+            --body "verify-release rejected v$VERSION. The release is marked prerelease and must not be consumed. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

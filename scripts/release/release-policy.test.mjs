@@ -31,13 +31,17 @@ import {
   expectedAttestationSubjects,
   formatIdentityBlock,
   identityRecordErrors,
+  manualTestErrors,
   POLICY_ID,
+  parseIdentityBlock,
   parseLsRemoteTags,
+  parseManualTest,
   parseReleaseTarget,
   parseReservationTag,
   parseVersion,
   planRelease,
   readBaseline,
+  reservationDraft,
   reservationTagName,
   resolveCanonicalVersion,
   secretPolicyErrors,
@@ -1057,4 +1061,79 @@ test("check-secrets exits 1 when the declaration is absent or malformed", () => 
 test("an unknown subcommand is a usage error, not a pass", () => {
   const result = runCli(["publish"]);
   assert.equal(result.code, 2);
+});
+
+// The draft is the only place the identity lives before publication, so its body
+// has to parse back into the same tuple `resolve` and `bind-reservation` read.
+test("the reservation draft carries the identity block the later stages parse", () => {
+  const resolution = {
+    action: "create",
+    release_target: "minor",
+    canonical_version: "0.3.0",
+    source_sha: "a".repeat(40),
+  };
+  const planned = reservationDraft({ resolution, runId: "4242" });
+  assert.equal(planned.ok, true, planned.errors.join(", "));
+  assert.equal(planned.draft.tag_name, reservationTagName("0.3.0", "4242"));
+  assert.equal(planned.draft.target_commitish, resolution.source_sha);
+  assert.equal(planned.draft.draft, true);
+  assert.deepEqual(parseIdentityBlock(planned.draft.body), {
+    policy_id: POLICY_ID,
+    release_target: "minor",
+    canonical_version: "0.3.0",
+    source_sha: resolution.source_sha,
+  });
+  // A reservation tag never occupies the version it reserves.
+  assert.ok(!planned.draft.tag_name.startsWith("v"));
+});
+
+test("a recovery does not create a second draft for the same identity", () => {
+  const planned = reservationDraft({
+    resolution: {
+      action: "reuse",
+      release_target: "minor",
+      canonical_version: "0.3.0",
+      source_sha: "a".repeat(40),
+    },
+    runId: "4242",
+  });
+  assert.equal(planned.ok, false);
+  assert.match(planned.errors.join("\n"), /resolved-not-new/);
+});
+
+test("the manual test record must name the DMG being published", () => {
+  const dmg = "b".repeat(64);
+  const block = (record) =>
+    ["prose", "<!-- mien-manual-dmg-test", JSON.stringify(record), "-->", ""].join("\n");
+  const passing = {
+    dmg_sha256: dmg,
+    tester: "maintainer",
+    tested_at: "2026-12-15",
+    first_launch: "pass",
+    upgrade: "pass",
+  };
+  assert.deepEqual(manualTestErrors(block(passing), { dmgSha256: dmg }), []);
+  assert.deepEqual(parseManualTest(block(passing)).dmg_sha256, dmg);
+
+  // No record at all: the DMG was never installed, so it cannot be published.
+  assert.match(manualTestErrors("no record", { dmgSha256: dmg }).join("\n"), /manual-test-missing/);
+  // A rebuilt DMG invalidates the record even if it passed before.
+  assert.match(
+    manualTestErrors(block(passing), { dmgSha256: "c".repeat(64) }).join("\n"),
+    /manual-test-stale/,
+  );
+  // Every required field is a separate rejection, so a half-filled record cannot
+  // pass by omission.
+  for (const [field, code] of [
+    ["tester", /manual-test-incomplete/],
+    ["tested_at", /manual-test-incomplete/],
+    ["first_launch", /manual-test-not-passed/],
+    ["upgrade", /manual-test-not-passed/],
+  ]) {
+    const broken = {
+      ...passing,
+      [field]: field === "tester" || field === "tested_at" ? "" : "fail",
+    };
+    assert.match(manualTestErrors(block(broken), { dmgSha256: dmg }).join("\n"), code, field);
+  }
 });

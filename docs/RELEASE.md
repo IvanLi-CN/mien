@@ -28,7 +28,7 @@
 
 ## 2. 发布触发与门禁
 
-发布由维护者在 `release.yml` 中手动输入一个 `release_target` 触发，不由 PR 合并、main push 或 tag push 自动发布。target 可以是 `patch`、`minor`、`major` 或 explicit `X.Y.Z`；workflow 按 [`RELEASE-POLICY.md`](RELEASE-POLICY.md) 解析 canonical version。tag 只在 Release 阶段创建或验证，release workflow 使用受保护的 `release` environment 并要求人工批准。
+发布由维护者在 `release.yml` 中手动输入一个 `release_target` 触发，不由 PR 合并、main push 或 tag push 自动发布。target 可以是 `patch`、`minor`、`major` 或 explicit `X.Y.Z`；workflow 按 [`RELEASE-POLICY.md`](RELEASE-POLICY.md) 解析 canonical version。tag 只在 Release 阶段创建或验证；release workflow 不绑定 environment，公开前由两道只认字节的门禁把关（当前 DMG 的人工测试记录与更新清单签名）。
 
 发布门禁：
 
@@ -96,9 +96,9 @@ resolve-target 读取 draft 并解析 source_sha，reserve 复核绑定后通过
 4. `macos-arm64` 与 `docker-amd64` 并行构建，分别上传 DMG、SBOM、校验和、宿主侧 seccomp 发布物与镜像 digest；`docker-amd64` 必须双构建且 digest 相等，第二次构建只做可复现性验证，不发布。
 5. `stage-release` 把产物、seccomp/AppArmor 发布物与 `LICENSE`/`NOTICE`/`LICENSES/` 写入 draft，校验 SHA-256/digest，写入 `release-identity.json`；本次构建 digest 与 identity 已记录 digest 不一致时拒绝。
 6. `attest` 为 DMG、内核与 Xray-core 二进制、容器 digest、SBOM、许可包、seccomp 文件和 AppArmor profile 生成 GitHub artifact attestation；没有降级或跳过分支。
-7. attest 后由 gate-release 汇总测试、打包、attestation 与当前 DMG 手动测试，执行 GATE-001 并生成绑定 source/reservation/digests 的 release-gate.json；阶段 7 promote-docker 重验报告后才提升 digest，已存在 vX.Y.Z 只允许相同 identity/digest 的幂等复用，不得覆盖其他内容；绑定 release environment。
-8. 阶段 8 release 再次验证完整 GATE-001、identity、promotion 与当前 DMG 的手动测试后才创建/验证 tag 并公开；单独重跑不跳过验证，绑定 release environment。
-9. `verify-release` 下载公开资产，校验 checksums、SBOM、`LICENSE`/`NOTICE`/`LICENSES/`、seccomp/AppArmor 发布物、AdHoc 签名、entitlements、更新清单和 identity；失败时标记 release 无效。
+7. attest 后由 gate-release 汇总测试、打包、attestation 与当前 DMG 手动测试，执行 GATE-001 并生成绑定 source/reservation/digests 的 release-gate.json；阶段 7 promote-docker 重验报告后才提升 digest，已存在 vX.Y.Z 只允许相同 identity/digest 的幂等复用，不得覆盖其他内容。
+8. 阶段 8 release 再次验证完整 GATE-001、identity、promotion、更新清单签名与当前 DMG 的手动测试后才创建/验证 tag 并公开；单独重跑不跳过验证。
+9. `verify-release` 下载公开资产，用 `SHA256SUMS` 对每个已发布文件重算摘要、用 `deploy/updater.pubkey` 校验 `latest.json` 对已发布 `.app.tar.gz` 的签名、并核对 `release-identity.json` 与这些字节；失败时把 release 标为 `prerelease`、正文追加 `RELEASE_INVALID` 并开维护者 issue。AdHoc 签名与角色级 entitlements 在 `macos-arm64` 由真实 `codesign` 校验，Linux runner 不重跑。
 
 失败后用相同 `release_target` 和相同 `source_sha` 重跑，checkout reservation 的 `source_sha`，复用已绑定 canonical version、draft reservation 和已记录 digest；identity 已记录 digest 的产物不再构建，不重新分配版本，不创建 successor，不改写已有 tag。重新构建 macOS 产物会使手动测试证据作废，必须重做。需要修正构建时选择新的 `release_target`，产生新 version；release 资产不可变，回滚使用上一版本 release，不覆盖已发布文件。
 
@@ -146,11 +146,11 @@ Xray-core 以共享出站方式运行，多档案复用同一引擎进程与出�
 
 ### 8.1 阻断发布
 
-- **打包与发布链路未实现**：`release.yml` 的 `publish` 按设计 fail closed，不构建、不生成 attestation、不提升 GHCR、不创建 tag；`gate-release` 只校验同一提交 `CI Main` 产出的 `release-gate-<sha>` 报告。所以在它落地前，任何版本都无法发布。
-- **发布包体仍未产出**：`macos desktop` job 现在用真实 `codesign`/`hdiutil` 签由真实桌面二进制组装的 `Mien.app`（见 §8.2），但嵌套载荷是 fixture；内核、Xray 与 Chromium framework 的真实字节要等 `publish` 落地后才随包体一起签名。
-- **没有 arm64 macOS runner**：本账户上 arm64 label 解析成 `*-arm64-us-default` 且从不分配，因此签名在 x86_64 上执行，产物按实际架构命名为 `macos-x86_64`。发布所需的 `macos-arm64` DMG 需要该账户目前没有的 runner，这也决定了 `publish` 的 fail-closed 不会改变。
-- **生产镜像双构建已有证据、门禁也消费它；未实现的是发布动作本身**：`reproducibility.yml` 有两对 job，第二对构建 `Dockerfile.server` 本体（真实 fingerprint-chromium 与 Xray 归档、`cargo zigbuild` 交叉编译、`--target server`）并比对 digest；六次独立干净构建得到同一 digest，过程与参数见 [`spikes/docker/evidence/reproducibility.log`](spikes/docker/evidence/reproducibility.log)。`ci-main.yml` 的 `repro` job 按提交调用该 workflow，`compare-production` 只在 digest 相等时才写出 `PASS production_image_digest_equal_across_two_independent_builders`；这行与 `selftest.sh` 的 `PASS` 行同格式，经 `gate-evidence` 进入 `release-gate-<sha>`，所以 `PRD-ACC-010` 现在包含 Docker 这一半。digest 不相等或该 job 未跑时，这条 ID 是 `missing`，不会被默认成通过。仍未实现的是 `PRD-ACC-010` 的后半句——**发布第一次构建的原字节**，以及覆盖两份 seccomp/AppArmor 宿主文件、DMG 与容器 digest 的 attestation；那属于 `release.yml` 里按设计 fail closed 的 `publish`。
-- **更新通道未配置**：`scripts/release/updater-signature.mjs` 只验证清单签名、拒绝未签名与降级包（`PKG-003` 的来源）。`src-tauri/tauri.conf.json` 里没有 updater 配置与公钥，真实的升级通道要随发布链路一起落地。
+- **发布链已落地，公开仍卡在两处只有维护者能完成的登记**：`release.yml` 现在会创建 draft reservation、在 `macos-15`（arm64）上构建并 AdHoc 签名 DMG、生成 SBOM、按 digest 推送并提升 GHCR 镜像、为 DMG/许可包/seccomp/AppArmor/SBOM/容器 digest 生成 artifact attestation，并在同一 draft 上写入 `release-identity.json`。`release` 仍拒绝公开，除非两件事同时成立：`deploy/updater.pubkey` 已在仓库且 `latest.json` 通过它的签名校验；draft 正文里有绑定**当前** DMG SHA-256 的手动首次启动/升级记录。缺一即 `updater-public-key-missing` 或 `manual-test-missing` 失败，不存在半公开状态。
+- **DMG 不含嵌套内核，这是与 §3.4 的一处刻意差异**：宿主在运行期从数据目录 `kernels/<version>/<platform>/` 解析内核（`src-tauri/src/state.rs`），所以发布包只有应用本体（`build-bundle.sh --nested none`），没有可逐个签名的嵌套 Chromium。发布会同时下载并校验钉住的 fingerprint-chromium 148 与 Xray v26.11.9 darwin/arm64 资产（`scripts/release/macos-assets.mjs`），把归档作为发布资产随包提供并纳入 attestation；§3.4 按嵌套内核写的签名步骤因此暂时不适用。
+- **arm64 runner 可用（此前记录有误）**：`macos-15` 在本账户能正常调度，发布构建因此原生产出 `Mien_<version>_aarch64.dmg`。`macos desktop` 仍跑在 `macos-15-intel`，因为 PERF-001 的预算与 PKG-002 的判据都跟架构无关，换成 arm64 会移动已记录的基准。
+- **生产镜像双构建已有证据、门禁也消费它；未实现的是发布动作本身**：`reproducibility.yml` 有两对 job，第二对构建 `Dockerfile.server` 本体（真实 fingerprint-chromium 与 Xray 归档、`cargo zigbuild` 交叉编译、`--target server`）并比对 digest；六次独立干净构建得到同一 digest，过程与参数见 [`spikes/docker/evidence/reproducibility.log`](spikes/docker/evidence/reproducibility.log)。`ci-main.yml` 的 `repro` job 按提交调用该 workflow，`compare-production` 只在 digest 相等时才写出 `PASS production_image_digest_equal_across_two_independent_builders`；这行与 `selftest.sh` 的 `PASS` 行同格式，经 `gate-evidence` 进入 `release-gate-<sha>`，所以 `PRD-ACC-010` 现在包含 Docker 这一半。digest 不相等或该 job 未跑时，这条 ID 是 `missing`，不会被默认成通过。`PRD-ACC-010` 的后半句由 `release.yml` 承担：`docker-amd64` 把这一次构建的字节按 digest 推入 GHCR，`promote-docker` 只把该 digest 提升到版本 tag 并回读确认，`stage-release` 与 `attest` 再把它和 DMG、SBOM、许可包与两份 seccomp/AppArmor 宿主文件一起写进 identity 与 attestation。
+- **更新通道未配置**：`scripts/release/updater-signature.mjs` 只验证清单签名、拒绝未签名与降级包（`PKG-003` 的来源），`release` 已把它当作公开前的硬门禁，因此 `deploy/updater.pubkey` 不存在时发布会停在 `updater-public-key-missing`。产品侧仍缺 `tauri-plugin-updater` 依赖与 `tauri.conf.json` 的 updater 配置，也就是说即使签了清单，客户端也不会自动升级。
 - **正式法律评审与第三方许可闭合**：项目许可为 Apache-2.0，仓库根 `LICENSE`、`NOTICE`、`LICENSES/` 已生成，且由 `xtask licenses --check`（`xtask check` 的一部分，在 `contracts` job 运行）强制校验。仍未完成的是正式法律评审，以及 [`THIRD-PARTY.md`](THIRD-PARTY.md) §6.5 记录的容器镜像 digest、包级许可证证据、精确上游许可证文本与现有安全例外。
 - **merge queue 与 tag ruleset 未配置**：`main` 的 branch protection 已要求 `required` 检查通过；没有 merge queue，也没有只允许 release App 绕过 creations 的 tag ruleset。
 
@@ -178,11 +178,11 @@ Xray-core 以共享出站方式运行，多档案复用同一引擎进程与出�
 
 以下项目是发布入口可用前的人工配置或 CI 约束；在全部完成前，不得把 release workflow 当作公开发布入口。
 
-- **人工（wizard）— `release` environment**：在仓库设置受保护的 `release` environment，配置维护者审批者，并绑定 `macos-arm64`、`stage-release`、`promote-docker` 与 `release` jobs。环境只保存更新签名密钥，不保存 Apple 证书、Apple ID、Team ID 或 App-Specific Password。
-- **人工（wizard）— required secrets**：在 `release` environment 写入 `TAURI_SIGNING_PRIVATE_KEY`（更新私钥）与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（更新私钥口令）；使用 [`scripts/release/updater-keygen.sh`](../scripts/release/updater-keygen.sh) 在仓库外生成，绝不提交或打印私钥。
-- **CI — 更新签名使用**：release job 只能从 `release` environment 读取上述 secrets，为 Tauri 更新清单签名；PR、main 与普通测试 job 不得读取它们。Apple 代码签名不需要任何 secret，本仓库只使用 AdHoc 签名。
-- **人工（wizard）— `promote-docker` 绑定**：在 workflow 与 environment 设置中确认 `promote-docker` 绑定同一受保护 `release` environment，并要求每次单独重跑重新审批；它只能提升已验证 digest，不得重新构建或覆盖 GHCR tag。
+- **CI — 不绑定受保护 environment**：`release.yml` 的每个 job 都没有 `environment:`，所以凭据只能放在仓库级 secrets。`.github/release-environment-secrets.json` 声明本仓库允许出现的名字，`check-secrets` 拒绝任何 Apple 凭据与未声明的名字；Apple 代码签名不需要 secret，本仓库只使用 AdHoc 签名。
+- **人工（wizard）— 更新签名密钥**：用 [`scripts/release/updater-keygen.sh`](../scripts/release/updater-keygen.sh) 在仓库外生成密钥，把公钥提交为 `deploy/updater.pubkey`，私钥与口令作为仓库 secrets `TAURI_SIGNING_PRIVATE_KEY` 与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 写入。绝不提交或打印私钥。
+- **CI — 更新清单签名（PKG-003）**：`macos-arm64` 在 `build-bundle.sh` 之后用固定版本 `@tauri-apps/cli@2.11.0`（与 `@tauri-apps/api` 同版）对 `.app.tar.gz` 签名，把结果写回 `latest.json` 的 `darwin-aarch64.signature`，再用 `updater-signature.mjs` 验证；签名器由 `TAURI_SIGNING_PRIVATE_KEY` 与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 两个环境变量取密钥，密钥不上命令行。`deploy/updater.pubkey` 不在仓库时该步骤如实跳过并留下警告，`release` 在 `updater-public-key-missing` 上 fail closed；公钥已提交但私钥 secret 缺失时该 job 直接失败，不会产出未签名清单。
+- **CI — `promote-docker` 只提升**：它从 staged 记录读 digests，用 `imagetools create` 把已验证 digest 提到版本 tag，并回读确认 tag 解析到同一 digest；它不重新构建、不覆盖别的 digest，也不接触 tag 之外的任何发布状态。
 - **人工（wizard）— tag 保护**：配置两套针对 `v*` 的 ruleset：创建规则启用 Restrict creations，仅受保护 release App 可绕过；不可变规则启用 Restrict updates 与 Restrict deletions，bypass 为空。管理员、App 与 `GITHUB_TOKEN` 都不得改写或删除已存在 tag。
-- **CI — tag 与 release 边界**：workflow_dispatch 是唯一入口；`resolve-target`/`reserve` 固化 source SHA 与 reservation，只有最后的 `release` job 创建或验证 `vX.Y.Z` tag。未完成的骨架不得创建 tag、draft、GHCR tag 或公开 Release。
+- **CI — tag 与 release 边界**：workflow_dispatch 是唯一入口；`resolve-target`/`reserve` 固化 source SHA 与 reservation，只有最后的 `release` job 创建或验证 `vX.Y.Z` tag；`reserve` 只创建非 `v*` 的 draft，`promote-docker` 只动 GHCR tag。除了这一处，任何 job 都不得创建 tag 或公开 Release（`release-workflow.test.mjs` 断言发布步骤只出现在一个 job 里）。
 - **人工（wizard）— DMG 放行**：在干净 macOS 13+ 机器下载同一 run 的 DMG 与 `SHA256SUMS`，先校验 SHA-256，再按发布说明手动首次启动和升级；将结果和被测 DMG SHA-256 写入 draft 正文。通过“系统设置 → 隐私与安全性 → 仍要打开”或 `xattr -dr com.apple.quarantine /Applications/Mien.app` 放行；不得关闭系统级 Gatekeeper。任何重建 DMG 都要求重新测试。
-- **CI — 发布前门禁**：只有当前 DMG 的人工测试、GATE-001、artifact attestation、更新清单签名、checksums、identity 与 Docker promotion 全部绑定同一 source/digest 后，才允许公开 Release；这些实际步骤尚未在本仓库实现。
+- **CI — 发布前门禁**：只有当前 DMG 的人工测试、GATE-001、artifact attestation、更新清单签名、checksums、identity 与 Docker promotion 全部绑定同一 source/digest 后，才允许公开 Release。这条顺序由 `release.yml` 执行：`release` 的 `needs` 覆盖 `gate-release`、`attest`、`promote-docker`、`stage-release`，且公开前还要过 `check-manual-test` 与 `updater-signature.mjs`。

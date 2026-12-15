@@ -50,6 +50,12 @@ const USAGE = `usage:
   release-policy.mjs check-identity --record <release-identity.json> --resolved <resolved.json>
                              --manifest <manifest.json> [--report <out.json>]
   release-policy.mjs check-secrets --secrets <names.json> [--signing adhoc] [--report <out.json>]
+  release-policy.mjs reserve-plan --resolved <resolved.json> --run-id <id> [--out <draft.json>]
+  release-policy.mjs write-identity --resolved <resolved.json> --manifest <manifest.json>
+                             [--publication <publication.json>] [--generated-at <iso>]
+                             --out <release-identity.json>
+  release-policy.mjs check-manual-test --body <draft-body.md> --identity-record <release-identity.json>
+                             [--dmg-sha256 <sha256>] [--report <out.json>]
 
 Exit code 0 means every policy rule passed; 1 means the release is rejected; 2 is bad usage.`;
 
@@ -845,7 +851,11 @@ export const ARTIFACT_REQUIREMENTS = [
     key: "licenses",
     code: "missing-licenses-dir",
     description: "LICENSES/ bundle",
-    matches: (name) => name.startsWith("LICENSES/"),
+    // GitHub flattens a release asset name onto one path segment (`a/b` is
+    // stored as `a.b`), so the license bundle ships as one tarball whose name
+    // says what it is. An unpacked `LICENSES/` path stays acceptable for a
+    // manifest built from a directory that has not been uploaded yet.
+    matches: (name) => name.startsWith("LICENSES/") || name === "LICENSES.tar.gz",
   },
   {
     key: "seccomp",
@@ -987,7 +997,8 @@ export function expectedAttestationSubjects(manifest) {
         : null,
     xray:
       typeof manifest?.binaries?.xray?.sha256 === "string" ? manifest.binaries.xray.sha256 : null,
-    licenses: digestOf((name) => name.startsWith("LICENSES/")),
+    // Same shape as ARTIFACT_REQUIREMENTS: the uploaded bundle or the unpacked dir.
+    licenses: digestOf((name) => name.startsWith("LICENSES/") || name === "LICENSES.tar.gz"),
     apparmor: digestOf((name) => name === "mien-chromium.apparmor"),
   };
 }
@@ -1367,6 +1378,167 @@ function runCheckSecrets(options) {
   return emit({ ok: errors.length === 0, errors }, options);
 }
 
+/**
+ * The payload `reserve` sends to the GitHub API to create the draft reservation.
+ *
+ * The identity block is what makes the draft re-readable: `resolve` and
+ * `bind-reservation` find the reservation by parsing this body, so the draft is
+ * created with the block already inside it instead of being patched afterwards.
+ */
+export function reservationDraft({ resolution, runId } = {}) {
+  const errors = [];
+  if (!resolution || typeof resolution !== "object") {
+    return { ok: false, errors: ["resolved-missing: no resolution was supplied"], draft: null };
+  }
+  if (resolution.action !== "create") {
+    errors.push(
+      `resolved-not-new: this resolution is ${JSON.stringify(resolution.action)}; a recovery reuses the existing draft instead of creating one`,
+    );
+  }
+  if (typeof resolution.canonical_version !== "string") {
+    errors.push("resolved-version-missing: the resolution carries no canonical version");
+  }
+  if (!SHA_RE.test(String(resolution.source_sha ?? ""))) {
+    errors.push("resolved-source-missing: the resolution carries no source commit");
+  }
+  let tagName = null;
+  try {
+    tagName = reservationTagName(resolution.canonical_version, runId);
+  } catch (error) {
+    errors.push(messageOf(error));
+  }
+  if (errors.length > 0) return { ok: false, errors, draft: null };
+
+  const identity = {
+    policy_id: POLICY_ID,
+    release_target: resolution.release_target,
+    canonical_version: resolution.canonical_version,
+    source_sha: resolution.source_sha,
+  };
+  const draft = {
+    tag_name: tagName,
+    target_commitish: resolution.source_sha,
+    name: `Mien ${resolution.canonical_version} reservation`,
+    draft: true,
+    prerelease: false,
+    body: [
+      `Reservation for Mien ${resolution.canonical_version} (${resolution.release_target}) from ${resolution.source_sha}.`,
+      "",
+      "This draft holds the artifacts of a release candidate. It becomes the public",
+      "release under the version tag only after the manual DMG test is recorded",
+      "against the DMG SHA-256 in this body.",
+      "",
+      "NOTE: This identity binds policy, target, version and source. A recovery",
+      "reuses it; the same version from a different source is a conflict.",
+      "",
+      formatIdentityBlock(identity),
+      "",
+    ].join("\n"),
+  };
+  return { ok: true, errors, draft, identity };
+}
+
+function runReservePlan(options) {
+  if (typeof options.resolved !== "string") {
+    throw new PolicyError("usage", "reserve-plan needs --resolved");
+  }
+  const planned = reservationDraft({
+    resolution: readJsonIfPresent(options.resolved),
+    runId: options["run-id"],
+  });
+  console.log(JSON.stringify(planned.draft, null, 2));
+  if (typeof options.out === "string" && planned.draft) writeJson(options.out, planned.draft);
+  if (planned.ok) return 0;
+  for (const error of planned.errors) console.error(error);
+  return 1;
+}
+
+function runWriteIdentity(options) {
+  if (typeof options.resolved !== "string" || typeof options.manifest !== "string") {
+    throw new PolicyError("usage", "write-identity needs --resolved and --manifest");
+  }
+  if (typeof options.out !== "string") {
+    throw new PolicyError("usage", "write-identity needs --out");
+  }
+  const record = buildIdentityRecord({
+    resolution: readJsonIfPresent(options.resolved),
+    manifest: readJsonIfPresent(options.manifest),
+    publication:
+      typeof options.publication === "string" ? readJsonIfPresent(options.publication) : null,
+    generatedAt: options["generated-at"] ?? new Date().toISOString(),
+  });
+  writeJson(options.out, record);
+  return emit({ ok: true, errors: [], out: options.out }, options);
+}
+
+/**
+ * The manual test record, written into the draft body (`docs/RELEASE.md` §3.8).
+ *
+ * `release` may only publish a DMG somebody installed on a clean machine and
+ * launched, and only that DMG: the record has to name the bytes it passed.
+ */
+export const MANUAL_TEST_BLOCK_START = "<!-- mien-manual-dmg-test";
+
+export function parseManualTest(body) {
+  if (typeof body !== "string") return null;
+  const start = body.indexOf(MANUAL_TEST_BLOCK_START);
+  if (start === -1) return null;
+  const from = start + MANUAL_TEST_BLOCK_START.length;
+  const end = body.indexOf(IDENTITY_BLOCK_END, from);
+  if (end === -1) return null;
+  try {
+    const parsed = JSON.parse(body.slice(from, end));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A publication needs a passing record that names the DMG being published. */
+export function manualTestErrors(body, { dmgSha256 } = {}) {
+  const record = parseManualTest(body);
+  if (!record) {
+    return [
+      "manual-test-missing: the draft body has no mien-manual-dmg-test block; the DMG was never installed and launched on a clean machine",
+    ];
+  }
+  const errors = [];
+  if (!SHA256_RE.test(String(dmgSha256 ?? ""))) {
+    errors.push("manual-test-target-missing: no DMG digest was supplied to compare against");
+  } else if (record.dmg_sha256 !== dmgSha256) {
+    errors.push(
+      `manual-test-stale: the record tested ${JSON.stringify(record.dmg_sha256)}, this build ships ${dmgSha256}. A rebuilt DMG invalidates the record.`,
+    );
+  }
+  for (const field of ["tester", "tested_at"]) {
+    if (typeof record[field] !== "string" || record[field].trim() === "") {
+      errors.push(`manual-test-incomplete: ${field} is empty`);
+    }
+  }
+  for (const field of ["first_launch", "upgrade"]) {
+    if (record[field] !== "pass") {
+      errors.push(`manual-test-not-passed: ${field} is ${JSON.stringify(record[field])}`);
+    }
+  }
+  return errors;
+}
+
+function runCheckManualTest(options) {
+  if (typeof options.body !== "string") {
+    throw new PolicyError("usage", "check-manual-test needs --body");
+  }
+  const body = readFileSync(path.resolve(options.body), "utf8");
+  const dmgSha256 =
+    typeof options["dmg-sha256"] === "string"
+      ? options["dmg-sha256"]
+      : (() => {
+          const record = readJsonIfPresent(options["identity-record"]);
+          return record?.artifacts?.dmg?.sha256 ?? null;
+        })();
+  const errors = manualTestErrors(body, { dmgSha256 });
+  return emit({ ok: errors.length === 0, errors }, options);
+}
+
 export function main(argv = process.argv.slice(2)) {
   const { command, options } = parseArgs(argv);
   try {
@@ -1385,6 +1557,12 @@ export function main(argv = process.argv.slice(2)) {
         return runCheckIdentity(options);
       case "check-secrets":
         return runCheckSecrets(options);
+      case "reserve-plan":
+        return runReservePlan(options);
+      case "write-identity":
+        return runWriteIdentity(options);
+      case "check-manual-test":
+        return runCheckManualTest(options);
       default:
         console.error(USAGE);
         return 2;
