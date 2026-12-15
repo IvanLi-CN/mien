@@ -1136,4 +1136,31 @@ test("the manual test record must name the DMG being published", () => {
     };
     assert.match(manualTestErrors(block(broken), { dmgSha256: dmg }).join("\n"), code, field);
   }
+
+  // A first release has no earlier version, so that one field may say so - and only
+  // that field, and only when the caller counted zero published releases. Anything
+  // else keeps failing, so the exemption cannot become a way to skip the test.
+  const notApplicable = { ...passing, upgrade: "not_applicable" };
+  assert.deepEqual(
+    manualTestErrors(block(notApplicable), { dmgSha256: dmg, firstRelease: true }),
+    [],
+  );
+  assert.match(
+    manualTestErrors(block(notApplicable), { dmgSha256: dmg }).join("\n"),
+    /manual-test-not-passed/,
+  );
+  assert.match(
+    manualTestErrors(block({ ...passing, upgrade: "skipped" }), {
+      dmgSha256: dmg,
+      firstRelease: true,
+    }).join("\n"),
+    /manual-test-not-passed/,
+  );
+  assert.match(
+    manualTestErrors(block({ ...passing, first_launch: "not_applicable" }), {
+      dmgSha256: dmg,
+      firstRelease: true,
+    }).join("\n"),
+    /manual-test-not-passed/,
+  );
 });

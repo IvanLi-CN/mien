@@ -1495,7 +1495,7 @@ export function parseManualTest(body) {
 }
 
 /** A publication needs a passing record that names the DMG being published. */
-export function manualTestErrors(body, { dmgSha256 } = {}) {
+export function manualTestErrors(body, { dmgSha256, firstRelease = false } = {}) {
   const record = parseManualTest(body);
   if (!record) {
     return [
@@ -1515,10 +1515,22 @@ export function manualTestErrors(body, { dmgSha256 } = {}) {
       errors.push(`manual-test-incomplete: ${field} is empty`);
     }
   }
-  for (const field of ["first_launch", "upgrade"]) {
-    if (record[field] !== "pass") {
-      errors.push(`manual-test-not-passed: ${field} is ${JSON.stringify(record[field])}`);
-    }
+  if (record.first_launch !== "pass") {
+    errors.push(`manual-test-not-passed: first_launch is ${JSON.stringify(record.first_launch)}`);
+  }
+  // A first release has no earlier version to upgrade from, so demanding `pass`
+  // would leave 0.1.0 unpublishable and invite a record nobody ran. The exemption
+  // accepts exactly one other value and only when the caller counted zero published
+  // releases against the release listing - the claim and the fact are different
+  // inputs, so a later target cannot borrow it.
+  const upgradePassed =
+    record.upgrade === "pass" || (firstRelease === true && record.upgrade === "not_applicable");
+  if (!upgradePassed) {
+    errors.push(
+      `manual-test-not-passed: upgrade is ${JSON.stringify(record.upgrade)}${
+        firstRelease === true ? ' (a first release also accepts "not_applicable")' : ""
+      }`,
+    );
   }
   return errors;
 }
@@ -1535,7 +1547,10 @@ function runCheckManualTest(options) {
           const record = readJsonIfPresent(options["identity-record"]);
           return record?.artifacts?.dmg?.sha256 ?? null;
         })();
-  const errors = manualTestErrors(body, { dmgSha256 });
+  const errors = manualTestErrors(body, {
+    dmgSha256,
+    firstRelease: options["first-release"] === true,
+  });
   return emit({ ok: errors.length === 0, errors }, options);
 }
 
