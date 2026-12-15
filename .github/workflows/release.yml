@@ -527,10 +527,13 @@ jobs:
     name: attest (artifact provenance)
     needs: [stage-release]
     runs-on: ubuntu-latest
+    # `push-to-registry: true` writes the image attestation to GHCR, which needs
+    # packages: write; the OIDC token covers the signing itself.
     permissions:
       contents: read
       id-token: write
       attestations: write
+      packages: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

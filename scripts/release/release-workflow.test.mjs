@@ -127,7 +127,13 @@ test("write access belongs to the job that needs it, and to no other", () => {
     "stage-release": { contents: "write" },
     "docker-amd64": { contents: "read", packages: "write" },
     "promote-docker": { contents: "read", packages: "write" },
-    attest: { contents: "read", "id-token": "write", attestations: "write" },
+    // push-to-registry writes the image attestation to GHCR.
+    attest: {
+      contents: "read",
+      "id-token": "write",
+      attestations: "write",
+      packages: "write",
+    },
     release: { contents: "write" },
     // CI.md §7: the verification job flags a bad release, so it needs the release
     // and an issue; it is not a publication path (it sets prerelease, never draft).
@@ -142,6 +148,23 @@ test("write access belongs to the job that needs it, and to no other", () => {
       assert.equal(level, "read", `${name} must not request ${scope}: ${level}`);
     }
   }
+});
+
+// Pinning the map is not enough: the requirement follows from the step. A job that
+// writes attestations to a registry needs packages: write, and the failure shows
+// up only when a real release reaches that step.
+test("every job that pushes attestations to the registry can write packages", () => {
+  const pushing = [];
+  for (const [name, job] of Object.entries(workflow().jobs)) {
+    if (!JSON.stringify(job.steps ?? []).includes("push-to-registry")) continue;
+    pushing.push(name);
+    assert.equal(
+      job.permissions?.packages,
+      "write",
+      `${name} pushes to the registry without packages: write`,
+    );
+  }
+  assert.deepEqual(pushing, ["attest"], "the registry push moved; re-check its permission");
 });
 
 // Publication happens once. If a second job could flip `draft` to false or create
