@@ -250,6 +250,7 @@ jobs:
             case "$key" in
               kernel)
                 # The DMG carries the kernel; hash the executable the product runs.
+                mkdir -p "$CACHE/mnt"
                 hdiutil attach -nobrowse -readonly -mountpoint "$CACHE/mnt" "$CACHE/$name" >/dev/null
                 bin="$(ls -d "$CACHE"/mnt/Chromium.app/Contents/MacOS/Chromium 2>/dev/null || true)"
                 [[ -n "$bin" ]] || { echo "kernel layout unexpected in $name" >&2; exit 1; }
