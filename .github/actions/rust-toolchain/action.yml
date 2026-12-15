@@ -1,0 +1,31 @@
+name: Rust toolchain
+description: Restore the toolchain named by rust-toolchain.toml, install it only on a miss, and bound the install.
+# This action is the single implementation of "give a job the pinned Rust" shared by
+# every workflow. The install it wraps was the most expensive step of a macOS job:
+# `rustup` fetches the channel named by `rust-toolchain.toml` from the Rust CDN, which
+# took 14.5 minutes when healthy and consumed an entire 60-minute job cap on 2026-12-15
+# when the CDN stalled - the desktop build never started, and the job was killed as
+# cancelled rather than failing at the step that hung.
+#
+# Two things fix that and neither weakens a check:
+#   * the installed toolchains are content-addressed by `rust-toolchain.toml`, so the
+#     cache key is its blob hash; a hit skips the download entirely;
+#   * the install is bounded, so a stall fails the step with a message instead of
+#     silently eating the job's whole budget.
+runs:
+  using: composite
+  steps:
+    # `git hash-object` is the portable way to key this: `sha256sum` is missing on
+    # macOS and `shasum` is missing on the Linux images, but every job runs this after
+    # `actions/checkout`.
+    - name: Key the toolchain cache by rust-toolchain.toml
+      id: key
+      shell: bash
+      run: echo "hash=$(git hash-object rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ~/.rustup
+        key: rustup-${{ runner.os }}-${{ steps.key.outputs.hash }}
+        restore-keys: rustup-${{ runner.os }}-
+    - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+      timeout-minutes: 25
