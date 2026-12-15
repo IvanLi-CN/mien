@@ -23,15 +23,23 @@ BINARY=""
 OUT=""
 VERSION=""
 NOTES=""
+NESTED="fixtures"
+DMG_NAME=""
 
 usage() {
   cat <<'USAGE'
 Usage: build-bundle.sh --binary PATH --out DIR [--version X.Y.Z] [--notes TEXT]
+                       [--nested fixtures|none] [--dmg-name NAME]
 
   --binary   the release desktop binary (xtask desktop-build)
   --out      directory for the .app and the signing products
   --version  override the version from package.json
   --notes    extra sentence printed in the log, for environment facts
+  --nested   fixtures (default) exercises every signing role on stand-in bytes;
+             none ships the app without a nested kernel, which is how the host
+             resolves one at runtime (kernels/<version>/<platform> under the data
+             directory). A release build uses none.
+  --dmg-name DMG filename override (default <product>-<version>-<arch suffix>.dmg)
 USAGE
 }
 
@@ -45,6 +53,8 @@ while [ "$#" -gt 0 ]; do
     --out) [ "$#" -ge 2 ] || fail "--out needs a value"; OUT=$2; shift 2 ;;
     --version) [ "$#" -ge 2 ] || fail "--version needs a value"; VERSION=$2; shift 2 ;;
     --notes) [ "$#" -ge 2 ] || fail "--notes needs a value"; NOTES=$2; shift 2 ;;
+    --nested) [ "$#" -ge 2 ] || fail "--nested needs a value"; NESTED=$2; shift 2 ;;
+    --dmg-name) [ "$#" -ge 2 ] || fail "--dmg-name needs a value"; DMG_NAME=$2; shift 2 ;;
     --help|-h) usage; exit 0 ;;
     *) fail "unknown argument: $1" ;;
   esac
@@ -89,6 +99,11 @@ chmod +x "$APP/Contents/MacOS/mien-desktop"
 # a Mach-O, so a shell-script stand-in signs clean but silently carries none, and
 # the signer's "exactly the two JIT entitlements" check then fails. That is how
 # this fixture was wrong the first time.
+case "$NESTED" in
+  fixtures|none) ;;
+  *) fail "--nested must be fixtures or none, got: $NESTED" ;;
+esac
+
 TRUE_BIN=/usr/bin/true
 [ -x "$TRUE_BIN" ] || fail "cannot find a Mach-O binary to stand in for the payloads"
 fixture() {
@@ -96,16 +111,19 @@ fixture() {
   cp "$TRUE_BIN" "$APP/$1"
   chmod +x "$APP/$1"
 }
-fixture "Contents/Frameworks/Chromium"
-fixture "Contents/Frameworks/RendererHelper"
-fixture "Contents/Frameworks/OtherHelper"
-fixture "Contents/Resources/xray"
+if [ "$NESTED" = "fixtures" ]; then
+  fixture "Contents/Frameworks/Chromium"
+  fixture "Contents/Frameworks/RendererHelper"
+  fixture "Contents/Frameworks/OtherHelper"
+  fixture "Contents/Resources/xray"
+fi
 
 # A framework is a bundle, not a directory holding one executable: `codesign`
 # walks into any `*.framework` while sealing the app and refuses one that has no
 # resources but claims to. Give it the real shape so the fixture signs the same
 # way the shipped Chromium framework does.
 FRAMEWORK="$APP/Contents/Frameworks/Chromium Framework.framework"
+if [ "$NESTED" = "fixtures" ]; then
 mkdir -p "$FRAMEWORK/Versions/A/Resources"
 fixture "Contents/Frameworks/Chromium Framework.framework/Versions/A/Chromium Framework"
 cat > "$FRAMEWORK/Versions/A/Resources/Info.plist" <<'PLIST'
@@ -121,6 +139,7 @@ PLIST
 ln -s A "$FRAMEWORK/Versions/Current"
 ln -s "Versions/Current/Chromium Framework" "$FRAMEWORK/Chromium Framework"
 ln -s "Versions/Current/Resources" "$FRAMEWORK/Resources"
+fi
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -138,6 +157,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 MANIFEST="$OUT/signing-manifest.tsv"
+if [ "$NESTED" = "fixtures" ]; then
 cat > "$MANIFEST" <<'TSV'
 # role<TAB>path relative to .app<TAB>jit|none
 app	.	jit
@@ -148,25 +168,33 @@ helper	Contents/Frameworks/OtherHelper	none
 framework	Contents/Frameworks/Chromium Framework.framework/Versions/A/Chromium Framework	none
 xray	Contents/Resources/xray	none
 TSV
+else
+  # No nested payload to classify: the kernel and the engine are installed under
+  # the data directory, so the bundle is the app binary and nothing else.
+  cat > "$MANIFEST" <<'TSV'
+# role<TAB>path relative to .app<TAB>jit|none
+app	.	jit
+app-main	Contents/MacOS/mien-desktop	jit
+TSV
+fi
 
-# Name the artefact after the architecture that actually produced it. The shipped
-# target is arm64, but this account has no arm64 macOS runner (an arm64 label
-# resolves to `*-arm64-us-default` and is never assigned), so signing happens on
-# x86_64 hardware. A DMG called `macos-arm64` would be a lie about its bytes.
+# Name the artefact after the architecture that actually produced it. A release
+# build for a different architecture must not inherit this suffix.
 ARCH=$(uname -m)
 case "$ARCH" in
   arm64) SUFFIX=macos-arm64 ;;
   x86_64) SUFFIX=macos-x86_64 ;;
   *) fail "unknown host architecture: $ARCH" ;;
 esac
-echo "build-bundle: host=$ARCH suffix=$SUFFIX bundle=$PRODUCT version=$VERSION nested=fixtures${NOTES:+ notes=$NOTES}"
+: "${DMG_NAME:=$PRODUCT-$VERSION-$SUFFIX.dmg}"
+echo "build-bundle: host=$ARCH suffix=$SUFFIX bundle=$PRODUCT version=$VERSION nested=$NESTED dmg=$DMG_NAME${NOTES:+ notes=$NOTES}"
 
 "$SIGNER" \
   --app "$APP" \
   --manifest "$MANIFEST" \
   --output-dir "$OUT/products" \
   --version "$VERSION" \
-  --dmg-name "$PRODUCT-$VERSION-$SUFFIX.dmg"
+  --dmg-name "$DMG_NAME"
 
 # 这里的 Info.plist 是本脚本从 tauri.conf.json 写出来的，再读回来只能证明它是
 # 合法 plist，证明不了打包器会照做——写 LSMinimumSystemVersion 的是 `tauri build`，
@@ -176,7 +204,7 @@ plutil -lint "$APP/Contents/Info.plist" >/dev/null \
   || fail "the generated Info.plist is not a valid plist"
 echo "build-bundle: Info.plist LSMinimumSystemVersion=$MINIMUM (written here, not by the bundler)"
 
-DMG="$OUT/products/$PRODUCT-$VERSION-$SUFFIX.dmg"
+DMG="$OUT/products/$DMG_NAME"
 [ -s "$DMG" ] || fail "the signer did not produce $DMG"
 [ -s "$OUT/products/SHA256SUMS" ] || fail "the signer did not produce SHA256SUMS"
 pass "真实 hdiutil 产出 DMG 与 SHA256SUMS"

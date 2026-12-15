@@ -23,7 +23,7 @@
 | `.github/workflows/ci-pr.yml` | `pull_request` 的 `opened`、`synchronize`、`reopened`、`ready_for_review`；`merge_group` | `ci-pr-${{ github.event.pull_request.number || github.ref }}`，取消过期 candidate | PR candidate gate；`CI PR / required` 是唯一 required check |
 | `.github/workflows/ci-main.yml` | `push` 到 `main` | `ci-main`，不取消在途 run | mainline 完整验证、完整 e2e 与镜像 SBOM/漏洞扫描 smoke，并产出绑定该提交的 GATE-001 测试报告 |
 | `.github/workflows/security.yml` | 每周 `schedule` 与 `workflow_dispatch` | `security`，不取消在途 run | 依赖、镜像 SBOM 与已知漏洞复查 |
-| `.github/workflows/release.yml` | `workflow_dispatch`，输入 `release_target` | `release`，不取消 | 已实现的部分是 target 解析、draft reservation、`stage-policy` 与 `gate-release` 的 GATE-001 校验；`publish` 只 fail closed，不构建、不签名、不提升镜像、不打 tag、不发布。§4 描述的是目标链路 |
+| `.github/workflows/release.yml` | `workflow_dispatch`，输入 `release_target` | `release`，不取消 | 十个 job 全部实现：target 解析、draft reservation、arm64 DMG 构建与 AdHoc 签名、镜像按 digest 推送与提升、artifact attestation、GATE-001 与公开。公开前仍需两处维护者登记，见 [`RELEASE.md`](RELEASE.md) §8.1 |
 | `.github/workflows/reproducibility.yml` | `workflow_dispatch`；`pull_request`，paths 限定 `deploy/docker/**` 与相关脚本/自身；`ci-main.yml` 的 `repro` job 以 `uses:` 按提交调用 | `docker-repro-${{ github.event.pull_request.number || github.ref }}`，只在 `pull_request` 上取消过期 candidate | 两对独立双构建：探针 `Dockerfile.repro-probe` 与生产 `Dockerfile.server`（真实内核/Xray 资产），各自两个独立 runner/独立 builder 比对 OCI manifest digest；**不是** PR required check |
 
 `ci-pr.yml` 不监听 `pull_request.edited`；只有代码或 review-ready 状态变化才重新评估 required gate。`ci-main.yml` 与 `release.yml` 使用独立并发 namespace，不能被 PR 的取消策略误伤。
@@ -72,7 +72,7 @@ Gatekeeper 行为要 `spctl`。实现在 `cargo run -p xtask -- desktop-cold-sta
 
 发布由维护者手动触发，输入单个 `release_target`。工作流自己解析 canonical version、建立 draft reservation、验证 source 和 `CI Main / verify`，再构建和发布；不接受 tag push、PR label 或 main push 作为自动 trigger。完整 policy 见 [`RELEASE-POLICY.md`](RELEASE-POLICY.md)。
 
-本节是**目标**发布链路，不是当前实现。`release.yml` 目前只有 `resolve-target`、`reserve`、`stage-policy`、`gate-release` 和 `publish`（只失败）五个 job；下面的 `test`、`macos-arm64`、`docker-amd64`、`stage-release`、`attest`、`promote-docker`、`release`、`verify-release` 都还没有实现，所以在它们落地前任何版本都无法发布。缺口清单见 [`RELEASE.md`](RELEASE.md) §8.1。
+本节记录 `release.yml` 的实际 job，共十个：`resolve-target`、`reserve`、`macos-arm64`、`docker-amd64`、`stage-release`、`attest`、`gate-release`、`promote-docker`、`release`、`verify-release`。没有单独的 `test` job：GATE-001 的证据由 `CI Main` 在同一提交上产出，`gate-release` 只读地取回它。三处与早期目标链路的差异写在对应表格行里，并回链到 [`RELEASE.md`](RELEASE.md) §8.1。job 尚未绑定 `release` environment —— 绑定属 §10 的仓库设置项，门禁本身不依赖它，缺登记时照样 fail closed。
 
 ```mermaid
 flowchart TD
@@ -96,14 +96,14 @@ flowchart TD
 | --- | --- | --- |
 | `resolve-target` | 读取 `release_target` 和 trusted baseline（所有 `vX.Y.Z` tag 与 GitHub Release 的 SemVer 最大值，包含 prerelease 与已失效版本），解析 canonical version；先读取已有 reservation/identity，再执行 collision 检查；校验 `main` source、`CI Main / verify` | 不构建，不创建公开 release；完全匹配的同一 identity 允许 recovery；其他任何已有 tag/release 大于或等于 target 时 fail closed |
 | `reserve` | 创建或复用 draft GitHub Release，使用非 `v*` 的 reservation 标识作为 `tag_name`，写入 policy、target、version、source SHA 和 run ID；后续 job 从 reservation 读取 `source_sha` 并 checkout 该 SHA，不使用 main HEAD | 不构建，不创建 `vX.Y.Z`；同 version 不同 source 直接冲突 |
-| `test` | 使用 resolve-target 固定并由 reserve 确认的 source_sha 调用共享 CI，运行完整测试/e2e，输出逐 ID 的机器可读分报告 | 不读 draft、不接触发布 secrets、不构建发布物；失败不继续 |
-| `macos-arm64` | 在 `release` environment 中于 `source_sha` 上构建 Tauri 应用，下载并校验内核/Xray；应用、Chromium 内核与 renderer/GPU/utility helper 使用 JIT entitlements，其他 helper 逐个签名但不带 JIT，Xray/frameworks 不带；生成 DMG、SBOM、`LICENSE`/`NOTICE`/`LICENSES/`、entitlements 与更新清单，记录 DMG SHA-256 | identity 已记录 DMG digest 时跳过构建并复用已上传资产；重新构建使先前手动测试证据作废 |
-| `docker-amd64` | 先读取 draft identity；已绑定 digest 则复用，否则按 RELEASE §4 固定 SOURCE_DATE_EPOCH、BuildKit exporter 的 rewrite-timestamp=true 与 --provenance=false，隔离缓存独立构建两次 linux/amd64 并比对 digest；相等后只发布第一次产物为 staging tag，生成扫描/SBOM/许可/签名与可复现报告 | digest 不等、扫描失败或 identity 不符均不进入 stage-release |
-| `stage-release` | 在 `release` environment 中汇总产物到 draft，包含宿主侧 seccomp 与 AppArmor 发布物与 `LICENSE`/`NOTICE`/`LICENSES/`，校验 SHA-256/digest，写入 `release-identity.json` | 本次构建 digest 与 identity 已记录 digest 不一致时拒绝；draft 保持未公开，不创建 `v*` tag |
+| （无 `test` job） | GATE-001 的证据不在这里重跑：同一提交的 `CI Main` 已经跑完并产出 `release-gate-<sha>`，`gate-release` 只读地取回并校验它 | 该提交没有成功的 `CI Main` 时 `resolve-target` 就已经失败，不会走到这里 |
+| `macos-arm64` | 在 `macos-15`（arm64）上于 `source_sha` 构建 Tauri 应用，用 `build-bundle.sh --nested none` 组装并 AdHoc 签名应用本体（宿主运行期从数据目录解析内核，包内无嵌套 Chromium，见 [`RELEASE.md`](RELEASE.md) §8.1）；下载并校验钉住的 darwin/arm64 内核与 Xray 归档并记录摘要；生成 `Mien_<version>_aarch64.dmg`、SBOM、`LICENSE`/`NOTICE`/`LICENSES.tar.gz`、entitlements 与更新清单，记录 DMG SHA-256 | 重新构建会改变 DMG digest，先前的手动测试记录随即作废（`manual-test-stale`） |
+| `docker-amd64` | 构建 `linux/amd64` 生产镜像一次（`--provenance=false`、`--sbom=false`、`SOURCE_DATE_EPOCH` 取该提交时间），按 digest 推入 GHCR 为 `sha-<commit>`，digest 取自 builder metadata 的 `containerimage.digest`；可复现性判据不在这里重算，它由 `CI Main` 的双构建比对产出并被 `gate-release` 消费 | 推送失败或 digest 形状不对即不进入 `stage-release`；两次构建 digest 不等的结论来自 `CI Main`，出现在同一条 GATE-001 报告里 |
+| `stage-release` | 汇总产物到 draft，包含宿主侧 seccomp 与 AppArmor 发布物与 `LICENSE`/`NOTICE`/`LICENSES.tar.gz`，从字节重算 SHA-256/digest，写入 `release-identity.json` | 本次构建 digest 与 identity 已记录 digest 不一致时拒绝；draft 保持未公开，不创建 `v*` tag |
 | `attest` | 对 DMG、内核与 Xray-core 二进制、容器 digest、SBOM、许可包、seccomp 文件和 AppArmor profile 生成 GitHub artifact attestation；无跳过分支 | attestation 失败或缺失则不进入 promote-docker，不公开 release |
-| `gate-release` | 按 dispatch 的 source SHA 读取同一提交 `CI Main` 的 `release-gate-<sha>` artifact，断言 SHA 绑定后只读执行 GATE-001 校验；不依赖 `stage-policy` | 报告缺失、属于别的 SHA 或校验不通过即失败，阻断 publish；打包、attestation 与人工 DMG 测试证据仍未实现 |
-| `promote-docker`（阶段 7） | 重验 gate-release 的完整通过报告和 identity；读取 GHCR vX.Y.Z tag，缺失才创建，存在仅在 source identity 与 digest 均相同时幂等成功，禁止覆盖不同内容；绑定 release environment | 门禁缺失/漂移、registry 无法读取或 tag 冲突时停止，不公开 release |
-| `release`（阶段 8） | 重验 GATE-001 报告、draft identity、DMG 手动测试与 promotion digest 后创建或验证 tag 并公开；绑定 release environment | 缺证据、过期 waiver、source/digest 漂移或门禁失败均拒绝；单独重跑也重验 |
+| `gate-release` | 按 dispatch 的 source SHA 读取同一提交 `CI Main` 的 `release-gate-<sha>` artifact，断言 SHA 绑定后只读执行 GATE-001 校验；不依赖 `stage-policy` | 报告缺失、属于别的 SHA 或校验不通过即失败，阻断 `release`；打包与 attestation 证据由 `stage-release`/`attest` 独立判定，人工 DMG 测试由 `release` 判定 |
+| `promote-docker`（阶段 7） | 重验 gate-release 的完整通过报告和 identity；读取 GHCR vX.Y.Z tag，缺失才创建，存在仅在 source identity 与 digest 均相同时幂等成功，禁止覆盖不同内容 | 门禁缺失/漂移、registry 无法读取或 tag 冲突时停止，不公开 release |
+| `release`（阶段 8） | 重验 GATE-001 报告、draft identity、DMG 手动测试与 promotion digest，并校验更新清单签名后创建或验证 tag 并公开 | 缺证据、过期 waiver、source/digest 漂移或门禁失败均拒绝；单独重跑也重验 |
 | `verify-release` | 下载公开资产，校验 checksums、SBOM、`LICENSE`/`NOTICE`/`LICENSES/`、seccomp/AppArmor 发布物、AdHoc 签名、entitlements、更新清单和 identity | 标记 release 无效；不得静默忽略 |
 
 tag 在 `release` job 才创建或验证，workflow 不接受 tag push 作为入口。失败后使用相同 `release_target` 和相同 `source_sha` 重跑：先读取已有 reservation 和 identity，checkout reservation 的 `source_sha`；identity 已记录某产物 digest 时对应构建 job 跳过，`stage-release` 遇到 digest 不一致即拒绝，不重新分配版本，不创建 successor。release 资产保持不可变，回滚使用上一版本 release，不覆盖已发布文件。

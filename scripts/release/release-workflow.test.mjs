@@ -56,6 +56,10 @@ test("every policy rule is invoked by the workflow", () => {
     "release-policy.mjs check-manifest",
     "release-policy.mjs check-attestation",
     "release-policy.mjs check-secrets",
+    "release-policy.mjs reserve-plan",
+    "release-policy.mjs write-identity",
+    "release-policy.mjs check-identity",
+    "release-policy.mjs check-manual-test",
     "test:release-policy",
     "test:release-policy-plumbing",
     "rehearsal.mjs",
@@ -71,10 +75,26 @@ test("the resolution is pinned and reused, not recomputed from a moving main", (
     step.uses?.startsWith("actions/checkout"),
   );
   assert.equal(reserveCheckout.with.ref.includes("needs.resolve-target.outputs.source_sha"), true);
-  const stageCheckout = document.jobs["stage-policy"].steps.find((step) =>
-    step.uses?.startsWith("actions/checkout"),
-  );
-  assert.equal(stageCheckout.with.ref.includes("needs.resolve-target.outputs.source_sha"), true);
+  // Every job that touches a source file checks out the bound commit. A job on a
+  // moving ref could build bytes the resolution never named.
+  for (const name of [
+    "reserve",
+    "macos-arm64",
+    "docker-amd64",
+    "stage-release",
+    "gate-release",
+    "release",
+    "verify-release",
+  ]) {
+    const checkout = document.jobs[name].steps.find((step) =>
+      step.uses?.startsWith("actions/checkout"),
+    );
+    assert.ok(checkout, `${name} must check out the bound commit`);
+    assert.ok(
+      String(checkout.with?.ref ?? "").includes("needs.resolve-target.outputs.source_sha"),
+      `${name} must check out the dispatched source SHA`,
+    );
+  }
 });
 
 test("the release environment holds no signing credential beyond reading a declared list", () => {
@@ -96,43 +116,84 @@ test("the release environment holds no signing credential beyond reading a decla
   }
 });
 
-test("no job claims write permission", () => {
+// Writing is the point of a release pipeline, so the rule is not "nobody writes"
+// but "each job writes exactly what it is responsible for". A job that quietly
+// gained `contents: write` could rewrite a release it did not build.
+test("write access belongs to the job that needs it, and to no other", () => {
   const document = workflow();
   assert.equal(document.permissions.contents, "read");
+  const expected = {
+    reserve: { contents: "write" },
+    "stage-release": { contents: "write" },
+    "docker-amd64": { contents: "read", packages: "write" },
+    "promote-docker": { contents: "read", packages: "write" },
+    attest: { contents: "read", "id-token": "write", attestations: "write" },
+    release: { contents: "write" },
+  };
+  for (const [name, wanted] of Object.entries(expected)) {
+    assert.deepEqual(document.jobs[name].permissions, wanted, `${name} permissions moved`);
+  }
   for (const [name, job] of Object.entries(document.jobs)) {
+    if (Object.hasOwn(expected, name)) continue;
     for (const [scope, level] of Object.entries(job.permissions ?? {})) {
-      assert.equal(level, "read", `${name} requests ${scope}: ${level}`);
+      assert.equal(level, "read", `${name} must not request ${scope}: ${level}`);
     }
   }
 });
 
-test("the workflow does not build, tag, push or publish anything", () => {
-  const scripts = allRunScripts(workflow());
-  for (const forbidden of [
-    "git tag",
-    "git push",
-    "gh release create",
-    "gh release edit",
-    "docker push",
-    "cargo build",
-    "tauri build",
-    "bunx tauri",
-    "cosign",
-    "gh attestation",
-    "notarytool",
-    "stapler",
-  ]) {
-    assert.ok(!scripts.includes(forbidden), `the workflow runs \`${forbidden}\``);
+// Publication happens once. If a second job could flip `draft` to false or create
+// a tag, the evidence gates in `release` would only cover one of the two paths.
+test("the only publishing step is `release`, and evidence gates it", () => {
+  const document = workflow();
+  const publishing = [];
+  for (const [name, job] of Object.entries(document.jobs)) {
+    const body = (job.steps ?? []).map((step) => step.run ?? "").join("\n");
+    if (/draft=false|gh release create|git tag /.test(body)) publishing.push(name);
+  }
+  assert.deepEqual(publishing, ["release"], "publication must happen in exactly one job");
+
+  const release = (document.jobs.release.steps ?? []).map((step) => step.run ?? "").join("\n");
+  assert.match(release, /check-manual-test/, "release must check the manual DMG record");
+  assert.match(release, /updater-signature\.mjs/, "release must verify the updater signature");
+  assert.match(release, /tag-source-mismatch/, "release must refuse a tag on another commit");
+
+  const needs = document.jobs.release.needs;
+  for (const need of ["gate-release", "attest", "promote-docker", "stage-release"]) {
+    assert.ok(needs.includes(need), `release must wait for ${need}`);
   }
 });
 
-test("the publish job exists only to fail closed", () => {
+// The Docker half is two different claims: the build produced a digest, and the
+// promotion moved that digest without rebuilding. Mixing them would let a rebuild
+// be published under a digest the reproducibility evidence never covered.
+test("the image is built once and promoted, never rebuilt", () => {
   const document = workflow();
-  const publish = document.jobs.publish;
-  assert.ok(publish, "the publish boundary must exist so it cannot be assumed to have run");
-  const body = publish.steps.map((step) => step.run ?? "").join("\n");
-  assert.match(body, /exit 1/, "publish must exit non-zero");
-  assert.match(body, /not implemented/i);
+  const promote = (document.jobs["promote-docker"].steps ?? [])
+    .map((step) => step.run ?? "")
+    .join("\n");
+  assert.match(promote, /imagetools create/, "promotion must copy the verified digest");
+  assert.ok(!promote.includes("buildx build"), "promotion must not rebuild");
+  assert.match(promote, /promotion-mismatch/, "promotion must re-read the tag it wrote");
+
+  const docker = (document.jobs["docker-amd64"].steps ?? [])
+    .map((step) => step.run ?? "")
+    .join("\n");
+  assert.match(docker, /--push/, "the image has to reach the registry to have a digest");
+  assert.match(docker, /containerimage\.digest/, "the digest must come from builder metadata");
+});
+
+// SHA256SUMS is the artifact users check, so it has to be produced from the final
+// file set — after the identity record that it must also cover.
+test("stage-release recomputes every digest and attaches the artifacts", () => {
+  const document = workflow();
+  const body = (document.jobs["stage-release"].steps ?? [])
+    .map((step) => step.run ?? "")
+    .join("\n");
+  assert.match(body, /release-manifest\.mjs/);
+  assert.match(body, /write-identity/);
+  assert.match(body, /shasum -a 256 > SHA256SUMS/);
+  assert.match(body, /check-identity/);
+  assert.match(body, /uploads\.github\.com/);
 });
 
 // GATE-001 evidence is produced by `CI Main` and consumed here. Depending on
