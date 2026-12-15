@@ -68,6 +68,12 @@ Gatekeeper 行为要 `spctl`。实现在 `cargo run -p xtask -- desktop-cold-sta
 
 基础镜像的已知漏洞不进入门禁：那是上游 Debian 的发布节奏，不是本项目的义务。`PKG-007` 已从必需 ID 集合中删除。
 
+### 3.2 Rust 工具链
+
+所有 workflow 的 Rust 安装都走同一个复合 action `.github/actions/rust-toolchain/action.yml`：以 `rust-toolchain.toml` 的 blob hash 作 key 缓存 `~/.rustup`，命中即跳过下载。改动前每个 job 都从 Rust CDN 重装，健康时 14–24 分钟；2026-12-15 有一次停滞吃满 60 分钟上限，desktop 构建从未开始，job 以 `cancelled` 结束，挂住的 step 没有名字。命中缓存后 `macos desktop` 的工具链 step 从 24 分钟降到 11 分钟，整 job 28 分钟。
+
+复合 action 的 step 不接受 `timeout-minutes`（GitHub 在加载期报 `Unexpected value`，调用它的 job 一个 step 都不跑），所以超时上限只能放在调用处的 job 上：`macos-desktop` 是 75 分钟，专门让冷缓存那一次跑完并写入缓存——冷的那次跑不完，缓存永远补不上。`scripts/release/release-workflow.test.mjs` 校验 `.github/actions/*/action.yml` 的 step key 都落在复合 action 允许的集合内。
+
 ## 4. 发布流水线
 
 发布由维护者手动触发，输入单个 `release_target`。工作流自己解析 canonical version、建立 draft reservation、验证 source 和 `CI Main / verify`，再构建和发布；不接受 tag push、PR label 或 main push 作为自动 trigger。完整 policy 见 [`RELEASE-POLICY.md`](RELEASE-POLICY.md)。
