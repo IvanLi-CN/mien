@@ -124,6 +124,17 @@ test("write access belongs to the job that needs it, and to no other", () => {
   const document = workflow();
   assert.equal(document.permissions.contents, "read");
   const expected = {
+    // Draft releases are visible only with push access, and the recovery rule is a
+    // read of them. Without it the listing is empty, so every dispatch invents a new
+    // identity and leaves another `mien-reservation-*` draft behind. The job still
+    // only reads; this is the scope that reading drafts costs.
+    "resolve-target": {
+      contents: "write",
+      checks: "read",
+      "pull-requests": "read",
+      actions: "read",
+      packages: "read",
+    },
     reserve: { contents: "write" },
     "stage-release": { contents: "write" },
     "docker-amd64": { contents: "read", packages: "write" },
@@ -298,6 +309,23 @@ test("release artifacts keep one name across attempts", () => {
     }
   }
   assert.ok(uploads >= 8, "the release chain uploads every stage's record");
+});
+
+// A draft release is visible only to a token with push access, and recovery depends on
+// seeing one. With a read token the listing is `[]`, so the resolver called a live
+// reservation a new identity and created a second draft for the same version — the two
+// `mien-reservation-0.1.0-*` drafts from 2026-12-15. Reading is all these jobs do; the
+// write scope is what reading a draft costs.
+test("jobs that read the draft reservation hold a write-scoped token", () => {
+  const document = workflow();
+  const readers = [];
+  for (const [job, entry] of Object.entries(document.jobs)) {
+    const body = JSON.stringify(entry.steps ?? []);
+    if (!/releases\?per_page|releases\/\$RESERVATION_ID|RESERVATION_ID/.test(body)) continue;
+    readers.push(job);
+    assert.equal(entry.permissions?.contents, "write", `${job} must be able to see draft releases`);
+  }
+  assert.ok(readers.includes("resolve-target"), "the resolver lists the baseline releases");
 });
 
 // CI.md §7: a failed verification must neither leave a stable-looking release nor

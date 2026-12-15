@@ -50,7 +50,12 @@ jobs:
     name: resolve-target
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      # Draft releases are visible only to tokens with push access, and the
+      # recovery rule reads them: with a read token the listing came back as `[]`,
+      # the resolver called a live reservation a new identity and created a second
+      # draft for the same version (two `mien-reservation-0.1.0-*` on 2026-12-15).
+      # Every step in this job only reads; the scope is what reading drafts costs.
+      contents: write
       checks: read
       pull-requests: read
       actions: read
