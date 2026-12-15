@@ -279,6 +279,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      # 浏览器二进制来自 Azure CDN,而共享 runner 出网会连续超时:2026-12-15 有三次
+      # `e2e smoke` 卡在这里,重试三次全部失败后 `exit 100`。按 lockfile 缓存后,
+      # 命中就不碰 CDN,只补 apt 依赖;未命中仍走下面的下载+重试,真失败照样红。
+      - name: Cache the Playwright browser
+        id: playwright-browser
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('bun.lock') }}
       - name: Web shell smoke (headless)
         shell: bash
         env:
@@ -286,21 +295,23 @@ jobs:
         run: |
           if [[ -f package.json ]]; then
             bun install --frozen-lockfile
-            # Playwright 的浏览器二进制来自 Azure CDN，runner 出网偶发超时。
-            # 默认 30s 连接超时在共享 runner 上不够，且一次失败就让整个 PR 卡住，
-            # 所以放宽超时并重试三次；这不是掩盖失败，下载失败仍然会让 job 红。
             export PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=120000
-            for attempt in 1 2 3; do
-              if bunx playwright install --with-deps chromium; then
-                break
-              fi
-              if [[ "$attempt" == "3" ]]; then
-                echo 'playwright browser download failed after 3 attempts'
-                exit 1
-              fi
-              echo "playwright install failed (attempt $attempt), retrying"
-              sleep 15
-            done
+            if [[ "${{ steps.playwright-browser.outputs.cache-hit }}" == "true" ]]; then
+              # 二进制来自缓存;系统依赖仍在每次安装,apt 镜像比 CDN 稳。
+              bunx playwright install-deps chromium
+            else
+              for attempt in 1 2 3; do
+                if bunx playwright install --with-deps chromium; then
+                  break
+                fi
+                if [[ "$attempt" == "3" ]]; then
+                  echo 'playwright browser download failed after 3 attempts'
+                  exit 1
+                fi
+                echo "playwright install failed (attempt $attempt), retrying"
+                sleep 15
+              done
+            fi
             mkdir -p gate-evidence
             bun run test:e2e --reporter=list,json
           else
@@ -543,7 +554,8 @@ jobs:
           mkdir -p gate-evidence
           # `xtask` 只在本步成功时打印 `PASS desktop_cold_start_p95_within_budget`；
           # 它必须进 `gate-evidence/`，否则 GATE-001 取不到这条证据。
-          cargo run -q -p xtask -- desktop-cold-start --samples 5 \
+          # 20 个样本:nearest-rank 的 p95 在 n < 20 时恒等于最大值,一次环境抖动就判红。
+          cargo run -q -p xtask -- desktop-cold-start --samples 20 \
             | tee "$GITHUB_WORKSPACE/cold-start.txt" gate-evidence/shell-cold-start.txt
       - name: PKG-002 Gatekeeper refusal
         shell: bash
