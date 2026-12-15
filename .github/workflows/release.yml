@@ -123,7 +123,12 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release-resolution-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-resolution-${{ github.run_id }}
+          # One name per artifact across attempts, replaced in place: a rerun has to
+          # read what the previous attempt uploaded, which is what the recovery path
+          # in `docs/RELEASE.md` assumes. `-${{ github.run_attempt }}` in the name
+          # made a partial rerun fail on a missing artifact instead.
+          overwrite: true
           path: artifacts/
           if-no-files-found: ignore
 
@@ -147,7 +152,7 @@ jobs:
       - name: Download resolution
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release-resolution-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-resolution-${{ github.run_id }}
           path: artifacts
       - name: Validate the reservation binding
         env:
@@ -198,7 +203,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release-reserved-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-reserved-${{ github.run_id }}
+          overwrite: true
           path: artifacts/
           if-no-files-found: ignore
 
@@ -355,7 +361,8 @@ jobs:
       - name: Upload the macOS artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-macos-${{ github.run_id }}
+          overwrite: true
           path: |
             ${{ runner.temp }}/assets/
             ${{ runner.temp }}/signing.txt
@@ -440,7 +447,8 @@ jobs:
       - name: Upload the digest record
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release-docker-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-docker-${{ github.run_id }}
+          overwrite: true
           path: ${{ runner.temp }}/assets/docker-record.json
           if-no-files-found: error
 
@@ -462,17 +470,17 @@ jobs:
       - name: Download the resolution
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release-reserved-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-reserved-${{ github.run_id }}
           path: artifacts
       - name: Download the macOS artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-macos-${{ github.run_id }}
           path: macos
       - name: Download the container digest
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release-docker-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-docker-${{ github.run_id }}
           path: docker
       - name: Bind the artifacts to the identity
         env:
@@ -530,7 +538,8 @@ jobs:
       - name: Upload the staged assets
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-assets-${{ github.run_id }}
+          overwrite: true
           path: |
             assets/
             artifacts/manifest.json
@@ -561,7 +570,7 @@ jobs:
       - name: Download the staged assets
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-assets-${{ github.run_id }}
           path: staged
       - name: Read the container digest
         id: digest
@@ -604,7 +613,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release-attestation-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-attestation-${{ github.run_id }}
+          overwrite: true
           path: |
             staged/artifacts/attestation.json
             staged/artifacts/attestation-check.json
@@ -623,7 +633,7 @@ jobs:
       - name: Download the staged records
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-assets-${{ github.run_id }}
           path: staged
       - name: Promote the digest to the version tag
         env:
@@ -646,7 +656,8 @@ jobs:
       - name: Upload the promotion record
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release-promotion-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-promotion-${{ github.run_id }}
+          overwrite: true
           path: staged/artifacts/promotion.json
           if-no-files-found: error
 
@@ -673,7 +684,7 @@ jobs:
       - name: Download resolution
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release-resolution-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-resolution-${{ github.run_id }}
           path: artifacts
       - name: Locate the CI Main run for this commit
         id: main
@@ -711,7 +722,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: gate-release-report-${{ github.run_id }}-${{ github.run_attempt }}
+          name: gate-release-report-${{ github.run_id }}
+          overwrite: true
           path: gate-release-report.json
           if-no-files-found: ignore
 
@@ -732,7 +744,7 @@ jobs:
       - name: Download the staged assets
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-assets-${{ github.run_id }}
           path: staged
       - name: Updater manifest signature (PKG-003)
         run: |

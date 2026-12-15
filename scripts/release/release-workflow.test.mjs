@@ -273,6 +273,27 @@ test("stage-release recomputes every digest and attaches the artifacts", () => {
   assert.match(body, /uploads\.github\.com/);
 });
 
+// Recovery re-runs single jobs. An artifact name that encodes the attempt makes the
+// dependent job ask for a name the earlier attempt never produced — that is how the
+// first 0.1.0 dispatch died at stage-release with "Artifact not found for name:
+// release-reserved-...-2". One name, replaced in place.
+test("release artifacts keep one name across attempts", () => {
+  const document = workflow();
+  let uploads = 0;
+  for (const [job, entry] of Object.entries(document.jobs)) {
+    for (const step of entry.steps ?? []) {
+      if (!String(step.uses ?? "").startsWith("actions/upload-artifact")) continue;
+      uploads += 1;
+      assert.equal(step.with?.overwrite, true, `${job} must overwrite its artifact`);
+      assert.ok(
+        !String(step.with?.name ?? "").includes("run_attempt"),
+        `${job} artifact name must not encode the attempt`,
+      );
+    }
+  }
+  assert.ok(uploads >= 8, "the release chain uploads every stage's record");
+});
+
 // CI.md §7: a failed verification must neither leave a stable-looking release nor
 // fail silently, so the job flags the release and files an issue naming the run.
 test("verify-release invalidates the release instead of failing quietly", () => {
