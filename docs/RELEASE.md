@@ -54,7 +54,7 @@
 
 ## 3. macOS 发布
 
-1. 在 reservation 的 `source_sha` 上于 macOS arm64 runner 构建 `aarch64-apple-darwin`，运行完整 CI。
+1. 在 reservation 的 `source_sha` 上交叉编译 `aarch64-apple-darwin`：本账户拿不到 arm64 托管 runner，发布构建跑在 `macos-15-intel`，产物架构由 `file` 断言为 arm64。完整 CI 另行运行。
 2. 下载并校验 fingerprint-chromium 148 DMG；解压内核；计算最终二进制 SHA-256。
 3. 下载并校验 Xray-core v26.11.9 macOS ARM64；计算最终二进制 SHA-256。
 4. 先对 Chromium 内核及其 renderer/GPU/utility helper、Xray 和 frameworks 做 AdHoc 签名，再签应用。Chromium 内核与每个 helper 使用 `codesign --force --sign - --timestamp=none --options runtime --entitlements mien-desktop/entitlements.plist`；Xray 与 frameworks 使用同一命令但不传 entitlements；不使用 `--deep` 代替逐个签名。
@@ -146,9 +146,9 @@ Xray-core 以共享出站方式运行，多档案复用同一引擎进程与出�
 
 ### 8.1 阻断发布
 
-- **发布链已落地，公开仍卡在两处只有维护者能完成的登记**：`release.yml` 现在会创建 draft reservation、在 `macos-15`（arm64）上构建并 AdHoc 签名 DMG、生成 SBOM、按 digest 推送并提升 GHCR 镜像、为 DMG/许可包/seccomp/AppArmor/SBOM/容器 digest 生成 artifact attestation，并在同一 draft 上写入 `release-identity.json`。`release` 仍拒绝公开，除非两件事同时成立：`deploy/updater.pubkey` 已在仓库且 `latest.json` 通过它的签名校验；draft 正文里有绑定**当前** DMG SHA-256 的手动首次启动/升级记录。缺一即 `updater-public-key-missing` 或 `manual-test-missing` 失败，不存在半公开状态。
+- **发布链已落地，公开仍卡在两处只有维护者能完成的登记**：`release.yml` 现在会创建 draft reservation、在 `macos-15-intel` 上交叉编译 aarch64 并 AdHoc 签名 DMG、生成 SBOM、按 digest 推送并提升 GHCR 镜像、为 DMG/许可包/seccomp/AppArmor/SBOM/容器 digest 生成 artifact attestation，并在同一 draft 上写入 `release-identity.json`。`release` 仍拒绝公开，除非两件事同时成立：`deploy/updater.pubkey` 已在仓库且 `latest.json` 通过它的签名校验；draft 正文里有绑定**当前** DMG SHA-256 的手动首次启动/升级记录。缺一即 `updater-public-key-missing` 或 `manual-test-missing` 失败，不存在半公开状态。
 - **DMG 不含嵌套内核，这是与 §3.4 的一处刻意差异**：宿主在运行期从数据目录 `kernels/<version>/<platform>/` 解析内核（`src-tauri/src/state.rs`），所以发布包只有应用本体（`build-bundle.sh --nested none`），没有可逐个签名的嵌套 Chromium。发布会同时下载并校验钉住的 fingerprint-chromium 148 与 Xray v26.11.9 darwin/arm64 资产（`scripts/release/macos-assets.mjs`），把归档作为发布资产随包提供并纳入 attestation；§3.4 按嵌套内核写的签名步骤因此暂时不适用。
-- **arm64 runner 可用（此前记录有误）**：`macos-15` 在本账户能正常调度，发布构建因此原生产出 `Mien_<version>_aarch64.dmg`。`macos desktop` 仍跑在 `macos-15-intel`，因为 PERF-001 的预算与 PKG-002 的判据都跟架构无关，换成 arm64 会移动已记录的基准。
+- **arm64 托管 runner 不可用（此前记录有误，2026-12-15 由 0.1.0 发布尝试推翻）**：`runs-on: macos-15` 在本账户排队约 15 分钟后以 `cancelled` 结束，注释为 `The job was not acquired by Runner of type hosted even after multiple attempts`，重试一次同样无法获得机器。发布因此改为在 `macos-15-intel` 上 `rustup target add aarch64-apple-darwin` 后交叉编译，并由 `file` 断言产物是 arm64——判据落在字节上，不落在宿主上；DMG 名称仍是 `Mien_<version>_aarch64.dmg`，因为包里确实是 aarch64。`macos desktop` 同样跑 `macos-15-intel`，PERF-001 与 PKG-002 的判据都与架构无关。
 - **生产镜像双构建已有证据、门禁也消费它；未实现的是发布动作本身**：`reproducibility.yml` 有两对 job，第二对构建 `Dockerfile.server` 本体（真实 fingerprint-chromium 与 Xray 归档、`cargo zigbuild` 交叉编译、`--target server`）并比对 digest；六次独立干净构建得到同一 digest，过程与参数见 [`spikes/docker/evidence/reproducibility.log`](spikes/docker/evidence/reproducibility.log)。`ci-main.yml` 的 `repro` job 按提交调用该 workflow，`compare-production` 只在 digest 相等时才写出 `PASS production_image_digest_equal_across_two_independent_builders`；这行与 `selftest.sh` 的 `PASS` 行同格式，经 `gate-evidence` 进入 `release-gate-<sha>`，所以 `PRD-ACC-010` 现在包含 Docker 这一半。digest 不相等或该 job 未跑时，这条 ID 是 `missing`，不会被默认成通过。`PRD-ACC-010` 的后半句由 `release.yml` 承担：`docker-amd64` 把这一次构建的字节按 digest 推入 GHCR，`promote-docker` 只把该 digest 提升到版本 tag 并回读确认，`stage-release` 与 `attest` 再把它和 DMG、SBOM、许可包与两份 seccomp/AppArmor 宿主文件一起写进 identity 与 attestation。
 - **更新通道未配置**：`scripts/release/updater-signature.mjs` 只验证清单签名、拒绝未签名与降级包（`PKG-003` 的来源），`release` 已把它当作公开前的硬门禁，因此 `deploy/updater.pubkey` 不存在时发布会停在 `updater-public-key-missing`。产品侧仍缺 `tauri-plugin-updater` 依赖与 `tauri.conf.json` 的 updater 配置，也就是说即使签了清单，客户端也不会自动升级。
 - **正式法律评审与第三方许可闭合**：项目许可为 Apache-2.0，仓库根 `LICENSE`、`NOTICE`、`LICENSES/` 已生成，且由 `xtask licenses --check`（`xtask check` 的一部分，在 `contracts` job 运行）强制校验。仍未完成的是正式法律评审，以及 [`THIRD-PARTY.md`](THIRD-PARTY.md) §6.5 记录的容器镜像 digest、包级许可证证据、精确上游许可证文本与现有安全例外。
