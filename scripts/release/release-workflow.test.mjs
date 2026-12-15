@@ -166,6 +166,30 @@ test("the only publishing step is `release`, and evidence gates it", () => {
   }
 });
 
+// PKG-003: the signature has to cover the archive that ships. `build-bundle.sh`
+// cannot sign it — the archive does not exist until it runs — so the job that
+// builds it signs it, and `release` only re-checks the result. A pinned signer
+// keeps the meaning of a published signature stable between runs.
+test("macos-arm64 signs the updater archive it ships", () => {
+  const job = workflow().jobs["macos-arm64"];
+  const steps = job.steps ?? [];
+  const body = steps.map((step) => step.run ?? "").join("\n");
+  assert.match(body, /signer sign/, "the archive must be signed where it is built");
+  assert.match(body, /@tauri-apps\/cli@\d+\.\d+\.\d+/, "the signer version must be pinned");
+  assert.match(
+    body,
+    /platforms\["darwin-aarch64"\]\.signature/,
+    "the result must reach latest.json",
+  );
+  assert.match(body, /updater-signature\.mjs/, "the signature must be verified before shipping");
+  const signing = steps.find((step) => /signer sign/.test(step.run ?? ""));
+  assert.deepEqual(
+    Object.keys(signing.env ?? {}).sort(),
+    ["TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"],
+    "the key comes from the two Tauri environment variables, never the command line",
+  );
+});
+
 // The Docker half is two different claims: the build produced a digest, and the
 // promotion moved that digest without rebuilding. Mixing them would let a rebuild
 // be published under a digest the reproducibility evidence never covered.
