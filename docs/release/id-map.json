@@ -363,7 +363,7 @@
   ],
   "PKG-009": [
     "the only trigger is workflow_dispatch with a required release_target",
-    "the publish job exists only to fail closed",
+    "the only publishing step is `release`, and evidence gates it",
     "every policy rule is invoked by the workflow"
   ],
   "SEC-006": [
