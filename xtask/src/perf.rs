@@ -3,12 +3,17 @@
 //! 判据是「≤3 秒（macOS 桌面，不含内核首次解压）」。这里真的启动 release 二进制，
 //! 等它的窗口出现在屏幕上，取多次运行的 p95。
 //!
-//! 为什么不进 CI：窗口是否出现只有 macOS 的 WindowServer 知道，用 CGWindowList
-//! 读；GitHub 的 runner 没有它。判据本身也写的是「macOS 桌面」。因此这是一个人工
-//! 执行、可复跑的命令，而不是流水线的一步。
+//! 窗口是否出现只有 macOS 的 WindowServer 知道，用 CGWindowList 读。这个命令既能
+//! 在本机复跑，也由 `ci-reusable.yml` 的 `macos-desktop` job 执行：`macos-15-intel`
+//! 上有 WindowServer，判据看的也是「macOS 桌面」。
 //!
 //! 第一次运行会慢（页与二进制还在磁盘缓存外），所以首轮单独标注、不计入 p95：
 //! 判据说的是冷启动，但它要衡量的是产品，不是这台机器此刻的缓存状态。
+//!
+//! 样本数必须给足。`percentile_95` 是 nearest-rank 的 `ceil(0.95 * n)`，所以 `n < 20`
+//! 时 rank 恒等于 `n`，p95 退化成最大值：共享 runner 上一次卡顿就把整条流水线判红。
+//! 2026-12-15 就是这样红的——5 个样本里四次是 0.44s~0.53s，只有一次 8.6s。给到 20 个
+//! 样本，p95 才是「最慢的 5% 被排掉之后」的尾巴。
 
 use std::{
     path::{Path, PathBuf},
@@ -47,6 +52,12 @@ pub fn run(root: &Path, samples: usize) -> Result<()> {
 
     println!("binary: {}", app.display());
     println!("budget: {BUDGET:?}, samples: {samples} (first run is warm-up, excluded)");
+    if samples < 20 {
+        println!(
+            "note: {samples} samples put the nearest-rank p95 at the maximum; \
+             20 or more are needed for it to describe a tail"
+        );
+    }
 
     let mut warmup = None;
     let mut measured = Vec::with_capacity(samples);
@@ -193,5 +204,15 @@ mod tests {
     fn percentile_of_a_single_sample_is_that_sample() {
         let mut samples = vec![Duration::from_millis(42)];
         assert_eq!(percentile_95(&mut samples), Duration::from_millis(42));
+    }
+
+    // 20 个样本的 p95 是第 19 个，也就是最慢的那一次被排掉。
+    #[test]
+    fn percentile_of_twenty_samples_ignores_one_outlier() {
+        let mut samples: Vec<Duration> = (1..=19)
+            .map(|step| Duration::from_millis(step * 10))
+            .collect();
+        samples.push(Duration::from_millis(8_609));
+        assert_eq!(percentile_95(&mut samples), Duration::from_millis(190));
     }
 }
