@@ -295,10 +295,23 @@ fn namespace_probe() -> bool {
 
 /// 读取 Chromium 的 `DevToolsActivePort`，并确认端口只在 loopback 可连。
 pub async fn wait_for_cdp(user_data_dir: &Path, timeout: Duration) -> Result<u16, CoreError> {
+    wait_for_cdp_while(user_data_dir, timeout, || true).await
+}
+
+/// 同 [`wait_for_cdp`]，但内核已经退出时立刻返回超时错误。
+///
+/// 一个退出的进程不会再写 `DevToolsActivePort`。继续等满预算只会把崩溃报成
+/// 「超时」，并让调用方白等整段预算（`KERNEL-009` 的浸泡就是这样空转了十秒）。
+/// `still_alive` 由调用方给出：探针不认识进程模型，只负责等文件。
+pub async fn wait_for_cdp_while(
+    user_data_dir: &Path,
+    timeout: Duration,
+    mut still_alive: impl FnMut() -> bool,
+) -> Result<u16, CoreError> {
     let deadline = tokio::time::Instant::now() + timeout;
     let path = user_data_dir.join("DevToolsActivePort");
     loop {
-        if tokio::time::Instant::now() >= deadline {
+        if tokio::time::Instant::now() >= deadline || !still_alive() {
             return Err(cdp_timeout());
         }
         if let Ok(text) = std::fs::read_to_string(&path) {

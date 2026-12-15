@@ -1061,11 +1061,19 @@ async fn a_readiness_exit_settles_through_stopping_to_crashed() {
     options.automation_api = true;
     let supervisor = RuntimeSupervisor::new(&root);
 
+    let waiting = Instant::now();
     let error = supervisor
         .start(options)
         .await
         .expect_err("a kernel that exits before readiness never reaches running");
     assert_eq!(error.code_str(), "RUNTIME_CDP_TIMEOUT");
+    // 内核已经退出，不会再写 `DevToolsActivePort`：此时继续等满就绪预算只会把
+    // 崩溃报成超时，并让用户白等（CI 上就是这样空转了十秒才说「CDP 未就绪」）。
+    assert!(
+        waiting.elapsed() < Duration::from_secs(5),
+        "an exited kernel must be reported without burning the readiness budget: {:?}",
+        waiting.elapsed()
+    );
 
     let row = supervisor.state("rt-readiness").expect("runtime row");
     assert_eq!(row.state, RuntimeState::Crashed);

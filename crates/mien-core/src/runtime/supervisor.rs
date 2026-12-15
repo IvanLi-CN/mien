@@ -970,8 +970,14 @@ impl RuntimeRecord {
         }
 
         if options.automation_api {
-            match probe::wait_for_cdp(&options.data_dir.join("chrome"), Duration::from_secs(10))
-                .await
+            // 内核在等待期间退出时立刻失败：调用方眼见的内核已经死了，等满预算只是
+            // 把崩溃报成「超时」，并让调用方白等整段预算。
+            match probe::wait_for_cdp_while(
+                &options.data_dir.join("chrome"),
+                Duration::from_secs(10),
+                || self.kernel_exited(),
+            )
+            .await
             {
                 Ok(port) => self.set_cdp_port(port),
                 // A kernel that died while we waited for CDP never reached
