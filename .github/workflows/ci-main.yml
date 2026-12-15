@@ -180,6 +180,12 @@ jobs:
             --source-sha "$GITHUB_SHA" \
             --out release-gate.json
           jq -e --arg sha "$GITHUB_SHA" '.source_sha == $sha' release-gate.json >/dev/null
+      # 生成与校验必须同处一地。这份报告是 release.yml 的唯一输入，只生成不校验时，
+      # 一条真跑失败的门禁会被写成 fail 后静默上传，直到有人发版才发现——浸泡证据
+      # 因解析失配写成 fail 就是这样漏过去的。
+      - name: Refuse a report GATE-001 would reject
+        shell: bash
+        run: bun scripts/release/gate.mjs --check release-gate.json
       - name: Upload the GATE-001 report for the release gate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

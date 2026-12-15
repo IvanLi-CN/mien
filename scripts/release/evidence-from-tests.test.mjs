@@ -64,14 +64,16 @@ test("a qualified libtest name satisfies a bare mapping", () => {
 test("a test that prints under --nocapture still counts as passing", () => {
   const directory = mkdtempSync(path.join(tmpdir(), "mien-evidence-"));
   try {
-    // `--nocapture` 把测试自己的输出插进结果行，libtest 因此把 `ok` 挪到下一行。
-    // KERNEL-009 的浸泡用例正是这个形状；把它读成没跑过，会让一条真跑了 30 分钟
-    // 的判据永远缺证据。
+    // `--nocapture` 把测试自己的输出插进结果行，libtest 因此把 `ok` 挪到后面。
+    // KERNEL-009 的浸泡用例正是这个形状——它打印两行（就绪耗时、心跳结论）才 `ok`；
+    // 读成没跑过，会让一条真跑了 30 分钟的判据永远缺证据。只认「一行输出」的解析
+    // 曾经在这个形状上静默失配：CI Main 报告写成 fail，而没人校验那份报告。
     const libtest = path.join(directory, "libtest.txt");
     writeFileSync(
       libtest,
       "running 2 tests\n" +
-        "test continuous_browsing_for_thirty_minutes_does_not_crash ... soak: 180 beats over 1800s, no crash\n" +
+        "test continuous_browsing_for_thirty_minutes_does_not_crash ... soak: kernel ready in 25.145943319s\n" +
+        "soak: 180 beats over 1800s, no crash\n" +
         "ok\n" +
         "\n" +
         "test a_failing_one ... FAILED\n" +
