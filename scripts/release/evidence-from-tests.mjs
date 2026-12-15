@@ -68,9 +68,11 @@ if (args.results) {
   const { text, evidence } = readSource(args.results);
   // `--nocapture` 让测试自己的输出插进结果行，libtest 于是把它拆成两段：
   //   test the_name ... some printed text
+  //   another printed line
   //   ok
   // 没有输出时仍是经典的一行 `test the_name ... ok`。两种都要认，否则一个真跑
-  // 了 30 分钟的用例会因为「打印过东西」被当成没跑过。
+  // 了 30 分钟的用例会因为「打印过东西」被当成没跑过——打印几行都要认，否则
+  // 只是把失败门槛从「打印一行」挪到「打印两行」。
   let pending = null;
   for (const line of text.split("\n")) {
     const inline = line.match(/^test (\S+) \.\.\. ok\b/);
@@ -84,11 +86,25 @@ if (args.results) {
       pending = opened[1];
       continue;
     }
-    if (pending === null) continue;
     const trimmed = line.trim();
-    if (trimmed === "ok") record(pending, evidence);
-    // 只有紧邻的一行是结果；`FAILED`、panic 段都不是通过。
-    if (trimmed !== "") pending = null;
+    // 结构性行证明这段运行已经翻页，未决名等不到结论了：丢弃，不猜。
+    if (
+      trimmed.startsWith("test result:") ||
+      trimmed === "failures:" ||
+      /^running \d+ tests?$/.test(trimmed)
+    ) {
+      pending = null;
+      continue;
+    }
+    if (pending === null) continue;
+    if (trimmed === "ok") {
+      record(pending, evidence);
+      pending = null;
+      continue;
+    }
+    // `FAILED` 与 `ignored` 都不是通过；其余行是测试自己的输出，结果未到，保留未决名。
+    if (trimmed === "FAILED" || trimmed === "ignored" || trimmed.startsWith("bench:"))
+      pending = null;
   }
   sources.push("cargo test (libtest) across workspace, real-kernel, proxy e2e and soak runs");
 }

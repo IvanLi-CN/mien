@@ -191,6 +191,9 @@ test("CI Main produces the release-gate artifact that release.yml downloads", ()
     assert.ok(scripts.includes(flag), `the evidence job never passes ${flag}`);
   }
   assert.match(scripts, /--source-sha "\$GITHUB_SHA"/);
+  // release.yml 是唯一消费方：它按 SHA 取这份报告并交给 GATE-001。若 CI Main 只
+  // 生成不校验，fail 条目会随报告一起被静默上传。
+  assert.match(scripts, /gate\.mjs --check/, "CI Main must check the report it publishes");
 
   const upload = (job.steps ?? []).find((step) => step.uses?.startsWith("actions/upload-artifact"));
   assert.ok(upload, "the evidence job must upload the report");
