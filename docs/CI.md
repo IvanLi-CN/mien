@@ -54,6 +54,11 @@ Gatekeeper 行为要 `spctl`。实现在 `cargo run -p xtask -- desktop-cold-sta
 第一次排队很久不代表拿不到 runner：`macos-13` 那个已退役标签才是真的永远排不上，
 `macos-15-intel` 只是需要时间。判据是要看实际执行的，不是看排队的。
 
+`desktop-cold-start` 跑 `--samples 20`。p95 取 nearest-rank 的 `ceil(0.95 * n)`，样本少于
+20 时 rank 恒等于 `n`，也就是最大值——2026-12-15 那次 5 个样本里有四次 0.44s~0.53s、
+只有一次 8.6s，整条流水线就红在这一次共享 runner 的卡顿上。20 个样本之后 p95 才对应
+「最慢的 5% 已排掉」的尾巴，判据仍然在 3 秒上，不为抖动放宽。
+
 ### 3.1 镜像 SBOM
 
 `ci-main.yml` 的 `package-smoke` 与 `security.yml` 的 `container` 都调用同一个复合 action `.github/actions/container-evidence/action.yml`，因此原先恒跳过的两处容器检查收敛成一个实现；PR 的 `lint` job 另外静态校验该实现（`test:container` 与 `dockerfile.mjs check`）：
