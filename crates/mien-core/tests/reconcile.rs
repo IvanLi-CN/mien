@@ -326,13 +326,17 @@ async fn a_stable_run_resets_the_restart_ladder() {
     let script = root.join("flaky.sh");
     // 第一次立刻崩溃消耗一格阶梯；第二次先稳定运行再崩溃，重置计数；
     // 之后每次立刻崩溃。没有重置时第三次崩溃就会耗尽两格阶梯。
+    //
+    // 稳定窗口必须远大于「崩溃到被 monitor 看见」的延迟：立刻退出的脚本在共享
+    // runner 上可被测成活了上百毫秒（monitor 每 50ms 轮询，任务还会被抢占），
+    // 窗口只要和这个抖动同量级，每次崩溃都会被判成稳定，阶梯永远不耗尽。
     std::fs::write(
         &script,
         "#!/bin/sh\n\
          n=$(cat \"$0.count\" 2>/dev/null || echo 0)\n\
          n=$((n + 1))\n\
          echo \"$n\" > \"$0.count\"\n\
-         if [ \"$n\" -eq 2 ]; then sleep 1; fi\n\
+         if [ \"$n\" -eq 2 ]; then sleep 5; fi\n\
          exit 3\n",
     )
     .expect("script");
@@ -346,7 +350,7 @@ async fn a_stable_run_resets_the_restart_ladder() {
     );
     options.restart = RestartPolicy::with_delays(
         &[Duration::from_millis(100), Duration::from_millis(200)],
-        Duration::from_millis(500),
+        Duration::from_secs(2),
     );
     options.direct = true;
 
