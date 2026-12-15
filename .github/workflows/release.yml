@@ -766,10 +766,18 @@ jobs:
           mkdir -p artifacts
           gh api "repos/$GITHUB_REPOSITORY/releases/$RESERVATION_ID" --jq .body \
             > artifacts/draft-body.md
+          # A first release has nothing to upgrade from. The record is the claim; the
+          # release listing is the fact, so the flag is counted here rather than
+          # trusted from the body. The current draft is excluded by `draft==false`.
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '[.[]|select(.draft==false)]|length')
+          first_release=()
+          [ "$published" = "0" ] && first_release=(--first-release)
           node scripts/release/release-policy.mjs check-manual-test \
             --body artifacts/draft-body.md \
             --identity-record staged/assets/release-identity.json \
-            --report artifacts/manual-test.json
+            --report artifacts/manual-test.json \
+            "${first_release[@]}"
       - name: Create the version tag and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
