@@ -328,6 +328,22 @@ test("jobs that read the draft reservation hold a write-scoped token", () => {
   assert.ok(readers.includes("resolve-target"), "the resolver lists the baseline releases");
 });
 
+// The upgrade half of the manual test cannot exist for 0.1.0, so `release` counts
+// published releases before granting the exemption: the draft body is what a person
+// wrote, the listing is what is true.
+test("only a first release may record the upgrade as not applicable", () => {
+  const step = workflow().jobs.release.steps.find((entry) =>
+    /Manual DMG test/.test(entry.name ?? ""),
+  );
+  assert.ok(step, "the release job records a manual DMG test");
+  assert.match(step.run, /releases\?per_page=100/, "the count comes from the release listing");
+  assert.match(step.run, /draft==false/, "the current draft is not a published release");
+  // The assignment above proves nothing about the call: assert the expansion that
+  // actually reaches `check-manual-test`.
+  const call = step.run.slice(step.run.indexOf("check-manual-test"));
+  assert.match(call, /"\$\{first_release\[@\]\}"/, "the flag reaches the check");
+});
+
 // CI.md §7: a failed verification must neither leave a stable-looking release nor
 // fail silently, so the job flags the release and files an issue naming the run.
 test("verify-release invalidates the release instead of failing quietly", () => {

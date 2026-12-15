@@ -46,7 +46,7 @@
 - GATE-001 机器可读报告通过：`TEST-PLAN.md` 的固定 required ID 集合（含 `FP-001..013`、全部 `RT/API/SEC`，排除 Tier B `PROXY-007` 与 `PROXY-030`）中所有项均为 `pass`，或仅对允许逐项接受的 P1 使用带完整 waiver 记录的 `accepted`；没有任何缺失、`fail`、`error`、`skipped` 或缺少 waiver 的 `accepted`。
 - macOS 应用、嵌套 Chromium 内核及 renderer/GPU/utility helper 使用且只使用 Chromium JIT 的两项 entitlements；其他 helper 逐个 AdHoc 签名但不带 JIT；Xray-core/frameworks 不带 JIT。签名清单覆盖每个可执行文件，`codesign --verify --deep --strict`、`--options runtime`、`Signature=adhoc` 和角色级 entitlements 断言通过；真实页面加载通过，不要求公证或 Gatekeeper 成功。
 - `SHA256SUMS`、SBOM、`LICENSE`、`NOTICE`、`LICENSES/`、更新清单、宿主侧 seccomp 与 `mien-chromium` AppArmor 发布物、artifact attestation 完整；attestation 覆盖 DMG、内核与 Xray-core 二进制、容器 digest、SBOM、seccomp 文件、AppArmor profile 与许可包，是必选门禁，没有“仓库计划不支持则跳过”的例外。
-- `release` job 必须存在绑定当前 DMG SHA-256 的手动首次启动/升级通过记录；记录缺失、未通过或绑定旧 DMG 时拒绝公开。
+- `release` job 必须存在绑定当前 DMG SHA-256 的手动首次启动/升级通过记录；记录缺失、未通过或绑定旧 DMG 时拒绝公开。首版没有可升级的旧版本，升级一项记为 `not_applicable`；该豁免由 `release` 按已公开 Release 数量判定，记录本身不能声称为首版。
 - Docker 镜像扫描无未接受的高危/严重漏洞；镜像 digest 固定并签名。
 - MPL-2.0、BSD-3-Clause 与容器内 GPL 组件许可复核通过。
 - 项目自身许可证为 Apache-2.0；仓库根 `LICENSE` 与 `README` 链接就位（M4 门禁）。
