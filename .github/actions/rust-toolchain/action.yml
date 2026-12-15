@@ -1,5 +1,5 @@
 name: Rust toolchain
-description: Restore the toolchain named by rust-toolchain.toml, install it only on a miss, and bound the install.
+description: Restore the toolchain named by rust-toolchain.toml and install it only on a cache miss.
 # This action is the single implementation of "give a job the pinned Rust" shared by
 # every workflow. The install it wraps was the most expensive step of a macOS job:
 # `rustup` fetches the channel named by `rust-toolchain.toml` from the Rust CDN, which
@@ -7,11 +7,11 @@ description: Restore the toolchain named by rust-toolchain.toml, install it only
 # when the CDN stalled - the desktop build never started, and the job was killed as
 # cancelled rather than failing at the step that hung.
 #
-# Two things fix that and neither weakens a check:
-#   * the installed toolchains are content-addressed by `rust-toolchain.toml`, so the
-#     cache key is its blob hash; a hit skips the download entirely;
-#   * the install is bounded, so a stall fails the step with a message instead of
-#     silently eating the job's whole budget.
+# The installed toolchains are content-addressed by `rust-toolchain.toml`, so the cache
+# key is its blob hash: a hit skips the download, and the key moving is the only way a
+# cold install happens again. A stall still costs the job cap - composite steps take no
+# `timeout-minutes` (GitHub rejects the key outright), so the bound lives where the
+# action is called, in `macos-desktop`'s `timeout-minutes`.
 runs:
   using: composite
   steps:
@@ -28,4 +28,3 @@ runs:
         key: rustup-${{ runner.os }}-${{ steps.key.outputs.hash }}
         restore-keys: rustup-${{ runner.os }}-
     - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
-      timeout-minutes: 25
