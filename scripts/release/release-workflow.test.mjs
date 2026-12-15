@@ -215,9 +215,9 @@ test("macos-arm64 signs the updater archive it ships", () => {
 });
 
 // The DMG name asserts aarch64 and the policy accepts only that name. The runner is
-// Intel because this account has no hosted arm64 macOS machine, so the binary is
-// cross-compiled and the claim has to be checked on the bytes — asserting on
-// `uname -m` would either pass on an arm64 runner that never arrives or reject the
+// Intel because arm64 hosted capacity here loses the job two times in three, so the
+// binary is cross-compiled and the claim has to be checked on the bytes — asserting
+// on `uname -m` would either wait for a machine that never arrives or reject the
 // Intel runner that builds the right artefact.
 test("macos-arm64 cross-builds aarch64 and checks the claim on the binary", () => {
   const body = (workflow().jobs["macos-arm64"].steps ?? [])
