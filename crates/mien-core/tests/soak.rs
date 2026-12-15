@@ -79,6 +79,17 @@ fn options(binary: &Path, root: &Path, runtime_id: &str, sha: &str) -> RuntimeOp
     options
 }
 
+/// 内核的 stdout/stderr 只写进 `<data_dir>/logs/runtime.jsonl`，不进测试输出。
+/// 启动失败时把它带进 panic，否则 CI 里只剩一个错误码，看不出内核到底为什么没起来。
+fn kernel_log_tail(root: &Path, limit: usize) -> String {
+    let dir = root.join("soak").join("logs");
+    match mien_core::runtime::logs::RuntimeLogs::tail_from_dir(&dir, limit) {
+        Ok(lines) if !lines.is_empty() => lines.join("\n"),
+        Ok(_) => "(kernel log is empty)".to_owned(),
+        Err(error) => format!("(kernel log unreadable: {error})"),
+    }
+}
+
 /// 最小 CDP 客户端：只发 `Runtime.evaluate`。
 struct Cdp {
     stream: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
@@ -266,6 +277,7 @@ async fn continuous_browsing_for_thirty_minutes_does_not_crash() {
 
     // 产品在不能确认命名空间沙箱时 fail closed，这是设计。把它报成 BLOCKED 并返回，
     // 而不是让宿主限制伪装成产品缺陷；其余启动错误仍然 panic。
+    let waiting = Instant::now();
     let started = match supervisor
         .start(options(&binary, &root, "soak", &sha))
         .await
@@ -278,8 +290,15 @@ async fn continuous_browsing_for_thirty_minutes_does_not_crash() {
             );
             return;
         }
-        Err(error) => panic!("soak start: {error}"),
+        // 内核自己的 stderr 才是原因；只报错误码等于把诊断留给下一次复现。
+        Err(error) => panic!(
+            "soak start: {error}\n--- kernel log tail ---\n{}",
+            kernel_log_tail(&root, 40)
+        ),
     };
+    // 冷启动在繁忙 runner 上会明显变慢；带上这个数，下一次失败能直接看出是不是
+    // 就绪预算不够，而不是猜。
+    println!("soak: kernel ready in {:?}", waiting.elapsed());
     let port = started.cdp_port.expect("soak CDP port");
     let mut cdp = Cdp::attach(port).await.expect("attach CDP");
 
