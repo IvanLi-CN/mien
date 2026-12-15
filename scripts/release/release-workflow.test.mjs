@@ -82,6 +82,7 @@ test("the resolution is pinned and reused, not recomputed from a moving main", (
     "macos-arm64",
     "docker-amd64",
     "stage-release",
+    "attest",
     "gate-release",
     "release",
     "verify-release",
@@ -264,7 +265,10 @@ test("stage-release recomputes every digest and attaches the artifacts", () => {
     .join("\n");
   assert.match(body, /release-manifest\.mjs/);
   assert.match(body, /write-identity/);
-  assert.match(body, /sha256sum > SHA256SUMS/);
+  // Written outside `assets` and moved in: a redirect into the tree that `find`
+  // is walking is one file read and written in the same pipeline.
+  assert.match(body, /sha256sum > "\$RUNNER_TEMP\/sums"/);
+  assert.match(body, /mv "\$RUNNER_TEMP\/sums" assets\/SHA256SUMS/);
   assert.match(body, /check-identity/);
   assert.match(body, /uploads\.github\.com/);
 });

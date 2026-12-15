@@ -264,8 +264,15 @@ jobs:
             echo "deploy/updater.pubkey is committed but TAURI_SIGNING_PRIVATE_KEY is not configured" >&2
             exit 1
           }
-          archive="$(ls "$products"/*.app.tar.gz | head -1)"
-          [ -n "$archive" ] || { echo "no updater archive in $products" >&2; exit 1; }
+          # A glob, not `ls | head -1`: one archive is the contract, and zero or
+          # several has to fail here rather than sign whichever sorts first.
+          shopt -s nullglob
+          archives=("$products"/*.app.tar.gz)
+          [ ${#archives[@]} -eq 1 ] || {
+            echo "expected one updater archive in $products, found ${#archives[@]}" >&2
+            exit 1
+          }
+          archive="${archives[0]}"
           # The key and its password arrive as the two Tauri environment variables,
           # so no key material is ever passed on a command line.
           bunx --bun @tauri-apps/cli@2.11.0 signer sign "$archive"
@@ -286,7 +293,9 @@ jobs:
           set -euo pipefail
           mkdir -p "$CACHE" "$RUNNER_TEMP/records"
           node scripts/release/macos-assets.mjs print > "$CACHE/pins.tsv"
-          while IFS=$'\t' read -r key name url sha version; do
+          # The pinned digest and version are checked inside macos-assets.mjs; this
+          # loop only needs what it downloads.
+          while IFS=$'\t' read -r key name url _ _; do
             curl -fsSL --http1.1 --retry 5 --retry-all-errors --retry-delay 2 \
               -o "$CACHE/$name" "$url"
             case "$key" in
@@ -317,8 +326,13 @@ jobs:
         run: |
           set -euo pipefail
           brew install --quiet syft
-          app="$(ls -d "$RUNNER_TEMP/bundle"/*.app | head -1)"
-          syft "dir:$app" -o cyclonedx-json > "$RUNNER_TEMP/mien-app.cdx.json"
+          shopt -s nullglob
+          apps=("$RUNNER_TEMP/bundle"/*.app)
+          [ ${#apps[@]} -eq 1 ] || {
+            echo "expected one .app in $RUNNER_TEMP/bundle, found ${#apps[@]}" >&2
+            exit 1
+          }
+          syft "dir:${apps[0]}" -o cyclonedx-json > "$RUNNER_TEMP/mien-app.cdx.json"
           test -s "$RUNNER_TEMP/mien-app.cdx.json"
       - name: Collect the release assets
         env:
@@ -481,8 +495,11 @@ jobs:
             --out assets/release-identity.json
           # SHA256SUMS covers the released bytes, so it is produced after the
           # identity is written and before the manifest is finalized.
+          # Written outside the directory it describes: a redirect into `assets`
+          # while `find` walks it is the same file read and written in one pipeline.
           ( cd assets && find . -type f ! -name SHA256SUMS -printf '%P\n' | sort \
-              | xargs -d '\n' sha256sum > SHA256SUMS )
+              | xargs -d '\n' sha256sum > "$RUNNER_TEMP/sums" )
+          mv "$RUNNER_TEMP/sums" assets/SHA256SUMS
           node scripts/release/release-manifest.mjs \
             --assets assets --canonical "$VERSION" \
             --docker docker/docker-record.json \
@@ -525,7 +542,9 @@ jobs:
   # the policy names is attested from the bytes that were staged.
   attest:
     name: attest (artifact provenance)
-    needs: [stage-release]
+    # The checkout needs the bound commit, which is the resolution's output; without
+    # this the `needs.resolve-target` reference is empty at runtime.
+    needs: [resolve-target, stage-release]
     runs-on: ubuntu-latest
     # `push-to-registry: true` writes the image attestation to GHCR, which needs
     # packages: write; the OIDC token covers the signing itself.
@@ -595,7 +614,7 @@ jobs:
   # never overwrites another digest, and it re-reads the tag afterwards.
   promote-docker:
     name: promote-docker
-    needs: [stage-release, attest]
+    needs: [resolve-target, stage-release, attest]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -726,8 +745,13 @@ jobs:
             echo "signs latest.json, and this step checks that signature against the published archive." >&2
             exit 1
           fi
-          payload="$(ls staged/assets/*.app.tar.gz 2>/dev/null | head -1)"
-          [ -n "$payload" ] || { echo "updater payload archive is missing" >&2; exit 1; }
+          shopt -s nullglob
+          archives=(staged/assets/*.app.tar.gz)
+          [ ${#archives[@]} -eq 1 ] || {
+            echo "expected one updater archive in staged/assets, found ${#archives[@]}" >&2
+            exit 1
+          }
+          payload="${archives[0]}"
           node scripts/release/updater-signature.mjs \
             --manifest staged/assets/latest.json \
             --public-key deploy/updater.pubkey \
@@ -802,8 +826,13 @@ jobs:
       - name: The published updater manifest verifies against the committed key
         run: |
           set -euo pipefail
-          payload="$(ls published/*.app.tar.gz | head -1)"
-          [ -n "$payload" ] || { echo "the published release has no updater archive" >&2; exit 1; }
+          shopt -s nullglob
+          archives=(published/*.app.tar.gz)
+          [ ${#archives[@]} -eq 1 ] || {
+            echo "expected one updater archive in published, found ${#archives[@]}" >&2
+            exit 1
+          }
+          payload="${archives[0]}"
           node scripts/release/updater-signature.mjs \
             --manifest published/latest.json \
             --public-key deploy/updater.pubkey \
