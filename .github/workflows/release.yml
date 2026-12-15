@@ -237,6 +237,44 @@ jobs:
             --nested none \
             --dmg-name "Mien_${VERSION}_aarch64.dmg" \
             | tee "$RUNNER_TEMP/signing.txt"
+      # PKG-003: the updater manifest only becomes publishable once its signature
+      # verifies against the committed key. `build-bundle.sh` cannot do it — the
+      # `.app.tar.gz` that gets signed does not exist until it has run — so the
+      # archive is signed here and the result written back. The CLI is pinned to
+      # the version that matches `@tauri-apps/api`; a floating signer would change
+      # what a release signature means between runs.
+      - name: Sign the updater manifest (PKG-003)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          products="$RUNNER_TEMP/bundle/products"
+          if [ ! -f deploy/updater.pubkey ]; then
+            echo "deploy/updater.pubkey is not in the repository: latest.json ships unsigned," >&2
+            echo "and release will refuse to publish it (updater-public-key-missing). Every" >&2
+            echo "other artifact still reaches the draft so it can be inspected." >&2
+            exit 0
+          fi
+          [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || {
+            echo "deploy/updater.pubkey is committed but TAURI_SIGNING_PRIVATE_KEY is not configured" >&2
+            exit 1
+          }
+          archive="$(ls "$products"/*.app.tar.gz | head -1)"
+          [ -n "$archive" ] || { echo "no updater archive in $products" >&2; exit 1; }
+          # The key and its password arrive as the two Tauri environment variables,
+          # so no key material is ever passed on a command line.
+          bunx --bun @tauri-apps/cli@2.11.0 signer sign "$archive"
+          [ -s "$archive.sig" ] || { echo "the signer produced no $archive.sig" >&2; exit 1; }
+          jq --arg sig "$(cat "$archive.sig")" \
+            '.platforms["darwin-aarch64"].signature = $sig' \
+            "$products/latest.json" > "$RUNNER_TEMP/latest.next.json"
+          mv "$RUNNER_TEMP/latest.next.json" "$products/latest.json"
+          node scripts/release/updater-signature.mjs \
+            --manifest "$products/latest.json" \
+            --public-key deploy/updater.pubkey \
+            --payload "$archive" \
+            --platform darwin-aarch64
       - name: Fetch and record the pinned kernel and Xray builds
         env:
           CACHE: ${{ runner.temp }}/assets-in
@@ -676,9 +714,9 @@ jobs:
           if [ ! -f deploy/updater.pubkey ]; then
             echo "BLOCKED updater-public-key-missing: deploy/updater.pubkey is not in the repository." >&2
             echo "The updater manifest can only be published once it verifies against a key users can check." >&2
-            echo "Owner action: scripts/release/updater-keygen.sh, commit the .pub file as deploy/updater.pubkey." >&2
-            echo "The manifest is not signed in this workflow: macos-arm64 runs build-bundle.sh without" >&2
-            echo "--update-signature-file, so committing the key alone still stops at updater-signature below." >&2
+            echo "Owner action: scripts/release/updater-keygen.sh, commit the .pub file as deploy/updater.pubkey," >&2
+            echo "and store the private key as TAURI_SIGNING_PRIVATE_KEY with its password. macos-arm64 then" >&2
+            echo "signs latest.json, and this step checks that signature against the published archive." >&2
             exit 1
           fi
           payload="$(ls staged/assets/*.app.tar.gz 2>/dev/null | head -1)"
