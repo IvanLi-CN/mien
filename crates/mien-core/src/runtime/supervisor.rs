@@ -975,7 +975,7 @@ impl RuntimeRecord {
             match probe::wait_for_cdp_while(
                 &options.data_dir.join("chrome"),
                 Duration::from_secs(10),
-                || self.kernel_exited(),
+                || !self.kernel_exited(),
             )
             .await
             {
