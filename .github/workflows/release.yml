@@ -230,6 +230,10 @@ jobs:
           VERSION: ${{ needs.resolve-target.outputs.canonical_version }}
         run: |
           set -o pipefail
+          # The asset name asserts aarch64 and `release-policy.mjs` requires exactly
+          # that name, so the runner has to be the architecture the name claims. A
+          # wrong runner would otherwise publish x86_64 bytes under an arm64 name.
+          [ "$(uname -m)" = arm64 ] || { echo "this runner is $(uname -m), not arm64" >&2; exit 1; }
           bash scripts/release/build-bundle.sh \
             --binary src-tauri/target/release/mien-desktop \
             --out "$RUNNER_TEMP/bundle" \

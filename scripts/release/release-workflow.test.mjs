@@ -190,6 +190,17 @@ test("macos-arm64 signs the updater archive it ships", () => {
   );
 });
 
+// The DMG name asserts aarch64 and the policy accepts only that name, while
+// build-bundle.sh derives its own suffix from `uname -m` and the release passes
+// the name explicitly. Without the assertion an x86_64 runner would publish
+// x86_64 bytes under an arm64 name.
+test("macos-arm64 refuses to build on another architecture", () => {
+  const body = (workflow().jobs["macos-arm64"].steps ?? [])
+    .map((step) => step.run ?? "")
+    .join("\n");
+  assert.match(body, /\[ "\$\(uname -m\)" = arm64 \]/);
+});
+
 // The Docker half is two different claims: the build produced a digest, and the
 // promotion moved that digest without rebuilding. Mixing them would let a rebuild
 // be published under a digest the reproducibility evidence never covered.
