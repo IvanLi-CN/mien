@@ -485,7 +485,13 @@ jobs:
     if: always() && (inputs.job == 'all' || inputs.job == 'macos-desktop')
     continue-on-error: false
     # 退出路径用例需要另编译一套 test profile 的 Tauri 依赖，留出额外余量。
-    timeout-minutes: 60
+    # 60 分钟是量出来的上限，不是留白：冷缓存时 Rust CDN 装工具链 24 分钟、
+    # release 构建 29 分钟、宿主套件 7 分钟，合计 61 分钟，于是 step 8 之后被
+    # 直接 cancel（49612299787），host suites 从未执行，缓存也来不及保存——
+    # 这形成一个死循环，冷的那次永远跑不完、缓存永远补不上。
+    # `./.github/actions/rust-toolchain` 命中缓存后装工具链约 1 分钟，届时本 job
+    # 约 39 分钟；这 75 分钟只为让冷的那一次跑完并写入缓存，之后可以回调。
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: ./.github/actions/rust-toolchain
