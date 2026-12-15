@@ -191,7 +191,7 @@ test("stage-release recomputes every digest and attaches the artifacts", () => {
     .join("\n");
   assert.match(body, /release-manifest\.mjs/);
   assert.match(body, /write-identity/);
-  assert.match(body, /shasum -a 256 > SHA256SUMS/);
+  assert.match(body, /sha256sum > SHA256SUMS/);
   assert.match(body, /check-identity/);
   assert.match(body, /uploads\.github\.com/);
 });

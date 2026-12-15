@@ -440,7 +440,7 @@ jobs:
           # SHA256SUMS covers the released bytes, so it is produced after the
           # identity is written and before the manifest is finalized.
           ( cd assets && find . -type f ! -name SHA256SUMS -printf '%P\n' | sort \
-              | xargs -d '\n' shasum -a 256 > SHA256SUMS )
+              | xargs -d '\n' sha256sum > SHA256SUMS )
           node scripts/release/release-manifest.mjs \
             --assets assets --canonical "$VERSION" \
             --docker docker/docker-record.json \
@@ -745,7 +745,7 @@ jobs:
         run: |
           set -euo pipefail
           cd published
-          shasum -a 256 -c SHA256SUMS
+          sha256sum -c SHA256SUMS
       - name: The published identity names these bytes
         run: |
           set -euo pipefail
