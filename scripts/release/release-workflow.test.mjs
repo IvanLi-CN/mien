@@ -8,7 +8,7 @@
 // the negative: no job builds, tags, pushes or publishes, and the one job that
 // would publish fails closed.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -346,6 +346,42 @@ test("only a first release may record the upgrade as not applicable", () => {
 
 // CI.md §7: a failed verification must neither leave a stable-looking release nor
 // fail silently, so the job flags the release and files an issue naming the run.
+// A composite action takes a narrower step schema than a workflow, and a key it does
+// not allow fails at *load* time for every job that calls the action - "Unexpected
+// value 'timeout-minutes'" took down five jobs in eight seconds with no step of the
+// action ever running. Cheaper to reject the key here than in a run.
+test("composite actions use only the step keys GitHub accepts", () => {
+  const allowed = new Set([
+    "name",
+    "id",
+    "if",
+    "uses",
+    "run",
+    "shell",
+    "env",
+    "with",
+    "working-directory",
+    "continue-on-error",
+  ]);
+  const directory = path.join(ROOT, ".github", "actions");
+  const actions = readdirSync(directory).filter((name) =>
+    existsSync(path.join(directory, name, "action.yml")),
+  );
+  assert.ok(actions.length > 0, "the repository ships composite actions");
+  for (const name of actions) {
+    const document = parse(readFileSync(path.join(directory, name, "action.yml"), "utf8"));
+    assert.equal(document.runs?.using, "composite", `${name} is a composite action`);
+    for (const step of document.runs.steps ?? []) {
+      for (const key of Object.keys(step)) {
+        assert.ok(
+          allowed.has(key),
+          `${name} step ${step.name ?? step.uses} uses a key GitHub rejects there: ${key}`,
+        );
+      }
+    }
+  }
+});
+
 test("verify-release invalidates the release instead of failing quietly", () => {
   const body = (workflow().jobs["verify-release"].steps ?? [])
     .map((step) => step.run ?? "")
