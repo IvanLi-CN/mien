@@ -178,10 +178,10 @@ Xray-core 以共享出站方式运行，多档案复用同一引擎进程与出�
 
 以下项目是发布入口可用前的人工配置或 CI 约束；在全部完成前，不得把 release workflow 当作公开发布入口。
 
-- **人工（wizard）— `release` environment**：在仓库设置受保护的 `release` environment，配置维护者审批者，并绑定 `macos-arm64`、`stage-release`、`promote-docker` 与 `release` jobs。环境只保存更新签名密钥，不保存 Apple 证书、Apple ID、Team ID 或 App-Specific Password。
-- **人工（wizard）— required secrets**：在 `release` environment 写入 `TAURI_SIGNING_PRIVATE_KEY`（更新私钥）与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（更新私钥口令）；使用 [`scripts/release/updater-keygen.sh`](../scripts/release/updater-keygen.sh) 在仓库外生成，绝不提交或打印私钥。
-- **CI — 更新签名使用**：release job 只能从 `release` environment 读取上述 secrets，为 Tauri 更新清单签名；PR、main 与普通测试 job 不得读取它们。Apple 代码签名不需要任何 secret，本仓库只使用 AdHoc 签名。
-- **人工（wizard）— `promote-docker` 绑定**：在 workflow 与 environment 设置中确认 `promote-docker` 绑定同一受保护 `release` environment，并要求每次单独重跑重新审批；它只能提升已验证 digest，不得重新构建或覆盖 GHCR tag。
+- **CI — 不绑定受保护 environment**：`release.yml` 的每个 job 都没有 `environment:`，所以凭据只能放在仓库级 secrets。`.github/release-environment-secrets.json` 声明本仓库允许出现的名字，`check-secrets` 拒绝任何 Apple 凭据与未声明的名字；Apple 代码签名不需要 secret，本仓库只使用 AdHoc 签名。
+- **人工（wizard）— 更新签名密钥**：用 [`scripts/release/updater-keygen.sh`](../scripts/release/updater-keygen.sh) 在仓库外生成密钥，把公钥提交为 `deploy/updater.pubkey`，私钥与口令作为仓库 secrets `TAURI_SIGNING_PRIVATE_KEY` 与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 写入。绝不提交或打印私钥。
+- **已知缺口 — CI 没有签名步骤**：`macos-arm64` 调用 `build-bundle.sh` 时不传 `--update-signature-file`，所以 `latest.json` 的 `signature` 为空，`release` 会在 `updater-signature.mjs` 上 fail closed。闭合它需要在归档产出后调用 Tauri CLI 签名、把结果写回 `latest.json`，并向 `build-bundle.sh` 传 `--updater-public-key deploy/updater.pubkey`；只提交公钥不足以公开。
+- **CI — `promote-docker` 只提升**：它从 staged 记录读 digests，用 `imagetools create` 把已验证 digest 提到版本 tag，并回读确认 tag 解析到同一 digest；它不重新构建、不覆盖别的 digest，也不接触 tag 之外的任何发布状态。
 - **人工（wizard）— tag 保护**：配置两套针对 `v*` 的 ruleset：创建规则启用 Restrict creations，仅受保护 release App 可绕过；不可变规则启用 Restrict updates 与 Restrict deletions，bypass 为空。管理员、App 与 `GITHUB_TOKEN` 都不得改写或删除已存在 tag。
 - **CI — tag 与 release 边界**：workflow_dispatch 是唯一入口；`resolve-target`/`reserve` 固化 source SHA 与 reservation，只有最后的 `release` job 创建或验证 `vX.Y.Z` tag；`reserve` 只创建非 `v*` 的 draft，`promote-docker` 只动 GHCR tag。除了这一处，任何 job 都不得创建 tag 或公开 Release（`release-workflow.test.mjs` 断言发布步骤只出现在一个 job 里）。
 - **人工（wizard）— DMG 放行**：在干净 macOS 13+ 机器下载同一 run 的 DMG 与 `SHA256SUMS`，先校验 SHA-256，再按发布说明手动首次启动和升级；将结果和被测 DMG SHA-256 写入 draft 正文。通过“系统设置 → 隐私与安全性 → 仍要打开”或 `xattr -dr com.apple.quarantine /Applications/Mien.app` 放行；不得关闭系统级 Gatekeeper。任何重建 DMG 都要求重新测试。

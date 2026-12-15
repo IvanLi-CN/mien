@@ -676,8 +676,9 @@ jobs:
           if [ ! -f deploy/updater.pubkey ]; then
             echo "BLOCKED updater-public-key-missing: deploy/updater.pubkey is not in the repository." >&2
             echo "The updater manifest can only be published once it verifies against a key users can check." >&2
-            echo "Owner action: scripts/release/updater-keygen.sh, commit the .pub file as deploy/updater.pubkey," >&2
-            echo "store the private key as TAURI_SIGNING_PRIVATE_KEY, and sign the .app.tar.gz in macos-arm64." >&2
+            echo "Owner action: scripts/release/updater-keygen.sh, commit the .pub file as deploy/updater.pubkey." >&2
+            echo "The manifest is not signed in this workflow: macos-arm64 runs build-bundle.sh without" >&2
+            echo "--update-signature-file, so committing the key alone still stops at updater-signature below." >&2
             exit 1
           fi
           payload="$(ls staged/assets/*.app.tar.gz 2>/dev/null | head -1)"
