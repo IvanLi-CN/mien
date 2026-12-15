@@ -129,22 +129,24 @@ fn web(root: &Path) -> anyhow::Result<()> {
 /// 先产出 `dist/`（`bundle` 会让 tauri 把它嵌进二进制），再带 `bundle` 编译。
 /// 开发构建不带该 feature，从 `devUrl` 加载，因此热更新仍然可用；漏掉 `bundle`
 /// 的发布构建在 `src-tauri/src/main.rs` 里有编译期守卫，会直接编不过。
-pub fn desktop_build(root: &Path) -> anyhow::Result<()> {
+pub fn desktop_build(root: &Path, target: Option<&str>) -> anyhow::Result<()> {
     if !root.join("node_modules").is_dir() {
         anyhow::bail!("缺少 node_modules，先执行 bun install");
     }
     run_step(root, "bun", &["run", "build"])?;
-    run_step(
-        root,
-        "cargo",
-        &[
-            "build",
-            "--release",
-            "--manifest-path",
-            "src-tauri/Cargo.toml",
-            "--locked",
-            "--features",
-            "bundle",
-        ],
-    )
+    let mut args = vec![
+        "build".to_owned(),
+        "--release".to_owned(),
+        "--manifest-path".to_owned(),
+        "src-tauri/Cargo.toml".to_owned(),
+        "--locked".to_owned(),
+        "--features".to_owned(),
+        "bundle".to_owned(),
+    ];
+    if let Some(target) = target {
+        args.push("--target".to_owned());
+        args.push(target.to_owned());
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_step(root, "cargo", &args)
 }
