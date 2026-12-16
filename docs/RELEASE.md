@@ -61,7 +61,7 @@
 5. 仅为应用、Chromium 内核与 renderer/GPU/utility helper 传入 `mien-desktop/entitlements.plist`，只授予 Chromium V8 JIT 必需的两项；其他 helper、Xray 与 frameworks 不传 JIT entitlements。hardened runtime 下缺这两项会导致页面加载或 renderer 失败；不添加调试、网络、文件访问或其他放宽项。
 6. 运行 `codesign --verify --deep --strict --verbose=2`；用 `codesign -dv --verbose=4` 断言 `Signature=adhoc` 和 `--options runtime`；按清单逐个断言应用、内核与 renderer/GPU/utility helper 只含上述两项，其他 helper/Xray/frameworks 不含 JIT，未分类文件失败；在干净机器上加载真实页面。`spctl --assess` 预期拒绝，不作为失败条件。
 7. 生成 DMG、`SHA256SUMS`、SBOM、`LICENSE`/`NOTICE`/`LICENSES/`、来源信息、`entitlements.plist` 和 Tauri 更新清单；更新清单使用独立 minisign 密钥签名。
-8. 在 `release` job 前，在干净 macOS 13+ 机器下载同一 run 的 DMG 与 `SHA256SUMS`，先校验 SHA-256，再按发布说明手动放行；测试首次启动和升级，结果连同被测 DMG 的 SHA-256 写入 draft 正文，未通过不得公开。任何 macOS 重新构建都使已有手动测试结果作废。
+8. 在 `release` job 前，在干净 macOS 13+ 机器下载同一 run 的 DMG 与 `SHA256SUMS`，先校验 SHA-256，再按发布说明手动放行；测试首次启动和升级，结果连同被测 DMG 的 SHA-256 写入 draft 正文，未通过不得公开。任何 macOS 重新构建都使已有手动测试结果作废。写正文时同时带上 `tag_name`：draft 的 tag 一旦被重置为 `untagged-*`，reservation 就找不回来，下次 dispatch 会被 `reservation-tag-invalid` 拒绝，而不是静默产生第二个 identity。
 9. 不执行 `notarytool`、`stapler` 或开发者证书签名；不保存 Apple 证书、Apple ID、Team ID 或 App-Specific Password。
 10. 保留上一版本用于回滚。
 
@@ -184,5 +184,5 @@ Xray-core 以共享出站方式运行，多档案复用同一引擎进程与出�
 - **CI — `promote-docker` 只提升**：它从 staged 记录读 digests，用 `imagetools create` 把已验证 digest 提到版本 tag，并回读确认 tag 解析到同一 digest；它不重新构建、不覆盖别的 digest，也不接触 tag 之外的任何发布状态。
 - **人工（wizard）— tag 保护**：配置两套针对 `v*` 的 ruleset：创建规则启用 Restrict creations，仅受保护 release App 可绕过；不可变规则启用 Restrict updates 与 Restrict deletions，bypass 为空。管理员、App 与 `GITHUB_TOKEN` 都不得改写或删除已存在 tag。
 - **CI — tag 与 release 边界**：workflow_dispatch 是唯一入口；`resolve-target`/`reserve` 固化 source SHA 与 reservation，只有最后的 `release` job 创建或验证 `vX.Y.Z` tag；`reserve` 只创建非 `v*` 的 draft，`promote-docker` 只动 GHCR tag。除了这一处，任何 job 都不得创建 tag 或公开 Release（`release-workflow.test.mjs` 断言发布步骤只出现在一个 job 里）。
-- **人工（wizard）— DMG 放行**：在干净 macOS 13+ 机器下载同一 run 的 DMG 与 `SHA256SUMS`，先校验 SHA-256，再按发布说明手动首次启动和升级；将结果和被测 DMG SHA-256 写入 draft 正文。通过“系统设置 → 隐私与安全性 → 仍要打开”或 `xattr -dr com.apple.quarantine /Applications/Mien.app` 放行；不得关闭系统级 Gatekeeper。任何重建 DMG 都要求重新测试。
+- **人工（wizard）— DMG 放行**：在干净 macOS 13+ 机器下载同一 run 的 DMG 与 `SHA256SUMS`，先校验 SHA-256，再按发布说明手动首次启动和升级；将结果和被测 DMG SHA-256 写入 draft 正文，PATCH 时连同 `tag_name` 一起发送，否则 GitHub 会把 draft 的 tag 重置为 `untagged-*`，使这个 reservation 无法再被找回（`reservation-tag-invalid`）。通过“系统设置 → 隐私与安全性 → 仍要打开”或 `xattr -dr com.apple.quarantine /Applications/Mien.app` 放行；不得关闭系统级 Gatekeeper。任何重建 DMG 都要求重新测试。
 - **CI — 发布前门禁**：只有当前 DMG 的人工测试、GATE-001、artifact attestation、更新清单签名、checksums、identity 与 Docker promotion 全部绑定同一 source/digest 后，才允许公开 Release。这条顺序由 `release.yml` 执行：`release` 的 `needs` 覆盖 `gate-release`、`attest`、`promote-docker`、`stage-release`，且公开前还要过 `check-manual-test` 与 `updater-signature.mjs`。

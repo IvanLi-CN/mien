@@ -1256,3 +1256,59 @@ test("plan fails closed when the reservations for one target disagree", () => {
   assert.equal(result.code, 1);
   assert.match(result.stdout, /reservation-ambiguous/);
 });
+
+// A body-only PATCH of a draft release lets GitHub reset its tag to "untagged-…",
+// and the reservation lookup keys on the tag name. The resolver then saw no
+// reservation and started a second identity for a version that already had one
+// (2026-12-16). A draft that carries the identity under another tag must stop the
+// dispatch instead.
+test("a draft that lost its reservation tag is rejected, not treated as new", () => {
+  const { files } = happyPathCli();
+  files["tags.json"] = [];
+  const draft = reservationRelease({ target: "0.1.0", version: "0.1.0", sha: OLD_SHA });
+  files["releases.json"] = [{ ...draft, tag_name: "untagged-e8332aa25cca02611483" }];
+  const result = runCli(
+    [
+      "plan",
+      "--target",
+      "0.1.0",
+      "--source-sha",
+      SOURCE_SHA,
+      "--run-id",
+      "4242",
+      "--tags",
+      "tags.json",
+      "--releases",
+      "releases.json",
+    ],
+    files,
+  );
+  assert.equal(result.code, 1);
+  assert.match(result.stdout, /reservation-tag-invalid/);
+  assert.match(result.stdout, /restore the reservation tag name/);
+});
+
+test("a draft for another target with a stray tag is not this release's problem", () => {
+  const { files } = happyPathCli();
+  files["tags.json"] = [];
+  const other = reservationRelease({ target: "minor", version: "0.2.0", sha: OLD_SHA });
+  files["releases.json"] = [{ ...other, tag_name: "untagged-abc" }];
+  const result = runCli(
+    [
+      "plan",
+      "--target",
+      "0.1.0",
+      "--source-sha",
+      SOURCE_SHA,
+      "--run-id",
+      "4242",
+      "--tags",
+      "tags.json",
+      "--releases",
+      "releases.json",
+    ],
+    files,
+  );
+  assert.equal(result.code, 0, result.stderr + result.stdout);
+  assert.equal(JSON.parse(result.stdout).action, "create");
+});

@@ -626,6 +626,22 @@ export function planRelease(input = {}) {
     );
   }
 
+  // A draft whose tag lost the reservation prefix is invisible to the lookup above.
+  // On 2026-12-16 a body-only PATCH reset the draft's tag to `untagged-…`, the
+  // resolver saw no reservation, and it started a second identity for the same
+  // target. Fail loudly instead: the fix is to restore the tag name, not to mint a
+  // duplicate reservation for a version that already has one.
+  for (const release of releases) {
+    if (release?.draft !== true) continue;
+    const tagName = typeof release.tag_name === "string" ? release.tag_name : "";
+    if (tagName.startsWith(RESERVATION_TAG_PREFIX)) continue;
+    const identity = parseIdentityBlock(release.body);
+    if (identity?.policy_id !== POLICY_ID || identity?.release_target !== target.raw) continue;
+    errors.push(
+      `reservation-tag-invalid: draft ${release.id ?? "?"} carries the identity of '${target.raw}' under tag ${JSON.stringify(tagName)}; restore the reservation tag name instead of creating a second identity`,
+    );
+  }
+
   let recovery = false;
   let canonical = null;
   let sourceSha = null;
