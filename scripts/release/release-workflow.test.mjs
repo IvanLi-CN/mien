@@ -68,6 +68,23 @@ test("every policy rule is invoked by the workflow", () => {
   }
 });
 
+// The image is built from the resolution's source commit; on a recovery main has
+// moved, so `GITHUB_SHA` names a commit these bytes were not built from. The tag has
+// to name the built commit, which is what CI.md:112 says `sha-<commit>` means.
+test("docker-amd64 tags the image with the commit it built", () => {
+  const job = workflow().jobs["docker-amd64"];
+  const body = (job.steps ?? []).map((step) => step.run ?? "").join("\n");
+  assert.match(body, /sha-\$\{SOURCE_SHA::12\}/, "the tag names the resolved source");
+  assert.doesNotMatch(body, /sha-\$\{GITHUB_SHA::12\}/, "the dispatched ref is not the build");
+  const push = (job.steps ?? []).find((step) => /docker buildx build/.test(step.run ?? ""));
+  assert.ok(push, "the image build step must exist");
+  assert.equal(
+    push.env?.SOURCE_SHA,
+    "${{ needs.resolve-target.outputs.source_sha }}",
+    "the tag value comes from the resolution",
+  );
+});
+
 // The image attestation is pushed to the registry, and the action takes that
 // registry's credentials from the Docker config: it declares no
 // registry-username/registry-password inputs, so passing them authenticates nothing.
