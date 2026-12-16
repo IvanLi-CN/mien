@@ -815,6 +815,25 @@ jobs:
             --identity-record staged/assets/release-identity.json \
             --report artifacts/manual-test.json \
             "${first_release[@]}"
+      - name: Compose the public release notes (PKG-008, PKG-002)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESERVATION_ID: ${{ needs.reserve.outputs.reservation_id }}
+          VERSION: ${{ needs.resolve-target.outputs.canonical_version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # The body is re-read here: the manual-test record was written into it after
+          # this job started, and the published body must carry that record, not an
+          # older copy. `KNOWN-LIMITATIONS.md` is the single source of the six
+          # categories; `compose` refuses to emit a body that lost one of them.
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RESERVATION_ID" --jq .body \
+            > artifacts/draft-body.md
+          node scripts/release/release-notes.mjs compose \
+            --version "$VERSION" \
+            --repo "$REPO" \
+            --draft artifacts/draft-body.md \
+            --out artifacts/release-notes.md
       - name: Create the version tag and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -830,10 +849,14 @@ jobs:
           fi
           # The draft becomes the public release here; the tag is created at the
           # bound source commit.
+          # The body is the one `compose` just verified: user-facing notes on top,
+          # identity and manual-test blocks kept so a later release can still find
+          # this reservation and this evidence.
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RESERVATION_ID" \
             -f tag_name="v$VERSION" \
             -F draft=false \
-            -F prerelease=false >/dev/null
+            -F prerelease=false \
+            -F body=@artifacts/release-notes.md >/dev/null
           echo "Published v$VERSION from $SOURCE_SHA"
 
   verify-release:
@@ -864,6 +887,17 @@ jobs:
           set -euo pipefail
           cd published
           sha256sum -c SHA256SUMS
+      # PKG-008 / PKG-002 from the consumer's side: the published body is what users
+      # read, so the six categories are checked there, not only in the draft.
+      - name: The published body lists the known limitations
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.resolve-target.outputs.canonical_version }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" --jq .body \
+            > published-body.md
+          node scripts/release/release-notes.mjs check --notes published-body.md
       # PKG-003 from the consumer's side: the archive users would download must be
       # the bytes `latest.json` signs, or an update would fail verification long
       # after release day. `release` checked the staged copy; this checks what was

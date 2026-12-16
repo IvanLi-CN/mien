@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   auditCoverage,
+  composeReleaseNotes,
   forbiddenClaims,
   normalizeTitle,
   REQUIRED_CATEGORIES,
@@ -135,4 +136,85 @@ test("仓库里的发布文档不含禁用表述", () => {
     const markdown = readFileSync(join(ROOT, relative), "utf8");
     assert.deepEqual(forbiddenClaims(markdown), [], `${relative} contains a forbidden claim`);
   }
+});
+
+// PKG-008 / PKG-002: 公开的正文必须是真正的发布说明，而不只是内部 reservation 备注。
+// 这些用例锁定合成的边界：六类限制必须真的进入正文，两个机器块必须原样保留，
+// 内部草稿性说明不得漏到用户面前。
+const DRAFT_BODY = [
+  "Reservation for Mien 0.1.0 (patch) from deadbeef.",
+  "",
+  "<!-- mien-release-identity",
+  '{"policy_id":"mien-semver-v1","canonical_version":"0.1.0"}',
+  "-->",
+  "",
+  "<!-- mien-manual-dmg-test",
+  '{"dmg_sha256":"e05e76620bb7d1978579777b71eaa7cbe7beb14bf529aa2a6c505e0da1fa03e0","tester":"maintainer","tested_at":"2026-12-16","first_launch":"pass","upgrade":"not_applicable"}',
+  "-->",
+  "",
+].join("\n");
+
+function composed() {
+  return composeReleaseNotes({
+    version: "0.1.0",
+    repo: "IvanLi-CN/mien",
+    limitationsMarkdown: readFileSync(join(ROOT, "docs", "KNOWN-LIMITATIONS.md"), "utf8"),
+    draftBody: DRAFT_BODY,
+  });
+}
+
+test("合成的发布说明覆盖六类并保留两个机器块", () => {
+  const { body, errors } = composed();
+  assert.deepEqual(errors, []);
+  assert.equal(auditCoverage(body).ok, true);
+  assert.ok(body.includes("mien-release-identity"), "identity 块必须留在正文里");
+  assert.ok(body.includes("mien-manual-dmg-test"), "手动测试记录必须留在正文里");
+  assert.equal(referencesSource(body), true);
+  assert.deepEqual(forbiddenClaims(body), []);
+});
+
+test("安装说明写明校验与 Gatekeeper 手动放行（PKG-002）", () => {
+  const { body } = composed();
+  assert.match(body, /SHA256SUMS/);
+  assert.match(body, /shasum -a 256/);
+  assert.match(body, /xattr -dr com\.apple\.quarantine/);
+  assert.match(body, /不要关闭系统级 Gatekeeper/);
+  assert.match(body, /签名是 AdHoc/);
+});
+
+test("内部草稿性说明与维护要求不外泄", () => {
+  const { body } = composed();
+  assert.ok(!body.includes("TEST-PLAN.md"), "发布说明不该引用内部测试计划编号");
+  assert.ok(!body.includes("维护要求"), "维护说明不是给用户看的");
+  assert.match(body, /KNOWN-LIMITATIONS\.md/);
+});
+
+test("限制源被删掉一类时合成失败", () => {
+  const source = readFileSync(join(ROOT, "docs", "KNOWN-LIMITATIONS.md"), "utf8").replace(
+    /## 3\. TUIC[\s\S]*?(?=## 4\.)/,
+    "",
+  );
+  const { body, errors } = composeReleaseNotes({
+    version: "0.1.0",
+    repo: "IvanLi-CN/mien",
+    limitationsMarkdown: source,
+    draftBody: DRAFT_BODY,
+  });
+  assert.equal(body, null);
+  assert.ok(
+    errors.some((error) => error.startsWith("notes-coverage:") && error.includes("tuic")),
+    errors.join("; "),
+  );
+});
+
+test("draft 正文缺机器块时拒绝合成", () => {
+  const { body, errors } = composeReleaseNotes({
+    version: "0.1.0",
+    repo: "IvanLi-CN/mien",
+    limitationsMarkdown: readFileSync(join(ROOT, "docs", "KNOWN-LIMITATIONS.md"), "utf8"),
+    draftBody: "Reservation for Mien 0.1.0.",
+  });
+  assert.equal(body, null);
+  assert.ok(errors.some((error) => error.includes("identity")));
+  assert.ok(errors.some((error) => error.includes("manual-test")));
 });
