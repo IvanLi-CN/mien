@@ -68,6 +68,25 @@ test("every policy rule is invoked by the workflow", () => {
   }
 });
 
+// A recovery builds the reservation's source, and main moves whenever anything else
+// merges. Reading the facts of the dispatched HEAD rejected a recovery still bound to
+// a green commit (main-not-green: no CI Main run for the bound sha, run 49762145248),
+// so the facts are read for the commit the run will build.
+test("resolve-target reads the facts of the commit the run will build", () => {
+  const steps = workflow().jobs["resolve-target"].steps ?? [];
+  const planStep = steps.find((step) => /release-policy\.mjs plan/.test(step.run ?? ""));
+  assert.ok(planStep, "the bound source must be planned before the facts are read");
+  assert.match(planStep.run, /--releases artifacts\/releases\.json/);
+  const facts = steps.find((step) => /github-facts\.mjs main/.test(step.run ?? ""));
+  assert.ok(facts, "the facts step must exist");
+  assert.match(facts.run, /artifacts\/plan\.json/, "the facts come from the planned source");
+  assert.doesNotMatch(facts.run, /git rev-parse HEAD/, "the facts are not the dispatched HEAD");
+  assert.ok(
+    steps.indexOf(planStep) < steps.indexOf(facts),
+    "the plan runs before the facts it selects",
+  );
+});
+
 test("the resolution is pinned and reused, not recomputed from a moving main", () => {
   const document = workflow();
   assert.equal(document.jobs["resolve-target"].outputs.source_sha.includes("resolve"), true);

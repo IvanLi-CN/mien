@@ -1196,3 +1196,63 @@ test("the manual test record must name the DMG being published", () => {
     /manual-test-not-passed/,
   );
 });
+
+// The main gate needs the facts of the commit the release builds. A recovery builds
+// the reservation's source, and main moves as soon as anything else merges, so the
+// facts belong to that commit, not to the dispatched HEAD. The plan verb answers
+// which commit that is; it does not open a path around the gate.
+test("plan names the source a recovery binds, without any main evidence", () => {
+  const { files } = happyPathCli();
+  files["tags.json"] = [];
+  files["releases.json"] = [
+    reservationRelease({ target: "0.1.0", version: "0.1.0", sha: OLD_SHA }),
+  ];
+  const result = runCli(
+    [
+      "plan",
+      "--target",
+      "0.1.0",
+      "--source-sha",
+      SOURCE_SHA,
+      "--run-id",
+      "4242",
+      "--tags",
+      "tags.json",
+      "--releases",
+      "releases.json",
+    ],
+    files,
+  );
+  assert.equal(result.code, 0, result.stderr + result.stdout);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.source_sha, OLD_SHA, "the bound source wins over the dispatched one");
+  assert.equal(payload.recovery, true);
+  assert.equal(payload.action, "reuse");
+});
+
+test("plan fails closed when the reservations for one target disagree", () => {
+  const { files } = happyPathCli();
+  files["tags.json"] = [];
+  files["releases.json"] = [
+    reservationRelease({ id: 11, target: "0.1.0", version: "0.1.0", sha: OLD_SHA }),
+    reservationRelease({ id: 12, target: "0.1.0", version: "0.1.0", sha: SOURCE_SHA }),
+  ];
+  const result = runCli(
+    [
+      "plan",
+      "--target",
+      "0.1.0",
+      "--source-sha",
+      SOURCE_SHA,
+      "--run-id",
+      "4242",
+      "--tags",
+      "tags.json",
+      "--releases",
+      "releases.json",
+    ],
+    files,
+  );
+  assert.equal(result.code, 1);
+  assert.match(result.stdout, /reservation-ambiguous/);
+});
