@@ -74,6 +74,27 @@ test("every policy rule is invoked by the workflow", () => {
 // Without a login the push failed with "No credentials found for registry ghcr.io"
 // after the release files were already attested (run 49771267388), which left the
 // draft staged and unpublishable.
+// `imagetools create` wraps a single-platform image in a manifest list, so the tag's
+// own digest is the list's; comparing it to the image digest rejected a promotion that
+// was correct (run 49795086913). What has to match is the linux/amd64 child, an
+// existing tag is never overwritten, and the promotion record is written with jq's
+// `--arg tag` (there is no `--tag` option, so that line had never run).
+test("promote-docker reads the platform manifest and never overwrites a tag", () => {
+  const body = (workflow().jobs["promote-docker"].steps ?? [])
+    .map((step) => step.run ?? "")
+    .join("\n");
+  assert.match(body, /Manifest\.Manifests/, "the tag is a manifest list; read one level down");
+  assert.match(body, /platform\.architecture == "amd64"/);
+  assert.match(body, /promotion-conflict/, "an existing tag must not be overwritten");
+  assert.match(body, /--arg tag/, "the promotion record uses jq --arg tag");
+  assert.doesNotMatch(body, /--tag "\$VERSION"/, "jq has no --tag option");
+  assert.doesNotMatch(
+    body,
+    /--format '\{\{json \.Manifest\}\}'/,
+    "the tag's own digest is the list's, not the image's",
+  );
+});
+
 test("the image attestation logs in to the registry it pushes to", () => {
   const steps = workflow().jobs.attest.steps ?? [];
   const push = steps.findIndex(
