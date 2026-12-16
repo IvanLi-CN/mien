@@ -415,6 +415,14 @@ test("jobs that read the draft reservation hold a write-scoped token", () => {
   for (const [job, entry] of Object.entries(document.jobs)) {
     const body = JSON.stringify(entry.steps ?? []);
     if (!/releases\?per_page|releases\/\$RESERVATION_ID|RESERVATION_ID/.test(body)) continue;
+    // `promote-docker` asks the opposite question: whether a *published* release already
+    // claims the version. Drafts have to stay invisible to that answer — a write token
+    // there would only blur it — and it never resolves a reservation.
+    if (/published-tags\.txt/.test(body)) {
+      assert.doesNotMatch(body, /RESERVATION_ID/, "the claim check never reads a reservation");
+      assert.equal(entry.permissions?.contents, "read", `${job} only needs the published releases`);
+      continue;
+    }
     readers.push(job);
     assert.equal(entry.permissions?.contents, "write", `${job} must be able to see draft releases`);
   }
