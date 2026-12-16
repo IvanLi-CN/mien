@@ -1,0 +1,79 @@
+# 容器包版本清理（运维工具，不在 required 集合里）。
+#
+# 起因：一次失败的上传会把版本 tag（如 `mien:0.1.0`）指向没人发布过的字节。
+# `docs/RELEASE-POLICY.md:49` 不允许 `promote-docker` 覆盖 digest 不同的 tag，
+# 而 release environment 的令牌没有包权限，所以重试被自己上一次失败卡死。
+# 这是唯一一处可以删掉那种 tag 的入口，并且带着两道断言：
+#
+#   1. 版本当前携带的 tag 必须与调用者声明的完全一致（防止删错版本）；
+#   2. 其中任何一个 tag 一旦被已发布的 Release 占用，立即拒绝——已发布的镜像
+#      永远不在这里被删除。
+#
+# 只用 `GITHUB_TOKEN`（`packages: write`），不读 secrets，也不碰别的包。
+name: Container version cleanup
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_id:
+        description: 容器包版本 id（`/user/packages/container/mien/versions` 列表里的数字）
+        required: true
+        type: string
+      expected_tags:
+        description: 该版本当前必须携带的 tag，逗号分隔且必须完全一致
+        required: true
+        type: string
+
+concurrency:
+  group: container-cleanup
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  delete:
+    name: delete one container version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Assert the version is the one the caller named and nothing published
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_ID: ${{ inputs.version_id }}
+          EXPECTED_TAGS: ${{ inputs.expected_tags }}
+        run: |
+          set -euo pipefail
+          owner="$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          actual="$(gh api "user/packages/container/mien/versions/$VERSION_ID" \
+            --jq '.metadata.container.tags // [] | sort | join(",")')"
+          expected="$(echo "$EXPECTED_TAGS" | tr ',' '\n' | sed 's/^ *//;s/ *$//' \
+            | grep -v '^$' | sort | paste -sd, -)"
+          if [ "$actual" != "$expected" ]; then
+            echo "tags-mismatch: version $VERSION_ID carries \"$actual\", the caller said \"$expected\"" >&2
+            exit 1
+          fi
+          # 发布过的 tag 不在这里删：只有没人认领的版本才是失败尝试的残留。
+          published="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '[.[] | select(.draft == false) | .tag_name] | .[]')"
+          while IFS= read -r tag; do
+            [ -z "$tag" ] && continue
+            for claim in $published; do
+              if [ "$claim" = "$tag" ] || [ "$claim" = "v$tag" ]; then
+                echo "tag-published: $claim is published; this version is not a failed attempt" >&2
+                exit 1
+              fi
+            done
+          done <<< "$(echo "$actual" | tr ',' '\n')"
+          echo "version $VERSION_ID carries $actual and no published release claims it"
+          echo "package owner: $owner"
+
+      - name: Delete the version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_ID: ${{ inputs.version_id }}
+        run: |
+          set -euo pipefail
+          gh api -X DELETE "user/packages/container/mien/versions/$VERSION_ID"
+          echo "deleted container version $VERSION_ID"
