@@ -85,11 +85,35 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          sha="$(git rev-parse HEAD)"
           git ls-remote --tags origin > artifacts/tags.txt
           node scripts/release/release-policy.mjs tags \
             --input artifacts/tags.txt --out artifacts/tags.json
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" > artifacts/releases.json
+      - name: Plan the source this dispatch binds
+        env:
+          RELEASE_TARGET: ${{ inputs.release_target }}
+        run: |
+          set -euo pipefail
+          # A recovery builds the reservation's source, and main moves as soon as
+          # anything else merges. Reading the facts of the dispatched HEAD rejected a
+          # recovery that was still bound to a green commit with
+          # "main-not-green: no CI Main run for <bound sha>" (run 49762145248), so the
+          # facts are read for the commit the run will actually build. This only
+          # answers which commit that is; the resolve step below still makes the
+          # decision and still refuses without main evidence.
+          node scripts/release/release-policy.mjs plan \
+            --target "$RELEASE_TARGET" \
+            --source-sha "$(git rev-parse HEAD)" \
+            --run-id "$GITHUB_RUN_ID" \
+            --tags artifacts/tags.json \
+            --releases artifacts/releases.json \
+            --out artifacts/plan.json
+      - name: Read main, the merged PR, CI PR and CI Main for the bound SHA
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          sha="$(jq -r '.source_sha' artifacts/plan.json)"
           node scripts/release/github-facts.mjs main \
             --repo "$GITHUB_REPOSITORY" --sha "$sha" --out artifacts/main.json
       - name: Resolve release_target against the trusted baseline

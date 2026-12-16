@@ -40,6 +40,8 @@ const USAGE = `usage:
   release-policy.mjs resolve --target <release_target> --source-sha <sha> --run-id <id>
                              --tags <tags.json> --releases <releases.json>
                              [--main <main.json>] [--out <resolved.json>]
+  release-policy.mjs plan --target <release_target> --source-sha <sha> --run-id <id>
+                             --tags <tags.json> --releases <releases.json> [--out <plan.json>]
   release-policy.mjs bind-reservation --target <release_target> --canonical <X.Y.Z>
                              --source-sha <sha> --run-id <id> --releases <releases.json>
                              --action <create|reuse> [--reservation-id <id>] [--out <bound.json>]
@@ -1232,6 +1234,41 @@ function emit(payload, options) {
   return payload.ok ? 0 : 1;
 }
 
+/**
+ * `plan`: which source does this dispatch bind?
+ *
+ * The main gate needs the facts of the commit the release builds, and for a
+ * recovery that is the reservation's `source_sha` — not the dispatched HEAD, which
+ * moves whenever anything else merges. Reading the HEAD's facts rejected a recovery
+ * that was still bound to a green commit, so this verb answers only which commit
+ * those facts belong to. It is not a release decision: `resolve` still owns the
+ * decision and still has no path that skips the main gate.
+ */
+function runPlan(options) {
+  const plan = planRelease({
+    release_target: options.target,
+    source_sha: options["source-sha"],
+    run_id: options["run-id"],
+    tags: typeof options.tags === "string" ? readJson(options.tags) : null,
+    releases: typeof options.releases === "string" ? readJson(options.releases) : null,
+  });
+  return emit(
+    {
+      ok: plan.errors.length === 0,
+      errors: plan.errors,
+      policy_id: POLICY_ID,
+      release_target: plan.resolution?.release_target ?? options.target ?? null,
+      canonical_version: plan.resolution?.canonical_version ?? null,
+      source_sha: plan.resolution?.source_sha ?? null,
+      recovery: plan.resolution?.recovery ?? false,
+      action: plan.resolution?.action ?? null,
+      reservation_tag: plan.resolution?.reservation_tag ?? null,
+      reservation_id: plan.resolution?.reservation_id ?? null,
+    },
+    options,
+  );
+}
+
 function runResolve(options) {
   const input = {
     release_target: options.target,
@@ -1565,6 +1602,8 @@ export function main(argv = process.argv.slice(2)) {
         return runTags(options);
       case "resolve":
         return runResolve(options);
+      case "plan":
+        return runPlan(options);
       case "bind-reservation":
         return runBind(options);
       case "check-manifest":
