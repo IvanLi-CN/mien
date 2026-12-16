@@ -61,6 +61,7 @@
 5. 仅为应用、Chromium 内核与 renderer/GPU/utility helper 传入 `mien-desktop/entitlements.plist`，只授予 Chromium V8 JIT 必需的两项；其他 helper、Xray 与 frameworks 不传 JIT entitlements。hardened runtime 下缺这两项会导致页面加载或 renderer 失败；不添加调试、网络、文件访问或其他放宽项。
 6. 运行 `codesign --verify --deep --strict --verbose=2`；用 `codesign -dv --verbose=4` 断言 `Signature=adhoc` 和 `--options runtime`；按清单逐个断言应用、内核与 renderer/GPU/utility helper 只含上述两项，其他 helper/Xray/frameworks 不含 JIT，未分类文件失败；在干净机器上加载真实页面。`spctl --assess` 预期拒绝，不作为失败条件。
 7. 生成 DMG、`SHA256SUMS`、SBOM、`LICENSE`/`NOTICE`/`LICENSES/`、来源信息、`entitlements.plist` 和 Tauri 更新清单；更新清单使用独立 minisign 密钥签名。
+   更新清单的 `url` 指向被签名的那份 `.app.tar.gz`（发布时是 GitHub Release 的资产 URL），不是 DMG：签名覆盖归档，更新器下载 `url`，两者错位等于更新必然验签失败。`updater-signature.mjs` 在构建、公开前与发布后三处都校验这层配对。
 8. 在 `release` job 前，在干净 macOS 13+ 机器下载同一 run 的 DMG 与 `SHA256SUMS`，先校验 SHA-256，再按发布说明手动放行；测试首次启动和升级，结果连同被测 DMG 的 SHA-256 写入 draft 正文，未通过不得公开。任何 macOS 重新构建都使已有手动测试结果作废。写正文时同时带上 `tag_name`：draft 的 tag 一旦被重置为 `untagged-*`，reservation 就找不回来，下次 dispatch 会被 `reservation-tag-invalid` 拒绝，而不是静默产生第二个 identity。
 9. 不执行 `notarytool`、`stapler` 或开发者证书签名；不保存 Apple 证书、Apple ID、Team ID 或 App-Specific Password。
 10. 保留上一版本用于回滚。

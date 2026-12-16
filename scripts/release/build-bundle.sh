@@ -189,12 +189,24 @@ esac
 : "${DMG_NAME:=$PRODUCT-$VERSION-$SUFFIX.dmg}"
 echo "build-bundle: host=$ARCH suffix=$SUFFIX bundle=$PRODUCT version=$VERSION nested=$NESTED dmg=$DMG_NAME${NOTES:+ notes=$NOTES}"
 
+# 更新清单里的 `url` 必须是更新器真能下载、且签名真覆盖的那份字节：签名签在
+# `$PRODUCT.app.tar.gz` 上，所以 URL 指向它，而不是 DMG。裸文件名无法下载，发布
+# runner 上有仓库名，就用这个版本真正会发布的 Release 资产 URL；本地构建没有仓库
+# 上下文，保留签名器的默认值并在产物里如实体现。
+UPDATE_URL=""
+if [ -n "${GITHUB_REPOSITORY:-}" ]; then
+  UPDATE_URL="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$(basename "$APP").tar.gz"
+fi
+UPDATE_URL_ARGS=()
+[ -n "$UPDATE_URL" ] && UPDATE_URL_ARGS=(--update-url "$UPDATE_URL")
+
 "$SIGNER" \
   --app "$APP" \
   --manifest "$MANIFEST" \
   --output-dir "$OUT/products" \
   --version "$VERSION" \
-  --dmg-name "$DMG_NAME"
+  --dmg-name "$DMG_NAME" \
+  ${UPDATE_URL_ARGS[@]+"${UPDATE_URL_ARGS[@]}"}
 
 # 这里的 Info.plist 是本脚本从 tauri.conf.json 写出来的，再读回来只能证明它是
 # 合法 plist，证明不了打包器会照做——写 LSMinimumSystemVersion 的是 `tauri build`，

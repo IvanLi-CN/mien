@@ -80,7 +80,10 @@ command -v hdiutil >/dev/null 2>&1 || fail "hdiutil is required (run this script
 case "$VERSION" in *$'\n'*|*$'\r'*|*'"'*|*'\\'*) fail "version contains characters unsafe for JSON" ;; esac
 [ -n "$DMG_NAME" ] || DMG_NAME="Mien-${VERSION}-macos-arm64.dmg"
 case "$DMG_NAME" in */*|*$'\n'*|*$'\r'*) fail "DMG name must be a filename" ;; esac
-[ -n "$UPDATE_URL" ] || UPDATE_URL="$DMG_NAME"
+# 更新器下载的是 `latest.json` 里 `url` 指向的字节，而签名覆盖的是 `.app.tar.gz`：
+# 指向 DMG 的清单安装不了任何东西。默认值因此是归档名；发布流水线用 Release 资产
+# 的绝对 URL 覆盖它。
+[ -n "$UPDATE_URL" ] || UPDATE_URL="$(basename "$APP").tar.gz"
 case "$UPDATE_URL" in *$'\n'*|*$'\r'*) fail "update URL contains a newline" ;; esac
 mkdir -p "$OUT_DIR"
 

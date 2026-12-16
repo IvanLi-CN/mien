@@ -11,6 +11,7 @@
 // 因为它必须能在发布流水线与离线复核里跑。
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const MINISIGN_PUBLIC_PREFIX = "untrusted comment:";
@@ -128,7 +129,14 @@ export function compareVersions(left, right) {
  * 校验一份 `latest.json`。
  * `currentVersion` 给出时，清单版本必须严格更高，否则判定为降级包。
  */
-export function checkUpdateManifest({ manifest, publicKey, payload, currentVersion, platform }) {
+export function checkUpdateManifest({
+  manifest,
+  publicKey,
+  payload,
+  payloadName,
+  currentVersion,
+  platform,
+}) {
   const errors = [];
   const platforms = manifest?.platforms ?? {};
   const target = platform ?? Object.keys(platforms)[0];
@@ -181,6 +189,22 @@ export function checkUpdateManifest({ manifest, publicKey, payload, currentVersi
     return { ok: false, errors, version };
   }
 
+  // The signature covers one payload, and the updater downloads whatever `url`
+  // names. A manifest that signs `.app.tar.gz` but points at the DMG installs
+  // nothing: the 0.1.0 build shipped exactly that, so the pairing is checked here rather
+  // than assumed.
+  const expectedName = typeof payloadName === "string" && payloadName !== "" ? payloadName : null;
+  if (expectedName !== null) {
+    const url = typeof entry.url === "string" ? entry.url.trim() : "";
+    if (url === "") {
+      errors.push("update entry has no url; the updater would have nothing to download");
+    } else if (url !== expectedName && !url.endsWith(`/${expectedName}`)) {
+      errors.push(
+        `update url ${url} does not point at ${expectedName}, the payload this signature covers`,
+      );
+    }
+  }
+
   return { ok: errors.length === 0, errors, version };
 }
 
@@ -208,6 +232,7 @@ function main(argv) {
     manifest: JSON.parse(readFileSync(manifestPath, "utf8")),
     publicKey: parsePublicKey(readFileSync(keyPath, "utf8")),
     payload: readFileSync(payloadPath),
+    payloadName: basename(payloadPath),
     currentVersion: flag("--current"),
     platform: flag("--platform"),
   });
