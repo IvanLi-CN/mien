@@ -471,6 +471,10 @@ jobs:
       - name: Push the image and record its digest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The image is built from the resolution's source commit, which a recovery
+          # keeps after main moves. `GITHUB_SHA` is the dispatched ref instead, so it
+          # would label these bytes with a commit they were not built from.
+          SOURCE_SHA: ${{ needs.resolve-target.outputs.source_sha }}
         run: |
           set -euo pipefail
           owner="$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
@@ -484,13 +488,13 @@ jobs:
             --sbom=false \
             --build-arg "SOURCE_DATE_EPOCH=$epoch" \
             --metadata-file "$RUNNER_TEMP/metadata.json" \
-            --tag "$image:sha-${GITHUB_SHA::12}" \
+            --tag "$image:sha-${SOURCE_SHA::12}" \
             --push \
             -f "$RUNNER_TEMP/context/Dockerfile.server" \
             "$RUNNER_TEMP/context"
           digest="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")"
           mkdir -p "$RUNNER_TEMP/assets"
-          jq -n --arg image "$image" --arg digest "$digest" --arg tag "$image:sha-${GITHUB_SHA::12}" \
+          jq -n --arg image "$image" --arg digest "$digest" --arg tag "$image:sha-${SOURCE_SHA::12}" \
             '{image: $image, digest: $digest, tag: $tag}' > "$RUNNER_TEMP/assets/docker-record.json"
           cat "$RUNNER_TEMP/assets/docker-record.json"
       - name: Upload the digest record
