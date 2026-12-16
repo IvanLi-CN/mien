@@ -1468,7 +1468,10 @@ function runWriteIdentity(options) {
     generatedAt: options["generated-at"] ?? new Date().toISOString(),
   });
   writeJson(options.out, record);
-  return emit({ ok: true, errors: [], out: options.out }, options);
+  // `--out` is the record here, not the CLI payload: handing it to `emit` would
+  // overwrite the record with the envelope and leave `check-identity` reading
+  // a file that has no policy, target or digests.
+  return emit({ ok: true, errors: [], out: options.out }, { report: options.report });
 }
 
 /**
