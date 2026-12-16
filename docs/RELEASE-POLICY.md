@@ -46,7 +46,7 @@ Trusted baseline 是仓库中**所有已存在的 `vX.Y.Z` Git tag 与 GitHub Re
 - 新 identity 的 target 必须严格大于所有已存在 tag/release 的核心版本；任一已存在版本大于或等于 target 都拒绝。相同 identity 的 recovery 是唯一允许复用已存在版本的情形：先读取 reservation 并验证 policy/target/version/source SHA 完全一致，再从 collision 集合中排除该 identity 的完整匹配对象——reservation 自身，以及 policy/target/version/source SHA 完全匹配的 tag/release——然后放行；其他 identity 使用同一版本仍然冲突。不得仅因 version 相同就复用。
 - 相同 target 只允许作为同一 source identity 的 idempotent retry/recovery，不得重新分配 successor。
 - tag `vX.Y.Z` 已存在时，只能读取并验证其 peeled commit；如果指向不同 source，停止，不改写 tag。
-- resolve-target 以 packages:read 查询目标 GHCR tag 的 digest/source identity；promote-docker 在同一 release concurrency 下写入前再次读取，已有 tag 只允许 identity 与 digest 都相同的幂等复用。查询失败、缺少 identity 或不同 source/digest 一律停止，不将权限错误视作不存在、不覆盖 tag；删除 reservation 也不能授权覆盖已发布镜像。
+- resolve-target 以 packages:read 查询目标 GHCR tag 的 digest/source identity；promote-docker 在同一 release concurrency 下写入前再次读取。已有 tag 的处置按它是否被已发布 Release 引用区分：被引用时只允许 identity 与 digest 都相同的幂等复用；无人引用的（失败尝试遗留、从未发布过）允许替换，替换前的 digest 写入 promotion.json 的 `replaced`。查询失败、缺少 identity 或不同 source/digest 一律停止，不将权限错误视作不存在、不覆盖已发布镜像；删除 reservation 也不能授权覆盖已发布镜像。
 
 ## 5. Release identity
 
