@@ -646,18 +646,23 @@ jobs:
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be
         with:
           subject-path: staged/assets/*
+      # The image attestation is pushed to the registry, and the action reads that
+      # registry's credentials from the Docker config — it declares no
+      # registry-username/registry-password inputs, so passing them (as an earlier
+      # attempt did) authenticates nothing and the push still fails with
+      # "No credentials found for registry ghcr.io".
+      - name: Log in to GHCR for the image attestation
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: Attest the container image
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be
         with:
           subject-name: ${{ steps.digest.outputs.image }}
           subject-digest: ${{ steps.digest.outputs.digest }}
           push-to-registry: true
-          # Writing the image attestation needs a registry login. The action reads
-          # these two inputs to authenticate; without them it fails with
-          # "No credentials found for registry ghcr.io" after the files were
-          # already attested, which leaves the draft staged but unpublishable.
-          registry-username: ${{ github.actor }}
-          registry-password: ${{ secrets.GITHUB_TOKEN }}
       - name: Record the covered subjects
         run: |
           set -euo pipefail

@@ -68,6 +68,30 @@ test("every policy rule is invoked by the workflow", () => {
   }
 });
 
+// The image attestation is pushed to the registry, and the action takes that
+// registry's credentials from the Docker config: it declares no
+// registry-username/registry-password inputs, so passing them authenticates nothing.
+// Without a login the push failed with "No credentials found for registry ghcr.io"
+// after the release files were already attested (run 49771267388), which left the
+// draft staged and unpublishable.
+test("the image attestation logs in to the registry it pushes to", () => {
+  const steps = workflow().jobs.attest.steps ?? [];
+  const push = steps.findIndex(
+    (step) =>
+      (step.uses ?? "").startsWith("actions/attest-build-provenance") &&
+      step.with?.["push-to-registry"] === true,
+  );
+  assert.ok(push !== -1, "the container attestation must push to the registry");
+  const login = steps.findIndex((step) => /docker login ghcr\.io/.test(step.run ?? ""));
+  assert.ok(login !== -1, "a registry login must exist in the attest job");
+  assert.ok(login < push, "the login must run before the attestation that needs it");
+  assert.deepEqual(
+    steps.filter((step) => "registry-username" in (step.with ?? {})),
+    [],
+    "the action declares no registry credential inputs",
+  );
+});
+
 // A recovery builds the reservation's source, and main moves whenever anything else
 // merges. Reading the facts of the dispatched HEAD rejected a recovery still bound to
 // a green commit (main-not-green: no CI Main run for the bound sha, run 49762145248),
