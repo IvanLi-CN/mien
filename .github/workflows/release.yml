@@ -552,8 +552,21 @@ jobs:
           RESERVATION_ID: ${{ needs.reserve.outputs.reservation_id }}
         run: |
           set -euo pipefail
+          # The draft outlives an attempt: a rerun reuses the reservation and stages
+          # the same file names again, and a plain POST answers already_exists. Each
+          # name is replaced in place, so the draft ends up holding the bytes the
+          # attempt that just staged them verified, and a rerun is not blocked by
+          # its predecessor's attachments.
+          gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/releases/$RESERVATION_ID/assets?per_page=100" \
+            --jq '.[] | "\(.name)\t\(.id)"' > "$RUNNER_TEMP/attached.tsv"
           while IFS= read -r file; do
             name="$(basename "$file")"
+            asset_id="$(awk -F'\t' -v wanted="$name" '$1 == wanted { print $2 }' "$RUNNER_TEMP/attached.tsv")"
+            if [ -n "$asset_id" ]; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" >/dev/null
+              echo "replaced $name"
+            fi
             gh api -X POST \
               "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RESERVATION_ID/assets?name=$name" \
               -H "Content-Type: application/octet-stream" \
@@ -615,6 +628,12 @@ jobs:
           subject-name: ${{ steps.digest.outputs.image }}
           subject-digest: ${{ steps.digest.outputs.digest }}
           push-to-registry: true
+          # Writing the image attestation needs a registry login. The action reads
+          # these two inputs to authenticate; without them it fails with
+          # "No credentials found for registry ghcr.io" after the files were
+          # already attested, which leaves the draft staged but unpublishable.
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ secrets.GITHUB_TOKEN }}
       - name: Record the covered subjects
         run: |
           set -euo pipefail
