@@ -717,12 +717,32 @@ jobs:
           image="$(jq -r '.image' staged/docker/docker-record.json)"
           digest="$(jq -r '.digest' staged/docker/docker-record.json)"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker buildx imagetools create --tag "$image:$VERSION" "$image@$digest"
-          published="$(docker buildx imagetools inspect "$image:$VERSION" --format '{{json .Manifest}}' | jq -r '.digest')"
-          [[ "$published" == "$digest" ]] || {
-            echo "promotion-mismatch: $image:$VERSION resolves to $published, promoted $digest" >&2
-            exit 1
+          # What a consumer pulls for this tag is what has to be the digest this release
+          # verified. `imagetools create` wraps a single-platform image in a manifest
+          # list, so the tag's own digest is the list's; comparing it to the image digest
+          # rejected a promotion that was correct (run 49795086913).
+          platform_digest() {
+            docker buildx imagetools inspect "$1" --format '{{json .Manifest.Manifests}}' 2>/dev/null \
+              | jq -r '[(. // [])[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest] | unique | join(",")'
           }
+          if docker buildx imagetools inspect "$image:$VERSION" >/dev/null 2>&1; then
+            current="$(platform_digest "$image:$VERSION")"
+            # A published tag is never overwritten: a rerun may only confirm it.
+            if [ "$current" != "$digest" ]; then
+              echo "promotion-conflict: $image:$VERSION resolves to ${current:-<no linux/amd64 manifest>}, this release staged $digest" >&2
+              exit 1
+            fi
+            echo "promotion-idempotent: $image:$VERSION already is $digest"
+          else
+            docker buildx imagetools create --tag "$image:$VERSION" "$image@$digest"
+            published="$(platform_digest "$image:$VERSION")"
+            if [ "$published" != "$digest" ]; then
+              echo "promotion-mismatch: $image:$VERSION resolves to ${published:-<no linux/amd64 manifest>}, promoted $digest" >&2
+              exit 1
+            fi
+          fi
+          # `--arg tag`, not `--tag`: jq has no --tag option, and the record was never
+          # written because the step failed before this line was ever reached.
           jq -n --arg image "$image" --arg tag "$VERSION" --arg digest "$digest" \
             '{image: $image, tag: $tag, digest: $digest}' > staged/artifacts/promotion.json
           cat staged/artifacts/promotion.json
