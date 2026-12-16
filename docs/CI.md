@@ -113,7 +113,7 @@ flowchart TD
 | `stage-release` | 汇总产物到 draft，包含宿主侧 seccomp 与 AppArmor 发布物与 `LICENSE`/`NOTICE`/`LICENSES.tar.gz`，从字节重算 SHA-256/digest，写入 `release-identity.json` | 本次构建 digest 与 identity 已记录 digest 不一致时拒绝；draft 保持未公开，不创建 `v*` tag |
 | `attest` | 对 DMG、内核与 Xray-core 二进制、容器 digest、SBOM、许可包、seccomp 文件和 AppArmor profile 生成 GitHub artifact attestation；无跳过分支 | attestation 失败或缺失则不进入 promote-docker，不公开 release |
 | `gate-release` | 按 dispatch 的 source SHA 读取同一提交 `CI Main` 的 `release-gate-<sha>` artifact，断言 SHA 绑定后只读执行 GATE-001 校验；不依赖 `stage-policy` | 报告缺失、属于别的 SHA 或校验不通过即失败，阻断 `release`；打包与 attestation 证据由 `stage-release`/`attest` 独立判定，人工 DMG 测试由 `release` 判定 |
-| `promote-docker`（阶段 7） | 重验 gate-release 的完整通过报告和 identity；读取 GHCR vX.Y.Z tag，缺失才创建，存在仅在 source identity 与 digest 均相同时幂等成功，禁止覆盖不同内容 | 门禁缺失/漂移、registry 无法读取或 tag 冲突时停止，不公开 release |
+| `promote-docker`（阶段 7） | 重验 gate-release 的完整通过报告和 identity；读取 GHCR vX.Y.Z tag：缺失则创建，已是同一 digest 则幂等成功，不同 digest 且被已发布 Release 引用则停止，不同 digest 但无人引用（失败尝试遗留）则替换并把旧 digest 记入 promotion.json | 门禁缺失/漂移、registry 无法读取、或 tag 冲突且该版本已发布时停止，不公开 release |
 | `release`（阶段 8） | 重验 GATE-001 报告、draft identity、DMG 手动测试与 promotion digest，并校验更新清单签名后创建或验证 tag 并公开 | 缺证据、过期 waiver、source/digest 漂移或门禁失败均拒绝；单独重跑也重验 |
 | `verify-release` | 下载公开资产，校验 checksums、SBOM、`LICENSE`/`NOTICE`/`LICENSES/`、seccomp/AppArmor 发布物、AdHoc 签名、entitlements、更新清单和 identity | 标记 release 无效；不得静默忽略 |
 

@@ -96,13 +96,25 @@ test("docker-amd64 tags the image with the commit it built", () => {
 // was correct (run 49795086913). What has to match is the linux/amd64 child, an
 // existing tag is never overwritten, and the promotion record is written with jq's
 // `--arg tag` (there is no `--tag` option, so that line had never run).
-test("promote-docker reads the platform manifest and never overwrites a tag", () => {
+test("promote-docker reads the platform manifest and never overwrites a published tag", () => {
   const body = (workflow().jobs["promote-docker"].steps ?? [])
     .map((step) => step.run ?? "")
     .join("\n");
   assert.match(body, /Manifest\.Manifests/, "the tag is a manifest list; read one level down");
   assert.match(body, /platform\.architecture == "amd64"/);
   assert.match(body, /promotion-conflict/, "an existing tag must not be overwritten");
+  // The guard is the published claim, not the tag's existence. An attempt that
+  // promoted and then died leaves the tag on bytes nobody released, and the package
+  // versions behind `/user/packages` cannot be deleted with the workflow token, so
+  // refusing every existing tag made such a version unreleasable.
+  assert.match(
+    body,
+    /select\(\.draft == false\) \| \.tag_name/,
+    "the claim is read from the published releases",
+  );
+  assert.match(body, /grep -qxE "v\?\$VERSION"/, "the claim has to name this version");
+  assert.match(body, /promotion-replace:/, "an unclaimed tag is replaced");
+  assert.match(body, /replaced/, "the record keeps the digest it displaced");
   assert.match(body, /--arg tag/, "the promotion record uses jq --arg tag");
   assert.doesNotMatch(body, /--tag "\$VERSION"/, "jq has no --tag option");
   assert.doesNotMatch(

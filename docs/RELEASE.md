@@ -97,7 +97,7 @@ resolve-target 读取 draft 并解析 source_sha，reserve 复核绑定后通过
 4. `macos-arm64` 与 `docker-amd64` 并行构建，分别上传 DMG、SBOM、校验和、宿主侧 seccomp 发布物与镜像 digest；`docker-amd64` 必须双构建且 digest 相等，第二次构建只做可复现性验证，不发布。
 5. `stage-release` 把产物、seccomp/AppArmor 发布物与 `LICENSE`/`NOTICE`/`LICENSES/` 写入 draft，校验 SHA-256/digest，写入 `release-identity.json`；本次构建 digest 与 identity 已记录 digest 不一致时拒绝。
 6. `attest` 为 DMG、内核与 Xray-core 二进制、容器 digest、SBOM、许可包、seccomp 文件和 AppArmor profile 生成 GitHub artifact attestation；没有降级或跳过分支。
-7. attest 后由 gate-release 汇总测试、打包、attestation 与当前 DMG 手动测试，执行 GATE-001 并生成绑定 source/reservation/digests 的 release-gate.json；阶段 7 promote-docker 重验报告后才提升 digest，已存在 vX.Y.Z 只允许相同 identity/digest 的幂等复用，不得覆盖其他内容。
+7. attest 后由 gate-release 汇总测试、打包、attestation 与当前 DMG 手动测试，执行 GATE-001 并生成绑定 source/reservation/digests 的 release-gate.json；阶段 7 promote-docker 重验报告后才提升 digest。已存在 vX.Y.Z 时按它是否被已发布 Release 引用区分：被引用的只允许相同 identity/digest 的幂等复用，不得覆盖；无人引用的（失败尝试遗留、从未发布过）允许替换为新 digest，旧 digest 写入 promotion.json 的 `replaced`。
 8. 阶段 8 release 再次验证完整 GATE-001、identity、promotion、更新清单签名与当前 DMG 的手动测试后才创建/验证 tag 并公开；单独重跑不跳过验证。
 9. `verify-release` 下载公开资产，用 `SHA256SUMS` 对每个已发布文件重算摘要、用 `deploy/updater.pubkey` 校验 `latest.json` 对已发布 `.app.tar.gz` 的签名、并核对 `release-identity.json` 与这些字节；失败时把 release 标为 `prerelease`、正文追加 `RELEASE_INVALID` 并开维护者 issue。AdHoc 签名与角色级 entitlements 在 `macos-arm64` 由真实 `codesign` 校验，Linux runner 不重跑。
 
