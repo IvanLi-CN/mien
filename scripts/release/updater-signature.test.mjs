@@ -203,3 +203,60 @@ test("版本比较覆盖预发布与段数差异", () => {
   assert.ok(compareVersions("1.0.0-alpha.1", "1.0.0-alpha.2") < 0);
   assert.throws(() => compareVersions("v1.0.0", "1.0.0"), /semantic version/);
 });
+
+// 签名覆盖一份载荷，更新器下载的却是 `url` 指向的字节。0.1.0 的清单签的是
+// `.app.tar.gz` 却把 `url` 指向 DMG，装上去必然验签失败，所以这层配对要显式检查。
+test("清单的 url 必须指向被签名的那份载荷", () => {
+  const { privateKey, publicText } = makeKeypair();
+  const payload = Buffer.from("update payload bytes");
+  const signature = encodeSignature(signPayload(privateKey, payload));
+  const publicKey = parsePublicKey(publicText);
+  const base = manifestFor(signature);
+  const entry = base.platforms["darwin-aarch64"];
+  const withUrl = (url) => ({
+    ...base,
+    platforms: { "darwin-aarch64": { ...entry, url } },
+  });
+
+  const matching = checkUpdateManifest({
+    manifest: base,
+    publicKey,
+    payload,
+    payloadName: "app.tar.gz",
+  });
+  assert.deepEqual(matching.errors, []);
+  assert.equal(matching.ok, true);
+
+  const other = checkUpdateManifest({
+    manifest: withUrl("https://example.invalid/Mien_0.1.0_aarch64.dmg"),
+    publicKey,
+    payload,
+    payloadName: "app.tar.gz",
+  });
+  assert.equal(other.ok, false);
+  assert.match(other.errors.join(";"), /does not point at app\.tar\.gz/);
+
+  const empty = checkUpdateManifest({
+    manifest: withUrl(""),
+    publicKey,
+    payload,
+    payloadName: "app.tar.gz",
+  });
+  assert.match(empty.errors.join(";"), /has no url/);
+});
+
+test("没有载荷名时不去猜 url，离线验签仍然可用", () => {
+  const { privateKey, publicText } = makeKeypair();
+  const payload = Buffer.from("update payload bytes");
+  const signature = encodeSignature(signPayload(privateKey, payload));
+  const base = manifestFor(signature);
+  const result = checkUpdateManifest({
+    manifest: {
+      ...base,
+      platforms: { "darwin-aarch64": { ...base.platforms["darwin-aarch64"], url: "x" } },
+    },
+    publicKey: parsePublicKey(publicText),
+    payload,
+  });
+  assert.deepEqual(result.errors, []);
+});
