@@ -12,7 +12,7 @@
 // controlled rehearsal: nothing here touches GitHub or builds an artifact.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -897,6 +897,38 @@ function happyPathCli() {
     },
   };
 }
+
+test("write-identity leaves the record in --out instead of its own envelope", () => {
+  const manifest = validManifest();
+  const resolution = validResolution();
+  const dir = mkdtempSync(path.join(tmpdir(), "mien-write-identity-"));
+  try {
+    writeFileSync(path.join(dir, "resolved.json"), JSON.stringify(resolution, null, 2));
+    writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest, null, 2));
+    execFileSync(
+      process.execPath,
+      [
+        SCRIPT,
+        "write-identity",
+        "--resolved",
+        "resolved.json",
+        "--manifest",
+        "manifest.json",
+        "--out",
+        "identity.json",
+      ],
+      { cwd: dir, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const record = JSON.parse(readFileSync(path.join(dir, "identity.json"), "utf8"));
+    assert.equal(record.ok, undefined, "the CLI envelope must not replace the record");
+    assert.equal(record.policy_id, POLICY_ID);
+    assert.equal(record.canonical_version, "0.2.0");
+    assert.equal(record.artifacts.dmg.sha256, digestFor("dmg"));
+    assert.equal(record.artifacts.docker.digest, OCI_DIGEST);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("resolve exits 0 with a canonical version for a green main", () => {
   const { files } = happyPathCli();
