@@ -186,6 +186,11 @@ test("内部草稿性说明与维护要求不外泄", () => {
   const { body } = composed();
   assert.ok(!body.includes("TEST-PLAN.md"), "发布说明不该引用内部测试计划编号");
   assert.ok(!body.includes("维护要求"), "维护说明不是给用户看的");
+  // The draft's own prose is staging text: a reader who opens the release page
+  // should not meet "Reservation for Mien ..." where the notes belong.
+  assert.ok(!body.includes("Reservation for"), "reservation 备注不是发布说明");
+  assert.ok(!body.includes("This draft holds"), "草稿说明不是发布说明");
+  assert.ok(body.includes('"policy_id":"mien-semver-v1"'), "identity 块必须逐字保留");
   assert.match(body, /KNOWN-LIMITATIONS\.md/);
 });
 

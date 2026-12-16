@@ -8,7 +8,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { IDENTITY_BLOCK_START, MANUAL_TEST_BLOCK_START } from "./release-policy.mjs";
+import {
+  IDENTITY_BLOCK_END,
+  IDENTITY_BLOCK_START,
+  MANUAL_TEST_BLOCK_START,
+} from "./release-policy.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
@@ -144,11 +148,29 @@ export function limitationSections(markdown) {
 }
 
 /**
+ * Only the machine-readable blocks reach the published body. The rest of the draft
+ * is the maintainer's staging note ("Reservation for ...", "This draft holds ...");
+ * a release page is not that note, and a reader would meet internal machinery where
+ * the notes belong. The blocks stay verbatim: policy parses them back.
+ */
+function machineBlocks(draft) {
+  const blocks = [];
+  for (const marker of [IDENTITY_BLOCK_START, MANUAL_TEST_BLOCK_START]) {
+    const start = draft.indexOf(marker);
+    if (start === -1) continue;
+    const end = draft.indexOf(IDENTITY_BLOCK_END, start + marker.length);
+    if (end === -1) continue;
+    blocks.push(draft.slice(start, end + IDENTITY_BLOCK_END.length));
+  }
+  return blocks.join("\n\n");
+}
+
+/**
  * 公开前把 draft 正文拼成真正的发布说明（RELEASE.md §3、§7）。
  *
- * 顺序固定：安装与校验 → 信任边界 → 已知限制 → draft 正文。draft 正文里带
- * 身份块与手动测试记录，两者都必须原样保留：身份块是下一次 resolve 找回
- * reservation 的依据，手动测试记录是这次公开的证据。
+ * 顺序固定：安装与校验 → 信任边界 → 已知限制 → 两个机器块。身份块是下一次
+ * resolve 找回 reservation 的依据，手动测试记录是这次公开的证据，两者都原样
+ * 保留；draft 里其余内容只是给维护者看的草稿说明，不进入公开正文。
  */
 export function composeReleaseNotes({ version, repo, limitationsMarkdown, draftBody } = {}) {
   const errors = [];
@@ -201,7 +223,7 @@ export function composeReleaseNotes({ version, repo, limitationsMarkdown, draftB
     "",
     "<!-- 以下是这次发布的机器可读记录：身份块供后续 release 找回 reservation，手动测试记录绑定被公开的 DMG 摘要。 -->",
     "",
-    draft.trim(),
+    machineBlocks(draft),
     "",
   ].join("\n");
 

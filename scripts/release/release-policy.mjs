@@ -28,7 +28,7 @@ const FIRST_RELEASE_VERSION = "0.1.0";
 const RESERVATION_TAG_PREFIX = "mien-reservation-";
 
 export const IDENTITY_BLOCK_START = "<!-- mien-release-identity";
-const IDENTITY_BLOCK_END = "-->";
+export const IDENTITY_BLOCK_END = "-->";
 const VERSION_RE = /^(v)?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/;
 const NUMERIC_RE = /^(0|[1-9]\d*)$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
