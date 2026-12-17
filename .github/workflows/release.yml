@@ -936,7 +936,20 @@ jobs:
           SOURCE_SHA: ${{ needs.resolve-target.outputs.source_sha }}
         run: |
           set -euo pipefail
-          existing="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha 2>/dev/null || true)"
+          # `gh api` prints the error body of a 404 to stdout as well as exiting
+          # non-zero, so the reference has to be parsed, never trusted as text:
+          # a missing tag is the normal case on a first release, and treating the
+          # "Not Found" JSON as a sha reported tag-source-mismatch for it.
+          existing_ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" 2>/dev/null || true)"
+          existing=""
+          if [ -n "$existing_ref" ] && printf '%s' "$existing_ref" | jq -e '.object.sha' >/dev/null 2>&1; then
+            existing="$(printf '%s' "$existing_ref" | jq -r '.object.sha')"
+            # An annotated tag points at a tag object; the commit it wraps is the
+            # claim this release has to honour.
+            if [ "$(printf '%s' "$existing_ref" | jq -r '.object.type')" = "tag" ]; then
+              existing="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$existing" --jq .object.sha)"
+            fi
+          fi
           if [ -n "$existing" ] && [ "$existing" != "$SOURCE_SHA" ]; then
             echo "tag-source-mismatch: v$VERSION points at $existing, this release binds $SOURCE_SHA" >&2
             exit 1
